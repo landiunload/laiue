@@ -121,6 +121,27 @@ static void TestConcurrentDispatch(const LaiueTaskExecutor *executor)
     PlatformMutexDestroy(&gate.mutex);
 }
 
+// Rapidly reuse two contexts, interleaving tiny jobs and a full barrier.
+static void TestRapidDispatch(const LaiueTaskExecutor *executor)
+{
+    static VisitState alternate;
+    for (uint32_t pass = 0u; pass < 2048u; ++pass)
+    {
+        VisitState *state = pass % 2u == 0u ? &visitState : &alternate;
+        state->count = pass % 17u == 0u ? 1021u : 2u + pass % 3u;
+        state->grain = 1u;
+        state->epoch = pass + 1u;
+        for (uint32_t i = 0u; i < state->count; ++i)
+            state->visits[i] = 0u;
+        executor->run(executor->context, state->count, 1u, Visit, state);
+        for (uint32_t i = 0u; i < state->count; ++i)
+            Expect(state->visits[i] == 1u && state->results[i] == (i ^ state->epoch),
+                   "exactly once in the current dispatch");
+        if (pass % 256u == 255u)
+            TestConcurrentDispatch(executor);
+    }
+}
+
 static void TestDispatch(uint32_t threadCount)
 {
     LaiueTaskPool *pool = LaiueTaskPoolCreate(threadCount);
@@ -130,7 +151,7 @@ static void TestDispatch(uint32_t threadCount)
     Expect(executor.context == pool && executor.run != NULL, "executor fields");
     if (threadCount == 4u)
     {
-        TestConcurrentDispatch(&executor);
+        TestRapidDispatch(&executor);
     }
     const uint32_t counts[] = {0u, 1u, 2u, 3u, 31u, 257u, 1021u, TEST_INDEX_COUNT};
     const uint32_t grains[] = {0u, 1u, 2u, 3u, 17u, 257u, UINT32_MAX};

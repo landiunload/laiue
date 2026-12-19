@@ -28,8 +28,7 @@
 #define TASK_BENCH_MAX_INDICES 16384u
 // Столько групп с барьерами решатель проходит за один шаг симуляции.
 #define TASK_BENCH_GROUPS 12u
-// Из повторов берётся минимум: посторонняя нагрузка машины умеет только
-// добавлять время, поэтому минимум ближе к настоящей стоимости, чем среднее.
+// По девяти повторам берётся медиана.
 #define TASK_BENCH_SAMPLES 9u
 // Диапазонов на выборку: столько работы, чтобы выборка не утонула в
 // разрешении часов, и одинаково для всех случаев, чтобы они были сравнимы.
@@ -164,29 +163,37 @@ static uint32_t DispatchesPerSample(uint32_t ranges)
     return dispatches == 0u ? TASK_BENCH_GROUPS : dispatches;
 }
 
-static void ConsumeCells(uint32_t count)
+static void ConsumeCells(const TouchJob *job, uint32_t count)
 {
     uint64_t total = 0u;
     for (uint32_t index = 0u; index < count; ++index)
     {
+        uint32_t expected = index ^ job->epoch;
+        for (uint32_t step = 0u; step < job->work; ++step)
+            expected = expected * 1664525u + 1013904223u;
+        if (benchCells[index] != expected)
+        {
+            WriteText("task_pool result mismatch\n");
+            LaiueTestRuntimeExit(1);
+        }
         total += benchCells[index];
     }
     benchSink += total;
 }
 
 // executor == NULL означает прямой прогон без пула.
-static double BestSeconds(const LaiueTaskExecutor *executor, uint32_t count, uint32_t grain,
-                          uint32_t work, uint32_t dispatches)
+static double MedianSeconds(const LaiueTaskExecutor *executor, uint32_t count, uint32_t grain,
+                            uint32_t work, uint32_t dispatches)
 {
     TouchJob job = {.cells = benchCells, .epoch = 0u, .work = work};
     LaiueTaskRangeFunction function = benchFunction;
-    double best = 0.0;
+    double times[TASK_BENCH_SAMPLES];
     for (uint32_t sample = 0u; sample < TASK_BENCH_SAMPLES; ++sample)
     {
         double begin = PlatformMonotonicSeconds();
         for (uint32_t dispatch = 0u; dispatch < dispatches; ++dispatch)
         {
-            job.epoch = dispatch + 1u;
+            job.epoch = sample * dispatches + dispatch + 1u;
             if (executor != NULL)
             {
                 executor->run(executor->context, count, grain, function, &job);
@@ -197,13 +204,16 @@ static double BestSeconds(const LaiueTaskExecutor *executor, uint32_t count, uin
             }
         }
         double elapsed = PlatformMonotonicSeconds() - begin;
-        ConsumeCells(count);
-        if (sample == 0u || elapsed < best)
+        ConsumeCells(&job, count);
+        uint32_t slot = sample;
+        while (slot > 0u && times[slot - 1u] > elapsed)
         {
-            best = elapsed;
+            times[slot] = times[slot - 1u];
+            --slot;
         }
+        times[slot] = elapsed;
     }
-    return best;
+    return times[TASK_BENCH_SAMPLES / 2u];
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -248,8 +258,8 @@ static void MeasureCase(const LaiueTaskExecutor *executor, const char *name, uin
         LaiueTestRuntimeExit(1);
     }
     uint32_t dispatches = DispatchesPerSample(ranges);
-    double poolSeconds = BestSeconds(executor, count, grain, work, dispatches);
-    double serialSeconds = BestSeconds(NULL, count, grain, work, dispatches);
+    double poolSeconds = MedianSeconds(executor, count, grain, work, dispatches);
+    double serialSeconds = MedianSeconds(NULL, count, grain, work, dispatches);
     ReportCase(name, participants, ranges, grain, work, poolSeconds, serialSeconds, dispatches);
 }
 
@@ -271,6 +281,9 @@ static void MeasureParticipants(uint32_t participants)
     // Барьер: ровно один диапазон на участника и почти пустой callback.
     // Здесь видна цена круга "разбудить всех и дождаться всех" без раздачи.
     MeasureCase(&executor, "barrier", participants, participants, 1u, 0u);
+
+    if (participants > 2u)
+        MeasureCase(&executor, "few", participants, 2u, 1u, 0u);
 
     // Раздача: диапазонов много, работы в них нет. Здесь видна цена
     // атомарного курсора и лишних пробуждений.
