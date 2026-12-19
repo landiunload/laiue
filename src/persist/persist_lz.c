@@ -86,6 +86,16 @@ uint32_t LaiuePersistLzCompress(const uint8_t *input, uint32_t inputSize, uint8_
             {
                 uint32_t start = position;
                 uint32_t length = LZ_MINIMUM_MATCH;
+                while (inputSize - start - length >= sizeof(uint64_t))
+                {
+                    uint64_t left;
+                    uint64_t right;
+                    memcpy(&left, input + start + length, sizeof(left));
+                    memcpy(&right, input + candidate + length, sizeof(right));
+                    if (left != right)
+                        break;
+                    length += 8u;
+                }
                 while (start + length < inputSize &&
                        input[start + length] == input[candidate + length])
                     ++length;
@@ -172,11 +182,17 @@ bool LaiuePersistLzDecompress(const uint8_t *input, uint32_t inputSize, uint8_t 
             return false;
         uint8_t *destination = output + produced;
         const uint8_t *source = destination - offset;
-        if (offset >= matchLength)
-            memcpy(destination, source, matchLength);
-        else
-            for (uint32_t index = 0u; index < matchLength; ++index)
-                destination[index] = source[index];
+        /* Each non-overlapping copy doubles the initialized prefix at
+         * source. Keep source fixed so even an offset of one repeats. */
         produced += matchLength;
+        uint32_t available = offset;
+        while (matchLength > available)
+        {
+            memcpy(destination, source, available);
+            destination += available;
+            matchLength -= available;
+            available *= 2u;
+        }
+        memcpy(destination, source, matchLength);
     }
 }

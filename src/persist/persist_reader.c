@@ -163,16 +163,17 @@ static LaiuePersistStatus OpenSingle(const char *path, const LaiuePersistOpenDes
         directoryOffset > reader->fileSize - PERSIST_EPILOGUE_SIZE ||
         directorySize != reader->fileSize - PERSIST_EPILOGUE_SIZE - directoryOffset)
         goto fail;
-    uint8_t *buffer = PlatformAllocate(PERSIST_IO_CHUNK, false);
-    if (buffer == NULL)
-    {
-        status = LAIUE_PERSIST_OUT_OF_MEMORY;
-        goto fail;
-    }
+    uint8_t *buffer = NULL;
     if (count != 0u)
     {
+        /* Full verification reuses this buffer for stored sections. Both
+         * the directory and every validated section fit inside the file. */
+        const uint64_t bytes =
+            desc->verify == LAIUE_PERSIST_VERIFY_FULL ? reader->fileSize : directorySize;
+        buffer =
+            PlatformAllocate(bytes < PERSIST_IO_CHUNK ? (size_t)bytes : PERSIST_IO_CHUNK, false);
         reader->entries = PlatformAllocate((size_t)count * sizeof(*reader->entries), false);
-        if (reader->entries == NULL)
+        if (buffer == NULL || reader->entries == NULL)
         {
             PlatformFree(buffer);
             status = LAIUE_PERSIST_OUT_OF_MEMORY;
@@ -341,11 +342,8 @@ LaiuePersistStatus LaiuePersistReaderFind(const LaiuePersistReader *reader, cons
 }
 
 static LaiuePersistStatus ReadLz(LaiuePersistReader *reader, const PersistEntry *entry,
-                                 uint8_t *output, uint32_t *storedCrc)
+                                 uint8_t *output, uint32_t *storedCrc, uint8_t **scratch)
 {
-    uint8_t *block = PlatformAllocate(LAIUE_PERSIST_LZ_BOUND(LAIUE_PERSIST_LZ_BLOCK_SIZE), false);
-    if (block == NULL)
-        return LAIUE_PERSIST_OUT_OF_MEMORY;
     LaiuePersistStatus status = LAIUE_PERSIST_OK;
     uint64_t stored = 0u;
     uint64_t produced = 0u;
@@ -372,21 +370,32 @@ static LaiuePersistStatus ReadLz(LaiuePersistReader *reader, const PersistEntry 
             status = LAIUE_PERSIST_CORRUPT;
             break;
         }
-        uint8_t *target = uncompressed ? output + produced : block;
+        /* Compressed input is smaller than the validated raw block.
+         * PersistReaderReadStored also bounds every read by its section,
+         * which ParseEntry has checked against this file's size. */
+        if (!uncompressed && *scratch == NULL)
+        {
+            const size_t capacity = reader->fileSize < LAIUE_PERSIST_LZ_BLOCK_SIZE
+                                        ? (size_t)reader->fileSize
+                                        : LAIUE_PERSIST_LZ_BLOCK_SIZE;
+            *scratch = PlatformAllocate(capacity, false);
+            if (*scratch == NULL)
+                return LAIUE_PERSIST_OUT_OF_MEMORY;
+        }
+        uint8_t *target = uncompressed ? output + produced : *scratch;
         status = PersistReaderReadStored(reader, entry, stored, target, storedLength);
         if (status != LAIUE_PERSIST_OK)
             break;
         crc = LaiuePersistCrc32c(crc, target, storedLength);
         stored += storedLength;
         if (!uncompressed &&
-            !LaiuePersistLzDecompress(block, storedLength, output + produced, rawLength))
+            !LaiuePersistLzDecompress(target, storedLength, output + produced, rawLength))
         {
             status = LAIUE_PERSIST_CORRUPT;
             break;
         }
         produced += rawLength;
     }
-    PlatformFree(block);
     if (status == LAIUE_PERSIST_OK && stored != entry->storedSize)
         status = LAIUE_PERSIST_CORRUPT;
     *storedCrc = crc;
@@ -395,6 +404,15 @@ static LaiuePersistStatus ReadLz(LaiuePersistReader *reader, const PersistEntry 
 
 LaiuePersistStatus LaiuePersistReaderRead(LaiuePersistReader *reader, uint32_t index, void *buffer,
                                           uint64_t capacity)
+{
+    uint8_t *scratch = NULL;
+    const LaiuePersistStatus status = PersistReadSection(reader, index, buffer, capacity, &scratch);
+    PlatformFree(scratch);
+    return status;
+}
+
+LaiuePersistStatus PersistReadSection(LaiuePersistReader *reader, uint32_t index, void *buffer,
+                                      uint64_t capacity, uint8_t **scratch)
 {
     const PersistEntry *entry = PersistReaderEntry(reader, index);
     if (entry == NULL || (buffer == NULL && entry->rawSize != 0u))
@@ -419,7 +437,7 @@ LaiuePersistStatus LaiuePersistReaderRead(LaiuePersistReader *reader, uint32_t i
             storedCrc = LaiuePersistCrc32c(0u, output, entry->rawSize);
     }
     else
-        status = ReadLz(reader, entry, output, &storedCrc);
+        status = ReadLz(reader, entry, output, &storedCrc, scratch);
     if (status != LAIUE_PERSIST_OK)
         return status;
     if (storedCrc != entry->storedCrc)

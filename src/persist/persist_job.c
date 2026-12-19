@@ -2,18 +2,14 @@
 
 #include <string.h>
 
-typedef enum PersistJobKind
-{
-    PERSIST_JOB_SAVE,
-    PERSIST_JOB_LOAD,
-} PersistJobKind;
+/* Only the worker publishes a final status. A single atomic snapshot
+ * prevents a poll from mixing RUNNING with an error from a later instant. */
+#define JOB_RUNNING UINT32_MAX
 
 struct LaiuePersistJob
 {
-    PersistJobKind kind;
     PlatformThread thread;
     bool joined;
-    volatile uint32_t state;
     volatile uint32_t status;
     PersistProgressCounters progress;
     char path[PERSIST_PATH_CAPACITY];
@@ -26,10 +22,6 @@ struct LaiuePersistJob
 static void Finish(LaiuePersistJob *job, LaiuePersistStatus status)
 {
     PlatformAtomicStoreU32Release(&job->status, status);
-    const uint32_t state = status == LAIUE_PERSIST_OK          ? LAIUE_PERSIST_JOB_SUCCEEDED
-                           : status == LAIUE_PERSIST_CANCELLED ? LAIUE_PERSIST_JOB_CANCELLED
-                                                               : LAIUE_PERSIST_JOB_FAILED;
-    PlatformAtomicStoreU32Release(&job->state, state);
 }
 
 static uint32_t SaveThread(void *context)
@@ -46,6 +38,7 @@ static LaiuePersistStatus LoadSections(LaiuePersistJob *job, LaiuePersistReader 
 {
     const LaiuePersistLoadDesc *desc = &job->load;
     uint8_t *buffer = NULL;
+    uint8_t *scratch = NULL;
     uint64_t capacity = 0u;
     LaiuePersistStatus status = LAIUE_PERSIST_OK;
     uint64_t total = 0u;
@@ -83,7 +76,7 @@ static LaiuePersistStatus LoadSections(LaiuePersistJob *job, LaiuePersistReader 
                 buffer = grown;
                 capacity = entry->rawSize;
             }
-            status = LaiuePersistReaderRead(reader, index, buffer, capacity);
+            status = PersistReadSection(reader, index, buffer, capacity, &scratch);
             if (status == LAIUE_PERSIST_OK &&
                 !desc->consumer(desc->context, &info, buffer, entry->rawSize))
                 status = LAIUE_PERSIST_CONSUMER_FAILED;
@@ -91,6 +84,7 @@ static LaiuePersistStatus LoadSections(LaiuePersistJob *job, LaiuePersistReader 
         (void)PlatformAtomicAddI64(&job->progress.bytesDone, (int64_t)entry->storedSize);
         (void)PlatformAtomicIncrementU32(&job->progress.sectionsDone);
     }
+    PlatformFree(scratch);
     PlatformFree(buffer);
     return status;
 }
@@ -117,14 +111,11 @@ static bool CopyPath(char *output, const char *path)
     return PersistBuildPath(path, "", output);
 }
 
-static LaiuePersistJob *CreateJob(PersistJobKind kind)
+static LaiuePersistJob *CreateJob(void)
 {
     LaiuePersistJob *job = PlatformAllocate(sizeof(*job), true);
     if (job != NULL)
-    {
-        job->kind = kind;
-        job->state = LAIUE_PERSIST_JOB_RUNNING;
-    }
+        job->status = JOB_RUNNING;
     return job;
 }
 
@@ -142,7 +133,7 @@ LaiuePersistStatus LaiuePersistSaveStart(LaiuePersistDocument *document,
         LaiuePersistDocumentDestroy(document);
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     }
-    LaiuePersistJob *job = CreateJob(PERSIST_JOB_SAVE);
+    LaiuePersistJob *job = CreateJob();
     if (job == NULL)
     {
         LaiuePersistDocumentDestroy(document);
@@ -183,7 +174,7 @@ LaiuePersistStatus LaiuePersistLoadStart(const LaiuePersistLoadDesc *desc, Laiue
         desc->open.path == NULL || desc->open.backupCount > LAIUE_PERSIST_MAXIMUM_BACKUPS ||
         desc->open.verify > LAIUE_PERSIST_VERIFY_FULL)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
-    LaiuePersistJob *job = CreateJob(PERSIST_JOB_LOAD);
+    LaiuePersistJob *job = CreateJob();
     if (job == NULL)
         return LAIUE_PERSIST_OUT_OF_MEMORY;
     if (!CopyPath(job->path, desc->open.path))
@@ -208,8 +199,12 @@ bool LaiuePersistJobPoll(LaiuePersistJob *job, LaiuePersistProgress *outProgress
 {
     if (job == NULL || outProgress == NULL || outProgress->structSize < sizeof(*outProgress))
         return false;
-    outProgress->state = PlatformAtomicLoadU32Acquire(&job->state);
-    outProgress->status = PlatformAtomicLoadU32Acquire(&job->status);
+    const uint32_t status = PlatformAtomicLoadU32Acquire(&job->status);
+    outProgress->status = status == JOB_RUNNING ? LAIUE_PERSIST_OK : status;
+    outProgress->state = status == JOB_RUNNING               ? LAIUE_PERSIST_JOB_RUNNING
+                         : status == LAIUE_PERSIST_OK        ? LAIUE_PERSIST_JOB_SUCCEEDED
+                         : status == LAIUE_PERSIST_CANCELLED ? LAIUE_PERSIST_JOB_CANCELLED
+                                                             : LAIUE_PERSIST_JOB_FAILED;
     outProgress->sectionsDone = PlatformAtomicLoadU32Acquire(&job->progress.sectionsDone);
     outProgress->sectionsTotal = PlatformAtomicLoadU32Acquire(&job->progress.sectionsTotal);
     const int64_t done = PlatformAtomicLoadI64(&job->progress.bytesDone);

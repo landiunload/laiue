@@ -175,6 +175,10 @@ void PersistWriterInit(LaiuePersistSectionWriter *writer, PersistChunks *target)
 LaiuePersistStatus PersistReaderReadStored(LaiuePersistReader *reader, const PersistEntry *entry,
                                            uint64_t offset, void *buffer, uint32_t count);
 const PersistEntry *PersistReaderEntry(const LaiuePersistReader *reader, uint32_t index);
+/* Start with NULL and free after the last section. Each concurrent caller
+ * owns its own scratch buffer, even when sharing a reader. */
+LaiuePersistStatus PersistReadSection(LaiuePersistReader *reader, uint32_t index, void *buffer,
+                                      uint64_t capacity, uint8_t **scratch);
 
 LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePersistSaveDesc *desc,
                                   PersistProgressCounters *progress);
