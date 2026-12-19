@@ -49,3 +49,7 @@ LAIUE_SCENE_MATH_API bool Matrix4Invert(const float matrix[16], float out[16]);
 LAIUE_SCENE_MATH_API bool ViewRayThroughScreenPoint(
     const float viewProjection[16], float ndcX, float ndcY, float outOrigin[3],
     float outDirection[3]);
+
+// Для серии лучей из одной камеры передайте результат успешного Matrix4Invert.
+LAIUE_SCENE_MATH_API bool ViewRayFromInverse(const float inverse[16], float ndcX, float ndcY,
+                                            float outOrigin[3], float outDirection[3]);

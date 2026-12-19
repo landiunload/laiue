@@ -18,6 +18,7 @@ static const LaiueSceneMathServiceV1 service = {
     .matrix4LookAt = Matrix4LookAt,
     .matrix4Invert = Matrix4Invert,
     .viewRayThroughScreenPoint = ViewRayThroughScreenPoint,
+    .viewRayFromInverse = ViewRayFromInverse,
 };
 
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)
