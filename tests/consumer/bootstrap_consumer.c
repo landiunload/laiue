@@ -1,4 +1,6 @@
+#include "flow/flow.h"
 #include "mod/application.h"
+#include "numeric/decimal_service.h"
 #include "mod/module_host.h"
 #include "numeric/numeric_service.h"
 
@@ -60,6 +62,23 @@ int main(void)
     if (result == 0 && LaiueApplicationMonotonicSeconds() < started)
         result = 6;
     LaiueModuleHostUnloadAll(host);
+    LaiueModuleHostDestroy(host);
+    if (result != 0)
+        return result;
+
+    const uint32_t offsets[] = {0u, 1u, 1u};
+    const uint32_t targets[] = {1u};
+    const LaiueFlowV1 graph = {sizeof(graph), 2u, offsets, 1u, targets};
+    uint32_t cursor = 0u;
+    if (!LaiueFlowValidate(&graph) || !LaiueFlowStep(&graph, &cursor, 0u) || cursor != 1u)
+        return 7;
+    const LaiueDecimalServiceV1 *decimal = LaiueModuleOpenServiceV1(
+        "numeric", LAIUE_DECIMAL_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+        sizeof(*decimal), &host, &diagnostic);
+    int64_t units = 0;
+    if (!decimal || !decimal->tryParseI64 || !decimal->tryParseI64("1.23", 4u, 2u, &units) ||
+        units != 123)
+        result = 8;
     LaiueModuleHostDestroy(host);
     return result;
 }

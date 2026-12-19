@@ -77,6 +77,22 @@ if(ENGINE_MULTI_CONFIG)
 else()
     set(executable_directory "${consumer_binary}")
 endif()
+# Verify staging before the directly linked consumer receives the entire SDK.
+# A rebuild must restore a missing provider even if the executable is current.
+file(GLOB staged_numeric "${executable_directory}/*laiue_numeric.*")
+if(NOT staged_numeric)
+    message(FATAL_ERROR "The bootstrap consumer did not stage numeric")
+endif()
+file(REMOVE ${staged_numeric})
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build "${consumer_binary}"
+        --config "${CONFIGURATION}" --target laiue_bootstrap_consumer
+    COMMAND_ERROR_IS_FATAL ANY)
+foreach(provider IN LISTS staged_numeric)
+    if(NOT EXISTS "${provider}")
+        message(FATAL_ERROR "Rebuilding did not restore ${provider}")
+    endif()
+endforeach()
 if(HOST_WIN32)
     set(executable_suffix ".exe")
     file(COPY "${prefix}/bin/" DESTINATION "${executable_directory}")
