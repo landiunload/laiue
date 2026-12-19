@@ -299,6 +299,10 @@ static void TestEdits(LaiueNavQuery *query)
     Expect(LaiueNavGraphRemoveNode(city.graph, removed) == LAIUE_NAV_OK, "remove node");
     Expect(LaiueNavGraphGetNode(city.graph, removed, NULL, NULL) == LAIUE_NAV_NOT_FOUND,
            "removed handle is dead");
+    LaiueNavQueryContinue(query, 0u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_ERROR && result.status == LAIUE_NAV_STALE &&
+               result.count == 0u && result.cost == 0u,
+           "continuing a completed search rejects deleted nodes");
     Expect(LaiueNavGraphRemoveNode(city.graph, removed) == LAIUE_NAV_NOT_FOUND, "double remove");
     Expect(LaiueNavGraphRemoveEdge(city.graph, city.edges[direct]) == LAIUE_NAV_NOT_FOUND,
            "incident edges were removed");
@@ -313,6 +317,71 @@ static void TestEdits(LaiueNavQuery *query)
     request.start = reborn;
     LaiueNavFindPath(city.graph, query, &request, pathEdges, SIDE * SIDE, &result);
     Expect(result.pathStatus == LAIUE_NAV_PATH_NO_PATH, "isolated node has no path");
+}
+
+static void ReverseGroups(void *context, uint32_t count, uint32_t grain,
+                          LaiueTaskRangeFunction function, void *job)
+{
+    Expect(grain == 1u, "independent groups");
+    *(uint32_t *)context += count;
+    while (count != 0u)
+    {
+        --count;
+        function(job, count, count + 1u);
+    }
+}
+
+static void TestSmallBatches(LaiueNavQuery *const *queries, const LaiueTaskExecutor *executor)
+{
+    LaiueNavBatchItem items[5] = {0};
+    LaiueNavEdge edges[5][16];
+    for (uint32_t i = 0u; i < 5u; ++i)
+    {
+        items[i].request = Request(0u, i + 1u, MODE_WALK);
+        items[i].edges = edges[i];
+        items[i].capacity = 16u;
+    }
+    LaiueTaskExecutor inactive = *executor;
+    inactive.context = NULL;
+    Expect(LaiueNavFindPathsBatch(city.graph, &inactive, queries, 4u, items, 5u) == LAIUE_NAV_OK,
+           "missing executor context falls back to serial");
+    for (uint32_t i = 0u; i < 5u; ++i)
+        Expect(items[i].result.pathStatus == LAIUE_NAV_PATH_FOUND &&
+                   items[i].result.cost == ReferenceCost(0u, i + 1u, MODE_WALK),
+               "inactive executor still produces paths");
+
+    uint32_t groups = 0u;
+    LaiueTaskExecutor reverse = {sizeof(reverse), &groups, ReverseGroups};
+    LaiueNavQuery *invalid[] = {queries[0], NULL};
+    Expect(LaiueNavFindPathsBatch(city.graph, &reverse, invalid, 2u, NULL, 0u) ==
+               LAIUE_NAV_INVALID_ARGUMENT,
+           "empty batches still validate queries");
+    for (uint32_t count = 0u; count <= 5u; ++count)
+    {
+        groups = 0u;
+        for (uint32_t i = 0u; i < count; ++i)
+            items[i].result = EmptyResult();
+        Expect(LaiueNavFindPathsBatch(city.graph, &reverse, queries, 4u, count == 0u ? NULL : items,
+                                      count) == LAIUE_NAV_OK,
+               "small batch");
+        Expect(groups == (count < 2u ? 0u : (count < 4u ? count : 4u)),
+               "dispatch only useful parallel groups");
+        for (uint32_t slot = 0u; slot < 4u; ++slot)
+        {
+            const uint32_t first = count * slot / 4u;
+            const uint32_t end = count * (slot + 1u) / 4u;
+            if (first == end)
+                continue;
+            const LaiueNavBatchItem *last = &items[end - 1u];
+            LaiueNavPathResult result = EmptyResult();
+            LaiueNavQueryGetPath(queries[slot], pathEdges, SIDE * SIDE, &result);
+            Expect(result.pathStatus == LAIUE_NAV_PATH_FOUND &&
+                       result.cost == ReferenceCost(0u, end, MODE_WALK) &&
+                       result.count == last->result.count &&
+                       memcmp(pathEdges, last->edges, result.count * sizeof(*pathEdges)) == 0,
+                   "nonempty groups retain their query slots");
+        }
+    }
 }
 
 static void TestBatch(LaiueNavQuery *const *queries, const LaiueTaskExecutor *executor)
@@ -593,6 +662,7 @@ LAIUE_TEST_ENTRY(NavigationTestEntryPoint)
 
     TestOptimality(queries[0]);
     TestTimeSlicing(queries[0]);
+    TestSmallBatches(queries, &executor);
     TestBatch(queries, &executor);
     TestEdits(queries[0]);
     TestGrid(queries[1]);

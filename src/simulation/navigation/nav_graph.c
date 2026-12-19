@@ -442,6 +442,7 @@ static void Fail(LaiueNavQuery *query, LaiueNavStatus status)
 {
     query->state = LAIUE_NAV_PATH_ERROR;
     query->failure = status;
+    query->foundCost = 0u;
 }
 
 LaiueNavStatus LaiueNavQueryBegin(LaiueNavQuery *query, const LaiueNavGraph *graph,
@@ -511,7 +512,7 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
         return;
     }
     const LaiueNavGraph *graph = query->graph;
-    if (query->state == LAIUE_NAV_PATH_IN_PROGRESS &&
+    if ((query->state == LAIUE_NAV_PATH_IN_PROGRESS || query->state == LAIUE_NAV_PATH_FOUND) &&
         (!graph->prepared || graph->structureRevision != query->structureRevision))
         Fail(query, LAIUE_NAV_STALE);
     const LaiueNavPathRequest *request = &query->request;
@@ -534,7 +535,7 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
             query->state = LAIUE_NAV_PATH_NO_PATH;
             break;
         }
-        query->nodes[node].closed = query->currentStamp;
+        NavQueryClose(query, node);
         ++query->expansions;
         if (budget != 0u)
             --budget;
@@ -542,6 +543,7 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
         {
             query->state = LAIUE_NAV_PATH_FOUND;
             query->foundCost = top.g;
+            query->foundCount = PathLength(query);
             break;
         }
         const uint32_t end = graph->csrStart[node + 1u];
@@ -566,7 +568,7 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
             }
         }
     }
-    const uint32_t count = query->state == LAIUE_NAV_PATH_FOUND ? PathLength(query) : 0u;
+    const uint32_t count = query->state == LAIUE_NAV_PATH_FOUND ? query->foundCount : 0u;
     SetResult(outResult, query->state, query->failure, count, query->expansions, query->foundCost);
 }
 
@@ -585,7 +587,7 @@ void LaiueNavQueryGetPath(LaiueNavQuery *query, LaiueNavEdge *edges, uint32_t ca
         SetResult(outResult, LAIUE_NAV_PATH_ERROR, LAIUE_NAV_STALE, 0u, query->expansions, 0u);
         return;
     }
-    const uint32_t count = PathLength(query);
+    const uint32_t count = query->foundCount;
     if (count > capacity)
     {
         SetResult(outResult, LAIUE_NAV_PATH_BUFFER_TOO_SMALL, LAIUE_NAV_OK, count,
@@ -635,14 +637,26 @@ static void BatchRange(void *context, uint32_t begin, uint32_t end)
     const BatchContext *batch = context;
     for (uint32_t group = begin; group < end; ++group)
     {
-        /* Отрезок элементов группы зависит только от числа групп. */
-        const uint64_t first = (uint64_t)batch->itemCount * group / batch->queryCount;
-        const uint64_t last = (uint64_t)batch->itemCount * (group + 1u) / batch->queryCount;
+        uint32_t slot = group;
+        uint64_t first, last;
+        if (batch->itemCount < batch->queryCount)
+        {
+            /* Пропускаем пустые группы, сохраняя исходный слот запроса
+             * для последующего Continue. */
+            first = group;
+            last = first + 1u;
+            slot = (uint32_t)((last * batch->queryCount - 1u) / batch->itemCount);
+        }
+        else
+        {
+            first = (uint64_t)batch->itemCount * group / batch->queryCount;
+            last = (uint64_t)batch->itemCount * (group + 1u) / batch->queryCount;
+        }
         for (uint64_t index = first; index < last; ++index)
         {
             LaiueNavBatchItem *item = &batch->items[index];
             item->result.structSize = sizeof(item->result);
-            LaiueNavFindPath(batch->graph, batch->queries[group], &item->request, item->edges,
+            LaiueNavFindPath(batch->graph, batch->queries[slot], &item->request, item->edges,
                              item->capacity, &item->result);
         }
     }
@@ -662,9 +676,10 @@ LaiueNavStatus LaiueNavFindPathsBatch(const LaiueNavGraph *graph, const LaiueTas
     if (!graph->prepared)
         return LAIUE_NAV_NOT_PREPARED;
     BatchContext context = {graph, queries, queryCount, items, itemCount};
-    if (executor != NULL && executor->run != NULL && queryCount > 1u)
-        executor->run(executor->context, queryCount, 1u, BatchRange, &context);
+    const uint32_t groups = itemCount < queryCount ? itemCount : queryCount;
+    if (groups > 1u && executor != NULL && executor->run != NULL && executor->context != NULL)
+        executor->run(executor->context, groups, 1u, BatchRange, &context);
     else
-        BatchRange(&context, 0u, queryCount);
+        BatchRange(&context, 0u, groups);
     return LAIUE_NAV_OK;
 }

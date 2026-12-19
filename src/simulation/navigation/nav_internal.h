@@ -86,9 +86,7 @@ typedef struct NavNodeState
 {
     uint64_t g;
     uint32_t parent;
-    uint32_t stamp;  /* == currentStamp — g и parent действительны */
-    uint32_t closed; /* == currentStamp — узел раскрыт */
-    uint32_t reserved;
+    uint32_t stamp; /* currentStamp — открыт, currentStamp + 1 — раскрыт */
 } NavNodeState;
 
 struct LaiueNavQuery
@@ -112,6 +110,7 @@ struct LaiueNavQuery
     LaiueNavPathRequest request;
     uint32_t startIndex;
     uint32_t goalIndex;
+    uint32_t foundCount;
 };
 
 /* Готовит память под nodeCount узлов и начинает новый поиск. */
@@ -121,12 +120,17 @@ NavHeapEntry NavHeapPop(LaiueNavQuery *query);
 
 static inline bool NavQueryVisited(const LaiueNavQuery *query, uint32_t node)
 {
-    return query->nodes[node].stamp == query->currentStamp;
+    return query->nodes[node].stamp >= query->currentStamp;
 }
 
 static inline bool NavQueryClosed(const LaiueNavQuery *query, uint32_t node)
 {
-    return query->nodes[node].closed == query->currentStamp;
+    return query->nodes[node].stamp > query->currentStamp;
+}
+
+static inline void NavQueryClose(LaiueNavQuery *query, uint32_t node)
+{
+    query->nodes[node].stamp = query->currentStamp + 1u;
 }
 
 static inline void NavQuerySet(LaiueNavQuery *query, uint32_t node, uint64_t g, uint32_t parent)

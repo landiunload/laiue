@@ -17,8 +17,8 @@
 // Bounded spin before parking. A participant that just executed `work` range
 // indices may busy-wait that many times `TASK_SPIN_PER_INDEX` relax
 // iterations for the next publication before it sleeps. A participant that
-// claimed nothing spins zero times, so the total spin of the pool cannot
-// exceed this fraction of the useful range work it just performed. The cap
+// claimed nothing gets one index worth of grace for back-to-back short
+// dispatches. Otherwise a single missed range forces a kernel wake. The cap
 // bounds the waste when the next publication never comes (for example after
 // the last physics tick of a rendered frame).
 #define TASK_SPIN_PER_INDEX 128u
@@ -97,8 +97,8 @@ static uint32_t ClaimSpan(uint32_t remaining, uint32_t grain, uint32_t share)
 }
 
 // Executes the published job and returns how many range indices this
-// participant claimed. The caller turns that into a bounded spin budget, so a
-// participant that finds no work also does not busy-wait.
+// participant claimed. The caller turns that into a bounded spin budget, with a
+// one-index minimum for workers between dispatches.
 static uint32_t ExecuteRanges(LaiueTaskPool *pool)
 {
     // The job description is immutable from publication until the barrier, so
@@ -139,9 +139,9 @@ static uint32_t ExecuteRanges(LaiueTaskPool *pool)
         // The cursor value this claim returned already counts every claim made
         // before it, so the remainder is known rather than guessed. The next
         // claim is a share of what is actually left.
-        span = after >= (int64_t)count
-                   ? grain
-                   : ClaimSpan((uint32_t)((int64_t)count - after), grain, share);
+        if (after >= (int64_t)count)
+            return work;
+        span = ClaimSpan((uint32_t)((int64_t)count - after), grain, share);
     }
 }
 
@@ -169,11 +169,8 @@ static uint32_t WorkerEntry(void *context)
     uint32_t work = 0u;
     for (;;)
     {
-        // Bounded spin before parking. The budget comes from the work this
-        // worker just performed: an idle participant parks immediately, a busy
-        // one waits for the next publication without a kernel sleep.
         uint64_t spin = 0u;
-        uint64_t budget = SpinBudget(work);
+        uint64_t budget = SpinBudget(work == 0u ? 1u : work);
         while (spin < budget && TASK_LOAD_RELAXED(&pool->generation) == observedGeneration)
         {
             PlatformCpuRelax();
@@ -276,12 +273,13 @@ static void Run(void *context, uint32_t count, uint32_t grain, LaiueTaskRangeFun
         ++spin;
     }
 
-    PlatformMutexLock(&pool->doneMutex);
-    while (PlatformAtomicLoadI64(&pool->remainingWorkers) != 0)
+    if (PlatformAtomicLoadI64(&pool->remainingWorkers) != 0)
     {
-        PlatformConditionVariableWait(&pool->doneCondition, &pool->doneMutex);
+        PlatformMutexLock(&pool->doneMutex);
+        while (PlatformAtomicLoadI64(&pool->remainingWorkers) != 0)
+            PlatformConditionVariableWait(&pool->doneCondition, &pool->doneMutex);
+        PlatformMutexUnlock(&pool->doneMutex);
     }
-    PlatformMutexUnlock(&pool->doneMutex);
     // Every worker left ExecuteRanges before decrementing the counter, so no
     // participant can still read the job. Clearing it keeps a finished
     // dispatch from leaving a dangling caller context behind.

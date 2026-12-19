@@ -9,7 +9,8 @@ typedef struct LaiueTaskPool LaiueTaskPool;
 
 // Each callback owns the half-open range [begin, end). Ranges may execute in
 // any order or concurrently; callbacks must synchronize shared writes outside
-// their own range. Floating-point setup belongs to the callback, not the pool.
+// their own range. A callback must not wait for another range to run.
+// Floating-point setup belongs to the callback, not the pool.
 typedef void (*LaiueTaskRangeFunction)(void *jobContext, uint32_t begin, uint32_t end);
 
 typedef struct LaiueTaskExecutor

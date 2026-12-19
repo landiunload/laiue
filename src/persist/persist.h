@@ -109,8 +109,8 @@ typedef struct LaiuePersistSaveDesc
     /* Сколько прежних версий хранить, 0–LAIUE_PERSIST_MAXIMUM_BACKUPS. */
     uint32_t backupCount;
     LaiuePersistCodec codec;
-    /* Необязательный исполнитель для параллельного сжатия. Пул, из которого
-     * он получен, на время сохранения принадлежит только этому заданию. */
+    /* Необязательный исполнитель для параллельного сжатия. Без run или context
+     * сжатие последовательное. Пул на время сохранения принадлежит только этому заданию. */
     const LaiueTaskExecutor *executor;
 } LaiuePersistSaveDesc;
 
