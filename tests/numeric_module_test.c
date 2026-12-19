@@ -57,6 +57,10 @@ LAIUE_TEST_ENTRY(NumericModuleTestEntryPoint)
            "numeric service disappears after unload");
     LaiueModuleHostDestroy(host);
     host = NULL;
+    Expect(!LaiueModuleOpenServiceAtV1(L"", "numeric", LAIUE_DECIMAL_SERVICE_NAME, 1u,
+                                       sizeof(*decimal), &host, &diagnostic) &&
+               !host && diagnostic.status == LAIUE_MODULE_INVALID_ARGUMENT,
+           "an invalid explicit directory never falls back to the executable directory");
     Expect(
         !LaiueModuleOpenServiceV1("numeric", "missing", 1u, sizeof(*decimal), &host, &diagnostic) &&
             !host && diagnostic.status == LAIUE_MODULE_SERVICE_NOT_FOUND,

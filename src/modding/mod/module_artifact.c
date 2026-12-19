@@ -166,6 +166,15 @@ const void *LaiueModuleOpenServiceV1(const char *moduleName, const char *service
                                      uint32_t abiVersion, uint32_t minimumSize,
                                      LaiueModuleHost **outHost, LaiueModuleDiagnostic *diagnostic)
 {
+    return LaiueModuleOpenServiceAtV1(NULL, moduleName, serviceName, abiVersion, minimumSize,
+                                      outHost, diagnostic);
+}
+
+const void *LaiueModuleOpenServiceAtV1(const wchar_t *directory, const char *moduleName,
+                                       const char *serviceName, uint32_t abiVersion,
+                                       uint32_t minimumSize, LaiueModuleHost **outHost,
+                                       LaiueModuleDiagnostic *diagnostic)
+{
     uint32_t header[2] = {0u, 0u};
     if (outHost != NULL)
         *outHost = NULL;
@@ -181,8 +190,10 @@ const void *LaiueModuleOpenServiceV1(const char *moduleName, const char *service
     LaiueModuleHost *host = LaiueModuleHostCreate(&config, diagnostic);
     if (host == NULL)
         return NULL;
-    const LaiueModuleNamedProfileV1 profile = {
-        .structSize = sizeof(profile), .names = &moduleName, .nameCount = 1u};
+    const LaiueModuleNamedProfileV1 profile = {.structSize = sizeof(profile),
+                                               .directory = directory,
+                                               .names = &moduleName,
+                                               .nameCount = 1u};
     if (LaiueModuleHostLoadNamedProfileV1(host, &profile, NULL, diagnostic) != LAIUE_MODULE_OK)
     {
         LaiueModuleHostDestroy(host);

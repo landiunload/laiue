@@ -83,7 +83,19 @@ file(GLOB staged_numeric "${executable_directory}/*laiue_numeric.*")
 if(NOT staged_numeric)
     message(FATAL_ERROR "The bootstrap consumer did not stage numeric")
 endif()
-file(REMOVE ${staged_numeric})
+file(MAKE_DIRECTORY "${executable_directory}/providers")
+foreach(provider IN LISTS staged_numeric)
+    get_filename_component(name "${provider}" NAME)
+    file(RENAME "${provider}" "${executable_directory}/providers/${name}")
+endforeach()
+if(HOST_WIN32)
+    set(executable_suffix ".exe")
+else()
+    set(executable_suffix "")
+endif()
+execute_process(
+    COMMAND "${executable_directory}/laiue_bootstrap_consumer${executable_suffix}" isolated
+    COMMAND_ERROR_IS_FATAL ANY)
 execute_process(
     COMMAND "${CMAKE_COMMAND}" --build "${consumer_binary}"
         --config "${CONFIGURATION}" --target laiue_bootstrap_consumer
@@ -94,10 +106,7 @@ foreach(provider IN LISTS staged_numeric)
     endif()
 endforeach()
 if(HOST_WIN32)
-    set(executable_suffix ".exe")
     file(COPY "${prefix}/bin/" DESTINATION "${executable_directory}")
-else()
-    set(executable_suffix "")
 endif()
 foreach(consumer IN ITEMS laiue_consumer laiue_bootstrap_consumer)
     execute_process(
