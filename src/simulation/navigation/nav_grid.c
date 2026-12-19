@@ -417,7 +417,7 @@ void LaiueNavGridFindPath(const LaiueNavGrid *grid, LaiueNavQuery *query,
             continue;
         if (request->maxCost != 0u && top.f > request->maxCost)
             break;
-        query->nodes[top.node].closed = query->currentStamp;
+        NavQueryClose(query, top.node);
         ++query->expansions;
         if (top.node == goal)
         {
@@ -630,7 +630,7 @@ LaiueNavStatus LaiueNavFlowFieldBuild(LaiueNavFlowField *field, const LaiueNavGr
         const NavHeapEntry top = NavHeapPop(query);
         if (NavQueryClosed(query, top.node) || top.g != query->nodes[top.node].g)
             continue;
-        query->nodes[top.node].closed = query->currentStamp;
+        NavQueryClose(query, top.node);
         const uint32_t localX = top.node % bounds->width;
         const uint32_t localY = top.node / bounds->width;
         const int64_t x = bounds->x + (int64_t)localX;

@@ -23,6 +23,19 @@ static bool HeapLess(const NavHeapEntry *first, const NavHeapEntry *second)
     return first->node < second->node;
 }
 
+static void SiftUp(LaiueNavQuery *query, uint32_t index, NavHeapEntry entry)
+{
+    while (index != 0u)
+    {
+        const uint32_t parent = (index - 1u) / 2u;
+        if (!HeapLess(&entry, &query->heap[parent]))
+            break;
+        query->heap[index] = query->heap[parent];
+        index = parent;
+    }
+    query->heap[index] = entry;
+}
+
 bool NavHeapPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node)
 {
     if (query->heapCount == query->heapCapacity)
@@ -38,16 +51,7 @@ bool NavHeapPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node)
         query->heapCapacity = capacity;
     }
     NavHeapEntry entry = {f, g, node};
-    uint32_t index = query->heapCount++;
-    while (index != 0u)
-    {
-        const uint32_t parent = (index - 1u) / 2u;
-        if (!HeapLess(&entry, &query->heap[parent]))
-            break;
-        query->heap[index] = query->heap[parent];
-        index = parent;
-    }
-    query->heap[index] = entry;
+    SiftUp(query, query->heapCount++, entry);
     return true;
 }
 
@@ -65,13 +69,13 @@ NavHeapEntry NavHeapPop(LaiueNavQuery *query)
         uint32_t child = left;
         if (left + 1u < count && HeapLess(&query->heap[left + 1u], &query->heap[left]))
             child = left + 1u;
-        if (!HeapLess(&query->heap[child], &last))
-            break;
         query->heap[index] = query->heap[child];
         index = child;
     }
+    /* Последний элемент обычно остаётся внизу. Сначала поднимаем
+     * меньших детей до листа, затем ищем место снизу вверх. */
     if (count != 0u)
-        query->heap[index] = last;
+        SiftUp(query, index, last);
     return top;
 }
 
@@ -90,12 +94,14 @@ bool NavQueryReset(LaiueNavQuery *query, uint32_t nodeCount)
         query->capacity = capacity;
         query->currentStamp = 0u;
     }
-    /* Новое значение отметки делает всё прежнее состояние недействительным
-     * без очистки массива; очистка нужна раз в 2^32 поисков. */
-    if (++query->currentStamp == 0u)
+    /* Две отметки на поиск. Любая старая отметка строго меньше текущей,
+     * поэтому при переполнении очищаем и неиспользуемый хвост массива. */
+    query->currentStamp += 2u;
+    if (query->currentStamp == 0u)
     {
-        memset(query->nodes, 0, (size_t)query->capacity * sizeof(*query->nodes));
-        query->currentStamp = 1u;
+        if (query->capacity != 0u)
+            memset(query->nodes, 0, (size_t)query->capacity * sizeof(*query->nodes));
+        query->currentStamp = 2u;
     }
     query->heapCount = 0u;
     query->expansions = 0u;

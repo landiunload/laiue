@@ -4,7 +4,7 @@
 // направленных рёбер) со случайными стоимостями. Меряются: подготовка графа,
 // одиночный A* между случайными перекрёстками, тот же пакет на всех ядрах,
 // A* по сетке свободного движения и построение поля потока. Из повторов
-// берётся минимум. Контрольная сумма стоимостей не должна меняться между
+// берётся минимум. Контрольная сумма путей не должна меняться между
 // сборками: это проверка детерминизма.
 
 #include "navigation/navigation.h"
@@ -140,7 +140,14 @@ static uint64_t Checksum(void)
     {
         if (items[index].result.pathStatus != LAIUE_NAV_PATH_FOUND)
             Fail("batch path not found");
-        sum = sum * 31u + items[index].result.cost;
+        const LaiueNavBatchItem *item = &items[index];
+        if (item->result.count > item->capacity || item->result.status != LAIUE_NAV_OK)
+            Fail("invalid batch result");
+        sum = sum * 31u + item->result.cost;
+        sum = sum * 31u + item->result.expansions;
+        sum = sum * 31u + item->result.count;
+        for (uint32_t edge = 0u; edge < item->result.count; ++edge)
+            sum = sum * 31u + item->edges[edge];
     }
     return sum;
 }
@@ -168,6 +175,22 @@ LAIUE_TEST_ENTRY(NavigationBenchmarkEntryPoint)
         if (LaiueNavQueryCreate(&queries[index]) != LAIUE_NAV_OK)
             Fail("query");
 
+    LaiueNavBatchItem single = {0};
+    single.request.structSize = sizeof(single.request);
+    single.request.start = nodes[0];
+    single.request.goal = nodes[0];
+    single.request.modes = 1u;
+    begin = PlatformMonotonicSeconds();
+    for (uint32_t repeat = 0u; repeat < 10000u; ++repeat)
+    {
+        single.result.pathStatus = LAIUE_NAV_PATH_ERROR;
+        if (LaiueNavFindPathsBatch(graph, &executor, queries, threads, &single, 1u) !=
+                LAIUE_NAV_OK ||
+            single.result.pathStatus != LAIUE_NAV_PATH_FOUND || single.result.count != 0u)
+            Fail("single path");
+    }
+    Report("single-item batches", PlatformMonotonicSeconds() - begin, 10000u, "paths");
+
     static const uint32_t distances[] = {20u, 100u, 400u};
     static const char *const labels[][2] = {
         {"A* local (<=20 blocks), 1 thread", "A* local (<=20 blocks), all threads"},
@@ -193,9 +216,9 @@ LAIUE_TEST_ENTRY(NavigationBenchmarkEntryPoint)
             const double all = PlatformMonotonicSeconds() - begin;
             parallel = all < parallel ? all : parallel;
             parallelSum = Checksum();
+            if (serialSum != parallelSum)
+                Fail("batch result depends on thread count");
         }
-        if (serialSum != parallelSum)
-            Fail("batch result depends on thread count");
         Report(labels[distance][0], serial, QUERIES, "paths");
         Report(labels[distance][1], parallel, QUERIES, "paths");
         LaiueTestRuntimeWrite("  checksum ");
