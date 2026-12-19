@@ -159,6 +159,7 @@ static LaiuePersistStatus WriteGenerated(SaveState *state, uint32_t position, Pe
             const SaveBlock *block = &state->blocks[slot];
             raw = block->raw;
             rawLength = block->rawLength;
+            entry->rawCrc = LaiuePersistCrc32c(entry->rawCrc, raw, rawLength);
             const bool compressed = block->storedLength != 0u;
             const uint8_t *payload =
                 compressed ? state->compressed + (size_t)slot * state->stride : raw;
@@ -175,11 +176,11 @@ static LaiuePersistStatus WriteGenerated(SaveState *state, uint32_t position, Pe
         else
         {
             raw = SectionBlock(section, index, &rawLength);
+            entry->rawCrc = LaiuePersistCrc32c(entry->rawCrc, raw, rawLength);
             status = WriteBytes(state, raw, rawLength);
         }
         if (status != LAIUE_PERSIST_OK)
             return status;
-        entry->rawCrc = LaiuePersistCrc32c(entry->rawCrc, raw, rawLength);
         AddBytesDone(state, rawLength);
     }
     if (entry->codec == LAIUE_PERSIST_CODEC_NONE)
