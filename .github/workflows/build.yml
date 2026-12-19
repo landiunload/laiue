@@ -443,7 +443,10 @@ jobs:
         if: steps.profiles-layer.outputs.cache-hit != 'true'
         run: |
           archive="$RUNNER_TEMP/vulkan-sdk.tar.xz"
-          curl --fail --location --connect-timeout 20 --max-time 300 --retry 3 --retry-all-errors \
+          # A cold cache fetches the entire SDK. Distinguish slow transfers
+          # from stalls so a healthy download can finish on a busy mirror.
+          curl --fail --location --connect-timeout 20 --max-time 900 \
+            --speed-limit 32768 --speed-time 45 --retry 3 --retry-all-errors --retry-max-time 900 \
             "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_RELEASE/linux/vulkansdk-linux-x86_64-$VULKAN_SDK_RELEASE.tar.xz" \
             --output "$archive"
           printf '%s  %s\n' "$VULKAN_SDK_LINUX_SHA256" "$archive" | sha256sum --check -
