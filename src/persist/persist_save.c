@@ -406,9 +406,10 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
     }
     /* Each encoder needs its own 256 KiB hash table. Bound their number
      * by total input bytes so tiny sections can share a warm table. */
-    const uint32_t window = desc->executor != NULL && desc->executor->run != NULL
-                                ? SAVE_BATCH_BLOCKS * LAIUE_PERSIST_LZ_BLOCK_SIZE
-                                : LAIUE_PERSIST_LZ_BLOCK_SIZE;
+    const uint32_t window =
+        desc->executor != NULL && desc->executor->run != NULL && desc->executor->context != NULL
+            ? SAVE_BATCH_BLOCKS * LAIUE_PERSIST_LZ_BLOCK_SIZE
+            : LAIUE_PERSIST_LZ_BLOCK_SIZE;
     uint32_t work = 0u;
     uint64_t copySize = 0u;
     for (uint32_t index = 0u; index < count; ++index)

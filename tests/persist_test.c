@@ -820,7 +820,7 @@ static void ReverseRanges(void *context, uint32_t count, uint32_t grain,
     }
 }
 
-static void TestSectionBatches(void)
+static void TestSectionBatches(const LaiueTaskExecutor *pool)
 {
     /* A copied city section and an empty section interrupt the batch.
      * The executor completes ranges in reverse directory order. */
@@ -847,6 +847,16 @@ static void TestSectionBatches(void)
     uint8_t *serial = NULL;
     uint64_t serialSize = 0u;
     Expect(ReadWholeFile(savePath, &serial, &serialSize), "serial file");
+    LaiueTaskExecutor inactive = *pool;
+    inactive.context = NULL;
+    save.executor = &inactive;
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "inactive executor");
+    uint8_t *fallback = NULL;
+    uint64_t fallbackSize = 0u;
+    Expect(ReadWholeFile(savePath, &fallback, &fallbackSize) && serialSize == fallbackSize &&
+               memcmp(serial, fallback, (size_t)serialSize) == 0,
+           "inactive executor preserves serial compression");
+    PlatformFree(fallback);
     uint32_t dispatchedBlocks = 0u;
     LaiueTaskExecutor executor = {sizeof(executor), &dispatchedBlocks, ReverseRanges};
     save.executor = &executor;
@@ -948,7 +958,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     TestMigrations();
     TestJobs();
     TestLoadJob();
-    TestSectionBatches();
+    TestSectionBatches(&executor);
 
     LaiueTaskPoolDestroy(pool);
     PlatformFree(bigData);
