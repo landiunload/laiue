@@ -113,45 +113,33 @@ bool LaiueModAsciiEquals(const char *first, const char *second)
     return first[index] == second[index];
 }
 
-bool LaiueModServiceNameHashIfSafe(const char *name, uint32_t *outHash)
+static bool NameAlphaNumeric(unsigned char c)
 {
-    if (name == NULL || name[0] == '\0' || outHash == NULL)
-    {
-        return false;
-    }
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
 
-    uint32_t length = 0;
+uint32_t LaiueModServiceNameHashIfSafe(const char *name, uint32_t *outHash)
+{
+    if (name == NULL || outHash == NULL || !NameAlphaNumeric((unsigned char)name[0]))
+        return 0u;
     uint32_t hash = 2166136261u;
-    bool previousDot = false;
-    while (name[length] != '\0')
+    for (uint32_t i = 0u; i < LAIUE_MOD_SERVICE_NAME_CAPACITY; ++i)
     {
-        unsigned char character = (unsigned char)name[length];
-        bool alphaNumeric = (character >= 'a' && character <= 'z') ||
-                            (character >= 'A' && character <= 'Z') ||
-                            (character >= '0' && character <= '9');
-        bool punctuation = character == '.' || character == '_' || character == '-';
-        if ((!alphaNumeric && !punctuation) || length + 1u >= LAIUE_MOD_SERVICE_NAME_CAPACITY ||
-            (character == '.' && previousDot))
+        const unsigned char c = (unsigned char)name[i];
+        if (c == 0u)
         {
-            return false;
+            *outHash = hash;
+            return i;
         }
-        hash = (hash ^ character) * 16777619u;
-        previousDot = character == '.';
-        ++length;
+        if (!NameAlphaNumeric(c))
+        {
+            if ((c != '.' && c != '_' && c != '-') || i + 1u >= LAIUE_MOD_SERVICE_NAME_CAPACITY ||
+                name[i + 1u] == '\0' || (c == '.' && name[i + 1u] == '.'))
+                return 0u;
+        }
+        hash = (hash ^ c) * 16777619u;
     }
-
-    unsigned char first = (unsigned char)name[0];
-    unsigned char last = (unsigned char)name[length - 1u];
-    bool firstAlphaNumeric = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') ||
-                             (first >= '0' && first <= '9');
-    bool lastAlphaNumeric = (last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z') ||
-                            (last >= '0' && last <= '9');
-    if (!firstAlphaNumeric || !lastAlphaNumeric)
-    {
-        return false;
-    }
-    *outHash = hash;
-    return true;
+    return 0u;
 }
 
 bool LaiueModWideCopy(wchar_t *destination, uint32_t capacity, const wchar_t *source)

@@ -7,6 +7,7 @@
 //   lookup_few/many_hit   - LaiueModuleHostQueryService over registered services
 //   lookup_few/many_miss  - the same lookup for an absent service name
 //   register128           - register/unregister a full 128-entry registry
+//   profile_one           - load and unload a partial profile with one provider
 //   lifecycle_flat        - 32 modules requiring 32 host-owned services
 //   lifecycle_chain       - 16 chained modules publishing their own services
 //
@@ -27,7 +28,8 @@
 #define HOST_MANY_SERVICES LAIUE_MODULE_HOST_MAX_SERVICES
 #define HOST_FLAT_MODS 32u
 #define HOST_CHAIN_MODS 16u
-#define HOST_LOOKUP_ITERATIONS 200000u
+#define HOST_LOOKUP_ITERATIONS 1000000u
+#define HOST_PROFILE_ROUNDS 10000u
 #define HOST_REGISTER_ROUNDS 4000u
 #define HOST_LIFECYCLE_ROUNDS 2000u
 #define HOST_WARMUP_DIVISOR 20u
@@ -150,6 +152,10 @@ static double MeasureLookup(uint32_t serviceCount, bool miss, uint32_t rounds,
 {
     LaiueModuleHost *host = CreateHostWithServices(serviceCount);
     const char *missingName = "bench.svc.absent";
+    for (uint32_t index = 0u; index < serviceCount; ++index)
+        if (LaiueModuleHostQueryService(host, g_hostServices.names[index], 1u, 1u, NULL, NULL) !=
+            &g_hostServices.tables[index])
+            Fail("lookup returned the wrong table");
     uint64_t sum = 0u;
     double begin = PlatformMonotonicSeconds();
     for (uint32_t round = 0u; round < rounds; ++round)
@@ -164,6 +170,8 @@ static double MeasureLookup(uint32_t serviceCount, bool miss, uint32_t rounds,
         sum += size >= 1u ? 1u : 0u;
     }
     double elapsed = PlatformMonotonicSeconds() - begin;
+    if (sum != (miss ? 0u : (uint64_t)rounds * 3u))
+        Fail("unexpected lookup result");
     LaiueModuleHostDestroy(host);
     *checksum = sum;
     return elapsed;
@@ -298,6 +306,30 @@ static double MeasureLifecycleFlat(uint32_t rounds, uint64_t *checksum)
         }
     }
     double elapsed = PlatformMonotonicSeconds() - begin;
+    LaiueModuleHostDestroy(host);
+    *checksum = sum;
+    return elapsed;
+}
+
+static double MeasureProfile(uint32_t rounds, uint64_t *checksum)
+{
+    LaiueModuleHost *host = CreateHostWithServices(1u);
+    const LaiueModuleBinaryV1 binary = {NULL, LAIUE_MODULE_BINARY_STATIC, g_flat.apiPointers[0]};
+    LaiueModuleLoadReportEntryV1 entry;
+    LaiueModuleLoadReportV1 report;
+    LaiueModuleLoadReportInitialize(&report, &entry, 1u);
+    uint64_t sum = 0u;
+    const double begin = PlatformMonotonicSeconds();
+    for (uint32_t i = 0u; i < rounds; ++i)
+    {
+        if (LaiueModuleHostLoadProfile(host, &binary, 1u, LAIUE_MODULE_PROFILE_ALLOW_PARTIAL,
+                                       &report, NULL) != LAIUE_MODULE_OK ||
+            report.loadedCount != 1u || report.skippedCount != 0u)
+            Fail("single-module profile failed");
+        sum += report.loadedCount;
+        LaiueModuleHostUnloadAll(host);
+    }
+    const double elapsed = PlatformMonotonicSeconds() - begin;
     LaiueModuleHostDestroy(host);
     *checksum = sum;
     return elapsed;
@@ -460,8 +492,11 @@ LAIUE_TEST_ENTRY(ModuleHostBenchmarkEntryPoint)
     (void)MeasureRegister(HOST_REGISTER_ROUNDS / HOST_WARMUP_DIVISOR, &checksum);
     (void)MeasureLifecycleFlat(HOST_LIFECYCLE_ROUNDS / HOST_WARMUP_DIVISOR, &checksum);
     (void)MeasureLifecycleChain(HOST_LIFECYCLE_ROUNDS / HOST_WARMUP_DIVISOR, &checksum);
+    (void)MeasureProfile(HOST_PROFILE_ROUNDS / HOST_WARMUP_DIVISOR, &checksum);
 
-    double elapsed = MeasureLookup(HOST_FEW_SERVICES, false, HOST_LOOKUP_ITERATIONS, &checksum);
+    double elapsed = MeasureLookup(1u, false, HOST_LOOKUP_ITERATIONS, &checksum);
+    Report("lookup_one_hit", HOST_LOOKUP_ITERATIONS, elapsed, checksum);
+    elapsed = MeasureLookup(HOST_FEW_SERVICES, false, HOST_LOOKUP_ITERATIONS, &checksum);
     Report("lookup_few_hit", HOST_LOOKUP_ITERATIONS, elapsed, checksum);
     elapsed = MeasureLookup(HOST_MANY_SERVICES, false, HOST_LOOKUP_ITERATIONS, &checksum);
     Report("lookup_many_hit", HOST_LOOKUP_ITERATIONS, elapsed, checksum);
@@ -475,6 +510,8 @@ LAIUE_TEST_ENTRY(ModuleHostBenchmarkEntryPoint)
     Report("lifecycle_flat", HOST_FLAT_MODS * HOST_LIFECYCLE_ROUNDS, elapsed, checksum);
     elapsed = MeasureLifecycleChain(HOST_LIFECYCLE_ROUNDS, &checksum);
     Report("lifecycle_chain", HOST_CHAIN_MODS * HOST_LIFECYCLE_ROUNDS, elapsed, checksum);
+    elapsed = MeasureProfile(HOST_PROFILE_ROUNDS, &checksum);
+    Report("profile_one", HOST_PROFILE_ROUNDS, elapsed, checksum);
 
     g_sink += checksum;
     WriteText("r3modhost2 done sink=");

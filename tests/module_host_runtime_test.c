@@ -231,7 +231,11 @@ static uint32_t fillerStopsBeforeSolo;
 /* A load in progress is invisible outside it, even to running modules. */
 static void LateCreated(RuntimeModule *module)
 {
-    (void)module;
+    const LaiueModuleServiceV1 nested = {"runtime.nested", 1u, &module->table,
+                                         sizeof(module->table)};
+    Expect(LaiueModuleHostRegisterService(host, &nested, NULL) == LAIUE_MODULE_BUSY &&
+               LaiueModuleHostUnregisterService(host, lateName, NULL) == LAIUE_MODULE_BUSY,
+           "host edits cannot interleave with a running load");
     lateHiddenFromApplication =
         LaiueModuleHostQueryService(host, lateName, 1u, 1u, NULL, NULL) == NULL;
     lateHiddenFromRunningModule = observerTable->probe(lateName) == NULL;
@@ -335,6 +339,78 @@ static LaiueModuleStatus LoadOne(const LaiueModuleApiV1 *api, LaiueModuleDiagnos
 {
     const LaiueModuleApiV1 *apis[] = {api};
     return LaiueModuleHostLoadStatic(host, apis, 1u, diagnostic);
+}
+
+static void ExpectServiceRegistry(void)
+{
+    /* The first two names share the entire FNV-1a hash (0x5e4daa9d).
+     * The third shares its low byte. Removing one must preserve the others. */
+    static const char *const collisions[] = {"costarring", "liquid", "test.451"};
+    static char names[LAIUE_MODULE_HOST_MAX_SERVICES][4];
+    static uint32_t values[LAIUE_MODULE_HOST_MAX_SERVICES];
+    LaiueModuleServiceV1 service = {.version = 1u, .tableSize = sizeof(values[0])};
+    static char limit[LAIUE_MODULE_MAX_NAME + 1u];
+    for (uint32_t i = 0u; i < LAIUE_MODULE_MAX_NAME; ++i)
+        limit[i] = 'a';
+    static const char *const invalid[] = {NULL,     "",    ".svc", "_svc",  "svc-",
+                                          "svc..x", "a/b", "a b",  "a\x80", limit};
+    service.table = &values[0];
+    for (uint32_t i = 0u; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    {
+        service.name = invalid[i];
+        Expect(LaiueModuleHostRegisterService(host, &service, NULL) ==
+                       LAIUE_MODULE_SERVICE_INVALID &&
+                   LaiueModuleHostUnregisterService(host, invalid[i], NULL) ==
+                       LAIUE_MODULE_SERVICE_INVALID,
+               "invalid service names are rejected consistently");
+    }
+    limit[LAIUE_MODULE_MAX_NAME - 1u] = '\0';
+    service.name = limit;
+    Expect(LaiueModuleHostRegisterService(host, &service, NULL) == LAIUE_MODULE_OK &&
+               LaiueModuleHostQueryService(host, limit, 1u, 1u, NULL, NULL) == service.table &&
+               LaiueModuleHostUnregisterService(host, limit, NULL) == LAIUE_MODULE_OK,
+           "the longest valid service name works");
+    for (uint32_t i = 0u; i < LAIUE_MODULE_HOST_MAX_SERVICES; ++i)
+    {
+        names[i][0] = 's';
+        names[i][1] = (char)('a' + i / 26u);
+        names[i][2] = (char)('a' + i % 26u);
+        service.name = i < 3u ? collisions[i] : names[i];
+        service.table = &values[i];
+        Expect(LaiueModuleHostRegisterService(host, &service, NULL) == LAIUE_MODULE_OK,
+               "every registry slot is usable");
+    }
+    service.name = "overflow";
+    Expect(LaiueModuleHostRegisterService(host, &service, NULL) == LAIUE_MODULE_CAPACITY,
+           "a full registry refuses another name");
+    service.name = collisions[1];
+    Expect(LaiueModuleHostRegisterService(host, &service, NULL) == LAIUE_MODULE_DUPLICATE_SERVICE,
+           "a duplicate in a full registry is still a duplicate");
+    Expect(LaiueModuleHostUnregisterService(host, service.name, NULL) == LAIUE_MODULE_OK &&
+               LaiueModuleHostUnregisterService(host, service.name, NULL) ==
+                   LAIUE_MODULE_SERVICE_NOT_FOUND,
+           "removal only unlinks the requested name");
+    uint32_t version = 99u;
+    uint32_t size = 99u;
+    Expect(!LaiueModuleHostQueryService(host, service.name, 1u, 1u, &version, &size) &&
+               version == 0u && size == 0u,
+           "a removed name cannot resolve to a colliding table");
+    static uint32_t replacement;
+    service.table = &replacement;
+    service.version = 2u;
+    Expect(LaiueModuleHostRegisterService(host, &service, NULL) == LAIUE_MODULE_OK &&
+               LaiueModuleHostQueryService(host, service.name, 2u, sizeof(replacement), &version,
+                                           &size) == &replacement &&
+               version == 2u && size == sizeof(replacement),
+           "a reused slot exposes only the new registration");
+    for (uint32_t i = 0u; i < LAIUE_MODULE_HOST_MAX_SERVICES; ++i)
+    {
+        const char *name = i < 3u ? collisions[i] : names[i];
+        const uint32_t *expected = i == 1u ? &replacement : &values[i];
+        Expect(LaiueModuleHostQueryService(host, name, 1u, 1u, NULL, NULL) == expected &&
+                   LaiueModuleHostUnregisterService(host, name, NULL) == LAIUE_MODULE_OK,
+               "other services remain reachable through arbitrary removals");
+    }
 }
 
 static void ExpectAdditiveLoads(void)
@@ -581,6 +657,7 @@ LAIUE_TEST_ENTRY(ModuleHostRuntimeTestEntryPoint)
     host = LaiueModuleHostCreate(&config, &diagnostic);
     Expect(host != NULL, "module host creates");
 
+    ExpectServiceRegistry();
     ExpectAdditiveLoads();
     ExpectTransactionalLoads();
     ExpectUnloads();

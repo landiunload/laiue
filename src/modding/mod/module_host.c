@@ -9,22 +9,29 @@
 /* Module sets are 64-bit masks and every module keeps one bit per service. */
 _Static_assert(LAIUE_MODULE_HOST_MAX_MODULES <= 64u, "a module set must fit in 64 bits");
 _Static_assert(LAIUE_MODULE_HOST_MAX_SERVICES % 32u == 0u, "service bits fill whole words");
+_Static_assert(LAIUE_MODULE_HOST_MAX_SERVICES <= UINT8_MAX, "one-based service links must fit");
+_Static_assert(LAIUE_MODULE_MAX_NAME - 1u <= UINT8_MAX, "service name length must fit");
+_Static_assert(LAIUE_MOD_SERVICE_NAME_CAPACITY == LAIUE_MODULE_MAX_NAME, "shared name grammar");
 #define SERVICE_WORDS (LAIUE_MODULE_HOST_MAX_SERVICES / 32u)
 
 typedef struct ModuleService
 {
-    bool used;
+    uint8_t nameLength; /* Zero marks an unused slot. */
     /* Published by a module of the load in progress. Only modules of that
      * load see it until the load commits, so nothing outside can keep a
      * pointer into a module that the load may still roll back. */
     bool pending;
-    uint32_t owner;
-    /* Precomputed from value.name at publish time. It is only a prefilter:
+    uint8_t owner;
+    uint8_t next;
+    /* Precomputed from name at publish time. It is only a prefilter:
      * an equal hash still falls back to the exact name comparison, so a
      * collision cannot change which service is found. The service contract
      * keeps published names immutable for the lifetime of the registration. */
     uint32_t nameHash;
-    LaiueModuleServiceV1 value;
+    uint32_t version;
+    uint32_t tableSize;
+    const char *name;
+    const void *table;
 } ModuleService;
 
 typedef struct LoadedModule
@@ -44,8 +51,6 @@ typedef struct LoadedModule
     LaiueModuleHostV1 hostApi;
     void *context;
     char id[LAIUE_MODULE_MAX_NAME];
-    char version[LAIUE_MODULE_MAX_NAME];
-    uint64_t createOrder;
     uint64_t startOrder;
     /* One bit per service slot: the module obtained that table or declared
      * it as required. A provider never leaves while another loaded module
@@ -64,10 +69,12 @@ struct LaiueModuleHost
     bool lifecycleBusy;
     /* Lifecycle order across every load of this host, so modules added at
      * run time unwind after the ones that started before them. */
-    uint64_t nextCreateOrder;
     uint64_t nextStartOrder;
     LoadedModule modules[LAIUE_MODULE_HOST_MAX_MODULES];
     ModuleService services[LAIUE_MODULE_HOST_MAX_SERVICES];
+    /* Links store slot + 1. Zero is the end of a chain in a fresh host.
+     * Slots stay put because module dependency bits refer to their indices. */
+    uint8_t buckets[LAIUE_MODULE_HOST_MAX_SERVICES];
     uint32_t loadedCount;
 };
 
@@ -128,55 +135,18 @@ const char *LaiueModuleStatusString(LaiueModuleStatus status)
 
 static bool SafeName(const char *name)
 {
-    if (name == NULL || name[0] == '\0')
-        return false;
-    uint32_t length = 0u;
-    bool previousDot = false;
-    while (name[length] != '\0')
-    {
-        unsigned char c = (unsigned char)name[length];
-        bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        if ((!alpha && c != '.' && c != '_' && c != '-') || length + 1u >= LAIUE_MODULE_MAX_NAME ||
-            (c == '.' && previousDot))
-            return false;
-        previousDot = c == '.';
-        ++length;
-    }
-    unsigned char first = (unsigned char)name[0];
-    unsigned char last = (unsigned char)name[length - 1u];
-    bool firstAlpha = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') ||
-                      (first >= '0' && first <= '9');
-    bool lastAlpha = (last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z') ||
-                     (last >= '0' && last <= '9');
-    return firstAlpha && lastAlpha;
+    uint32_t unused;
+    return LaiueModServiceNameHashIfSafe(name, &unused) != 0u;
 }
 
 static bool CopyName(char destination[LAIUE_MODULE_MAX_NAME], const char *source)
 {
-    if (!SafeName(source))
+    uint32_t unused;
+    const uint32_t length = LaiueModServiceNameHashIfSafe(source, &unused);
+    if (length == 0u)
         return false;
-    uint32_t index = 0u;
-    while (source[index] != '\0')
-    {
-        destination[index] = source[index];
-        ++index;
-    }
-    destination[index] = '\0';
+    memcpy(destination, source, length + 1u);
     return true;
-}
-
-/* FNV-1a over the exact service name bytes. SafeName already guarantees the
- * string is bounded and NUL-terminated, so this cannot walk past it. */
-static uint32_t NameHash(const char *name)
-{
-    uint32_t hash = 2166136261u;
-    while (*name != '\0')
-    {
-        hash ^= (unsigned char)*name;
-        hash *= 16777619u;
-        ++name;
-    }
-    return hash;
 }
 
 static bool Begin(LaiueModuleHost *host)
@@ -222,10 +192,49 @@ static bool UsesService(const LoadedModule *module, uint32_t service)
     return (module->usedServices[service / 32u] & (UINT32_C(1) << (service % 32u))) != 0u;
 }
 
+typedef struct ServiceKey
+{
+    uint32_t hash;
+    uint32_t length;
+} ServiceKey;
+
+static bool ServiceName(const char *name, ServiceKey *key)
+{
+    key->length = LaiueModServiceNameHashIfSafe(name, &key->hash);
+    return key->length != 0u;
+}
+
+/* The caller holds the host lock or owns the lifecycle transaction.
+ * Duplicates are forbidden even if a service is temporarily invisible. */
+static uint32_t ServiceSlot(const LaiueModuleHost *host, const char *name, ServiceKey key)
+{
+    uint8_t link = host->buckets[key.hash % LAIUE_MODULE_HOST_MAX_SERVICES];
+    while (link != 0u)
+    {
+        const ModuleService *entry = &host->services[link - 1u];
+        if (entry->nameHash == key.hash && entry->nameLength == key.length &&
+            memcmp(entry->name, name, key.length) == 0)
+            return link - 1u;
+        link = entry->next;
+    }
+    return LAIUE_MODULE_HOST_MAX_SERVICES;
+}
+
+static bool ProfileHostProvides(const LaiueModuleHost *host, const char *name)
+{
+    ServiceKey key;
+    return ServiceName(name, &key) && ServiceSlot(host, name, key) < LAIUE_MODULE_HOST_MAX_SERVICES;
+}
+
 /* The caller holds the lock exclusively. Clearing the bit in every module
  * keeps a reused slot from inheriting the users of the service it held. */
 static void ForgetService(LaiueModuleHost *host, uint32_t service)
 {
+    const ModuleService *entry = &host->services[service];
+    uint8_t *link = &host->buckets[entry->nameHash % LAIUE_MODULE_HOST_MAX_SERVICES];
+    while (*link != service + 1u)
+        link = &host->services[*link - 1u].next;
+    *link = entry->next;
     for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_MODULES; ++index)
         host->modules[index].usedServices[service / 32u] &= ~(UINT32_C(1) << (service % 32u));
     memset(&host->services[service], 0, sizeof(host->services[service]));
@@ -244,20 +253,18 @@ static bool ServiceVisible(const LaiueModuleHost *host, const ModuleService *ser
     return true;
 }
 
-static uint32_t FindService(const LaiueModuleHost *host, const char *name, uint32_t nameHash,
+static uint32_t FindService(const LaiueModuleHost *host, const char *name, ServiceKey key,
                             uint32_t minimumVersion, uint32_t minimumSize,
                             const LoadedModule *consumer)
 {
-    for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
-    {
-        const ModuleService *service = &host->services[index];
-        if (service->used && service->nameHash == nameHash &&
-            service->value.version >= minimumVersion && service->value.tableSize >= minimumSize &&
-            ServiceVisible(host, service, consumer) &&
-            LaiueModAsciiEquals(service->value.name, name))
-            return index;
-    }
-    return LAIUE_MODULE_HOST_MAX_SERVICES;
+    const uint32_t index = ServiceSlot(host, name, key);
+    if (index == LAIUE_MODULE_HOST_MAX_SERVICES)
+        return index;
+    const ModuleService *service = &host->services[index];
+    if (service->version < minimumVersion || service->tableSize < minimumSize ||
+        !ServiceVisible(host, service, consumer))
+        return LAIUE_MODULE_HOST_MAX_SERVICES;
+    return index;
 }
 
 /* Looks a service up for a module or, with consumer NULL, for the
@@ -271,20 +278,20 @@ static const void *QueryFor(LaiueModuleHost *host, LoadedModule *consumer, const
         *outVersion = 0u;
     if (outSize != NULL)
         *outSize = 0u;
-    if (host == NULL || !SafeName(name))
+    ServiceKey key;
+    if (host == NULL || !ServiceName(name, &key))
         return NULL;
-    const uint32_t nameHash = NameHash(name);
     const void *result = NULL;
     uint32_t version = 0u;
     uint32_t size = 0u;
     bool noted = true;
     PlatformRwLockAcquireShared(&host->lock);
-    uint32_t index = FindService(host, name, nameHash, minimumVersion, minimumSize, consumer);
+    uint32_t index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
     if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
     {
-        result = host->services[index].value.table;
-        version = host->services[index].value.version;
-        size = host->services[index].value.tableSize;
+        result = host->services[index].table;
+        version = host->services[index].version;
+        size = host->services[index].tableSize;
         noted = !record || consumer == NULL || UsesService(consumer, index);
     }
     PlatformRwLockReleaseShared(&host->lock);
@@ -294,12 +301,12 @@ static const void *QueryFor(LaiueModuleHost *host, LoadedModule *consumer, const
          * the service cannot go away between the lookup and the note. */
         result = NULL;
         PlatformRwLockAcquireExclusive(&host->lock);
-        index = FindService(host, name, nameHash, minimumVersion, minimumSize, consumer);
+        index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
         if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
         {
-            result = host->services[index].value.table;
-            version = host->services[index].value.version;
-            size = host->services[index].value.tableSize;
+            result = host->services[index].table;
+            version = host->services[index].version;
+            size = host->services[index].tableSize;
             consumer->usedServices[index / 32u] |= UINT32_C(1) << (index % 32u);
         }
         PlatformRwLockReleaseExclusive(&host->lock);
@@ -384,34 +391,35 @@ static bool DeclaresService(const LoadedModule *module, const char *name)
     return false;
 }
 
+static bool ValidService(const LaiueModuleServiceV1 *service, ServiceKey *key)
+{
+    return service != NULL && service->version != 0u && service->table != NULL &&
+           service->tableSize != 0u && ServiceName(service->name, key);
+}
+
 static LaiueModuleStatus PublishFor(LaiueModuleHost *host, uint32_t owner,
-                                    const LaiueModuleServiceV1 *service,
+                                    const LaiueModuleServiceV1 *service, ServiceKey key,
                                     LaiueModuleDiagnostic *diagnostic)
 {
-    if (service == NULL || !SafeName(service->name) || service->version == 0u ||
-        service->table == NULL || service->tableSize == 0u || owner > LAIUE_MODULE_HOST_MAX_MODULES ||
-        (owner < LAIUE_MODULE_HOST_MAX_MODULES &&
-         !DeclaresService(&host->modules[owner], service->name)))
-        return Fail(diagnostic, LAIUE_MODULE_SERVICE_INVALID, "service is not declared by module");
-    const uint32_t serviceHash = NameHash(service->name);
+    if (ServiceSlot(host, service->name, key) < LAIUE_MODULE_HOST_MAX_SERVICES)
+        return Fail(diagnostic, LAIUE_MODULE_DUPLICATE_SERVICE, "service already published");
     for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
     {
         ModuleService *current = &host->services[index];
-        if (current->used && current->nameHash == serviceHash &&
-            LaiueModAsciiEquals(current->value.name, service->name))
-            return Fail(diagnostic, LAIUE_MODULE_DUPLICATE_SERVICE, "service already published");
-    }
-    for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
-    {
-        ModuleService *current = &host->services[index];
-        if (!current->used)
+        if (current->nameLength == 0u)
         {
-            current->used = true;
+            current->nameLength = (uint8_t)key.length;
             current->pending =
                 owner < LAIUE_MODULE_HOST_MAX_MODULES && host->modules[owner].pending;
-            current->owner = owner;
-            current->nameHash = serviceHash;
-            current->value = *service;
+            current->owner = (uint8_t)owner;
+            current->nameHash = key.hash;
+            current->name = service->name;
+            current->version = service->version;
+            current->table = service->table;
+            current->tableSize = service->tableSize;
+            uint8_t *head = &host->buckets[key.hash % LAIUE_MODULE_HOST_MAX_SERVICES];
+            current->next = *head;
+            *head = (uint8_t)(index + 1u);
             return LAIUE_MODULE_OK;
         }
     }
@@ -425,14 +433,17 @@ static LaiueModuleStatus LAIUE_MODULE_CALL ApiPublish(void *context,
     LaiueModuleHost *host = module == NULL ? NULL : module->owner;
     if (host == NULL)
         return LAIUE_MODULE_INVALID_ARGUMENT;
-    LaiueModuleDiagnostic diagnostic;
     PlatformRwLockAcquireExclusive(&host->lock);
-    /* A module publishes only from its own create and start, while the load
-     * that adds it is still in progress. */
-    LaiueModuleStatus status =
-        !module->pending || module->started
-            ? LAIUE_MODULE_BUSY
-            : PublishFor(host, (uint32_t)(module - host->modules), service, &diagnostic);
+    /* A module publishes only from its own create and start. */
+    LaiueModuleStatus status = LAIUE_MODULE_BUSY;
+    if (module->pending && !module->started)
+    {
+        ServiceKey key;
+        if (!ValidService(service, &key) || !DeclaresService(module, service->name))
+            status = LAIUE_MODULE_SERVICE_INVALID;
+        else
+            status = PublishFor(host, (uint32_t)(module - host->modules), service, key, NULL);
+    }
     PlatformRwLockReleaseExclusive(&host->lock);
     return status;
 }
@@ -443,22 +454,20 @@ static LaiueModuleStatus LAIUE_MODULE_CALL ApiUnpublish(void *context, const cha
     LaiueModuleHost *host = module == NULL ? NULL : module->owner;
     if (host == NULL)
         return LAIUE_MODULE_INVALID_ARGUMENT;
-    if (!SafeName(name))
+    ServiceKey key;
+    if (!ServiceName(name, &key))
         return LAIUE_MODULE_SERVICE_INVALID;
-    const uint32_t nameHash = NameHash(name);
     PlatformRwLockAcquireExclusive(&host->lock);
-    LaiueModuleStatus status =
-        !module->pending || module->started ? LAIUE_MODULE_BUSY : LAIUE_MODULE_SERVICE_NOT_FOUND;
-    for (uint32_t index = 0u; status != LAIUE_MODULE_BUSY &&
-                                index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
+    LaiueModuleStatus status = LAIUE_MODULE_BUSY;
+    if (module->pending && !module->started)
     {
-        if (host->services[index].used && host->services[index].owner == (uint32_t)(module - host->modules) &&
-            host->services[index].nameHash == nameHash &&
-            LaiueModAsciiEquals(host->services[index].value.name, name))
+        const uint32_t index = ServiceSlot(host, name, key);
+        status = LAIUE_MODULE_SERVICE_NOT_FOUND;
+        if (index < LAIUE_MODULE_HOST_MAX_SERVICES &&
+            host->services[index].owner == (uint32_t)(module - host->modules))
         {
             ForgetService(host, index);
             status = LAIUE_MODULE_OK;
-            break;
         }
     }
     PlatformRwLockReleaseExclusive(&host->lock);
@@ -527,7 +536,7 @@ static void RemoveOwnedServices(LaiueModuleHost *host, uint32_t owner)
 {
     PlatformRwLockAcquireExclusive(&host->lock);
     for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
-        if (host->services[index].used && host->services[index].owner == owner)
+        if (host->services[index].nameLength != 0u && host->services[index].owner == owner)
             ForgetService(host, index);
     PlatformRwLockReleaseExclusive(&host->lock);
 }
@@ -552,7 +561,7 @@ static void CollectUsers(const LaiueModuleHost *host, uint64_t users[LAIUE_MODUL
     for (uint32_t service = 0u; service < LAIUE_MODULE_HOST_MAX_SERVICES; ++service)
     {
         const ModuleService *entry = &host->services[service];
-        if (!entry->used || entry->owner >= LAIUE_MODULE_HOST_MAX_MODULES)
+        if (entry->nameLength == 0u || entry->owner >= LAIUE_MODULE_HOST_MAX_MODULES)
             continue;
         for (uint32_t consumer = 0u; consumer < LAIUE_MODULE_HOST_MAX_MODULES; ++consumer)
             if (consumer != entry->owner && host->modules[consumer].used &&
@@ -680,7 +689,6 @@ static void RemoveStartedModule(LaiueModuleHost *host, uint32_t index)
         if (module->api->stop != NULL)
             module->api->stop(module->context);
         SetModuleStarted(host, module, false);
-        RemoveOwnedServices(host, index);
         PlatformRwLockAcquireExclusive(&host->lock);
         if (host->loadedCount != 0u)
             --host->loadedCount;
@@ -748,15 +756,17 @@ LaiueModuleStatus LaiueModuleHostRegisterService(LaiueModuleHost *host,
                                                  LaiueModuleDiagnostic *diagnostic)
 {
     DiagnosticClear(diagnostic);
-    if (host == NULL || service == NULL || !SafeName(service->name) || service->version == 0u ||
-        service->table == NULL || service->tableSize == 0u)
+    ServiceKey key;
+    if (host == NULL || !ValidService(service, &key))
         return Fail(diagnostic, LAIUE_MODULE_SERVICE_INVALID, "invalid host service");
-    if (!Begin(host))
-        return Fail(diagnostic, LAIUE_MODULE_BUSY, "module lifecycle is active");
+    /* Registration has no callbacks. Check the lifecycle and update the
+     * registry under the same lock instead of opening a transaction. */
     PlatformRwLockAcquireExclusive(&host->lock);
-    LaiueModuleStatus status = PublishFor(host, LAIUE_MODULE_HOST_MAX_MODULES, service, diagnostic);
+    const LaiueModuleStatus status =
+        host->lifecycleBusy
+            ? Fail(diagnostic, LAIUE_MODULE_BUSY, "module lifecycle is active")
+            : PublishFor(host, LAIUE_MODULE_HOST_MAX_MODULES, service, key, diagnostic);
     PlatformRwLockReleaseExclusive(&host->lock);
-    End(host);
     return status;
 }
 
@@ -789,33 +799,32 @@ LaiueModuleStatus LaiueModuleHostUnregisterService(LaiueModuleHost *host, const 
                                                    LaiueModuleDiagnostic *diagnostic)
 {
     DiagnosticClear(diagnostic);
-    if (host == NULL || !SafeName(name))
+    ServiceKey key;
+    if (host == NULL || !ServiceName(name, &key))
         return Fail(diagnostic, LAIUE_MODULE_SERVICE_INVALID, "invalid service name");
-    if (!Begin(host))
-        return Fail(diagnostic, LAIUE_MODULE_BUSY, "module lifecycle is active");
     PlatformRwLockAcquireExclusive(&host->lock);
+    if (host->lifecycleBusy)
+    {
+        PlatformRwLockReleaseExclusive(&host->lock);
+        return Fail(diagnostic, LAIUE_MODULE_BUSY, "module lifecycle is active");
+    }
     LaiueModuleStatus status = LAIUE_MODULE_SERVICE_NOT_FOUND;
-    const uint32_t nameHash = NameHash(name);
-    for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
-        if (host->services[index].used && host->services[index].owner == LAIUE_MODULE_HOST_MAX_MODULES &&
-            host->services[index].nameHash == nameHash &&
-            LaiueModAsciiEquals(host->services[index].value.name, name))
+    const uint32_t index = ServiceSlot(host, name, key);
+    if (index < LAIUE_MODULE_HOST_MAX_SERVICES &&
+        host->services[index].owner == LAIUE_MODULE_HOST_MAX_MODULES)
+    {
+        /* No module may obtain the table between the check and removal. */
+        const uint32_t user = ServiceUser(host, index);
+        if (user < LAIUE_MODULE_HOST_MAX_MODULES)
+            status = FailNamed(diagnostic, LAIUE_MODULE_IN_USE, "service is in use by ",
+                               host->modules[user].id);
+        else
         {
-            /* Checked and removed under one lock: a module cannot obtain the
-             * table between the check and the removal. */
-            const uint32_t user = ServiceUser(host, index);
-            if (user < LAIUE_MODULE_HOST_MAX_MODULES)
-                status = FailNamed(diagnostic, LAIUE_MODULE_IN_USE, "service is in use by ",
-                                   host->modules[user].id);
-            else
-            {
-                ForgetService(host, index);
-                status = LAIUE_MODULE_OK;
-            }
-            break;
+            ForgetService(host, index);
+            status = LAIUE_MODULE_OK;
         }
+    }
     PlatformRwLockReleaseExclusive(&host->lock);
-    End(host);
     return status;
 }
 
@@ -907,10 +916,8 @@ static const char *ProviderConflict(const LaiueModuleHost *host, const uint32_t 
         for (uint32_t provided = 0u; provided < descriptor->providesCount; ++provided)
         {
             const char *name = descriptor->providesServices[provided];
-            for (uint32_t service = 0u; service < LAIUE_MODULE_HOST_MAX_SERVICES; ++service)
-                if (host->services[service].used &&
-                    LaiueModAsciiEquals(host->services[service].value.name, name))
-                    return "service is already provided";
+            if (ProfileHostProvides(host, name))
+                return "service is already provided";
             for (uint32_t prior = 0u; prior < index; ++prior)
             {
                 const LaiueModuleDescriptorV1 *priorDescriptor =
@@ -961,10 +968,9 @@ static const char *DescriptorProblem(const LaiueModuleDescriptorV1 *descriptor)
     return NULL;
 }
 
-/* Checks a module API before any of its code runs and copies its id and
- * version. On failure *outProblem says what is wrong. */
+/* Validate before running module code. Only the id is needed after loading. */
 static LaiueModuleStatus ValidateApi(const LaiueModuleApiV1 *api, char id[LAIUE_MODULE_MAX_NAME],
-                                     char version[LAIUE_MODULE_MAX_NAME], const char **outProblem)
+                                     const char **outProblem)
 {
     *outProblem = "module descriptor is invalid";
     if (api == NULL || api->structSize < offsetof(LaiueModuleApiV1, reserved))
@@ -981,7 +987,7 @@ static LaiueModuleStatus ValidateApi(const LaiueModuleApiV1 *api, char id[LAIUE_
         return LAIUE_MODULE_DESCRIPTOR_INVALID;
     }
     if (api->create == NULL || api->destroy == NULL || !CopyName(id, api->descriptor.id) ||
-        !CopyName(version, api->descriptor.version))
+        !SafeName(api->descriptor.version))
         return LAIUE_MODULE_DESCRIPTOR_INVALID;
     *outProblem = DescriptorProblem(&api->descriptor);
     return *outProblem == NULL ? LAIUE_MODULE_OK : LAIUE_MODULE_DESCRIPTOR_INVALID;
@@ -1065,9 +1071,8 @@ static void ProfileSetFailure(ProfileCandidate *candidate, LaiueModuleStatus sta
 static LaiueModuleStatus ProfileValidateApi(ProfileCandidate *candidate,
                                             const LaiueModuleApiV1 *api)
 {
-    char version[LAIUE_MODULE_MAX_NAME];
     const char *problem = NULL;
-    const LaiueModuleStatus status = ValidateApi(api, candidate->id, version, &problem);
+    const LaiueModuleStatus status = ValidateApi(api, candidate->id, &problem);
     if (status != LAIUE_MODULE_OK)
         return status;
     candidate->api = api;
@@ -1182,21 +1187,11 @@ static bool ProfileCandidateProvides(const ProfileCandidate *candidate, const ch
     return false;
 }
 
-static bool ProfileHostProvides(const LaiueModuleHost *host, const char *name)
-{
-    for (uint32_t index = 0u; index < LAIUE_MODULE_HOST_MAX_SERVICES; ++index)
-        if (host->services[index].used &&
-            LaiueModAsciiEquals(host->services[index].value.name, name))
-            return true;
-    return false;
-}
-
 static bool ProfilePlannedProvides(const ProfileCandidate *candidates, uint32_t count,
-                                   const bool planned[LAIUE_MODULE_HOST_MAX_MODULES],
                                    const char *name)
 {
     for (uint32_t index = 0u; index < count; ++index)
-        if (planned[index] && ProfileCandidateProvides(&candidates[index], name))
+        if (candidates[index].planned && ProfileCandidateProvides(&candidates[index], name))
             return true;
     return false;
 }
@@ -1305,7 +1300,7 @@ static LaiueModuleStatus OpenEntry(LaiueModuleHost *host, const LaiueModuleBinar
     }
     LoadedModule *module = &host->modules[slot];
     const char *problem = NULL;
-    LaiueModuleStatus status = ValidateApi(api, module->id, module->version, &problem);
+    LaiueModuleStatus status = ValidateApi(api, module->id, &problem);
     for (uint32_t other = 0u; status == LAIUE_MODULE_OK && other < LAIUE_MODULE_HOST_MAX_MODULES;
          ++other)
         if (host->modules[other].used && LaiueModAsciiEquals(host->modules[other].id, module->id))
@@ -1350,11 +1345,14 @@ static LaiueModuleStatus LoadModules(LaiueModuleHost *host, const LaiueModuleBin
     uint32_t inputs[LAIUE_MODULE_HOST_MAX_MODULES] = {0u};
     uint64_t members = 0u;
     uint32_t moduleCount = 0u;
+    /* No slots are released during this pass. A skipped binary leaves its
+     * slot free for the next input. */
+    uint32_t available = 0u;
     for (uint32_t input = 0u; input < count; ++input)
     {
-        uint32_t slot = 0u;
-        while (slot < LAIUE_MODULE_HOST_MAX_MODULES && host->modules[slot].used)
-            ++slot;
+        while (available < LAIUE_MODULE_HOST_MAX_MODULES && host->modules[available].used)
+            ++available;
+        const uint32_t slot = available;
         if (slot == LAIUE_MODULE_HOST_MAX_MODULES)
         {
             UnwindModules(host, members);
@@ -1431,7 +1429,6 @@ static LaiueModuleStatus LoadModules(LaiueModuleHost *host, const LaiueModuleBin
                 return Fail(diagnostic, LAIUE_MODULE_CREATE_FAILED, "module create callback failed");
             }
             module->created = true;
-            module->createOrder = host->nextCreateOrder++;
             if (module->api->start != NULL && !module->api->start(module->context))
             {
                 if (allowOptionalFailures && module->optional)
@@ -1539,8 +1536,7 @@ LaiueModuleStatus LaiueModuleHostLoad(LaiueModuleHost *host, const LaiueModuleBi
 static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModuleProfileV1 *profile,
                                      LaiueModuleLoadReportV1 *report,
                                      LaiueModuleDiagnostic *diagnostic,
-                                     ProfileCandidate *candidates, LaiueModuleBinaryV1 *selected,
-                                     bool *planned)
+                                     ProfileCandidate *candidates, LaiueModuleBinaryV1 *selected)
 {
     const LaiueModuleBinaryV1 *binaries = profile->binaries;
     const uint32_t count = profile->binaryCount;
@@ -1687,7 +1683,7 @@ static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModulePro
         for (uint32_t index = 0u; index < count; ++index)
         {
             ProfileCandidate *candidate = &candidates[index];
-            if (!candidate->active || planned[index])
+            if (!candidate->active || candidate->planned)
                 continue;
             const LaiueModuleDescriptorV1 *descriptor = &candidate->api->descriptor;
             bool ready = true;
@@ -1696,7 +1692,7 @@ static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModulePro
             {
                 const char *name = descriptor->requiresServices[requirement].name;
                 if (!ProfileHostProvides(host, name) &&
-                    !ProfilePlannedProvides(candidates, count, planned, name))
+                    !ProfilePlannedProvides(candidates, count, name))
                 {
                     ready = false;
                     break;
@@ -1704,14 +1700,13 @@ static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModulePro
             }
             if (ready)
             {
-                planned[index] = true;
                 candidate->planned = true;
                 progress = true;
             }
         }
     }
     for (uint32_t index = 0u; index < count; ++index)
-        if (candidates[index].active && !planned[index])
+        if (candidates[index].active && !candidates[index].planned)
         {
             const LaiueModuleDescriptorV1 *descriptor = &candidates[index].api->descriptor;
             bool providerExists = true;
@@ -1753,7 +1748,7 @@ static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModulePro
     uint32_t selectedCount = 0u;
     uint32_t selectedCandidates[LAIUE_MODULE_HOST_MAX_MODULES];
     for (uint32_t index = 0u; index < count; ++index)
-        if (planned[index])
+        if (candidates[index].planned)
         {
             selected[selectedCount] = binaries[index];
             selectedCandidates[selectedCount++] = index;
@@ -1773,7 +1768,7 @@ static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModulePro
         const char *message = diagnostic != NULL ? diagnostic->message
                                                   : LaiueModuleStatusString(status);
         for (uint32_t index = 0u; index < count; ++index)
-            if (planned[index])
+            if (candidates[index].planned)
                 ProfileSetFailure(&candidates[index], status, message);
         ProfileFillReport(report, candidates, count, 0u);
         return status;
@@ -1807,7 +1802,7 @@ static LaiueModuleStatus ProfileLoad(LaiueModuleHost *host, const LaiueModulePro
         return Fail(diagnostic, LAIUE_MODULE_PARTIAL, "profile disabled an optional module");
     }
     for (uint32_t index = 0u; index < count; ++index)
-        if (planned[index])
+        if (candidates[index].planned)
         {
             candidates[index].status = LAIUE_MODULE_OK;
             candidates[index].flags = LAIUE_MODULE_PROFILE_ENTRY_LOADED;
@@ -1873,25 +1868,20 @@ LaiueModuleStatus LaiueModuleHostLoadProfileV1(LaiueModuleHost *host,
     }
     else
     {
-        ProfileCandidate *candidates = (ProfileCandidate *)PlatformAllocate(
-            sizeof(*candidates) * LAIUE_MODULE_HOST_MAX_MODULES, true);
-        LaiueModuleBinaryV1 *selected = (LaiueModuleBinaryV1 *)PlatformAllocate(
-            sizeof(*selected) * LAIUE_MODULE_HOST_MAX_MODULES, true);
-        bool *planned =
-            (bool *)PlatformAllocate(sizeof(*planned) * LAIUE_MODULE_HOST_MAX_MODULES, true);
-        if (candidates == NULL || selected == NULL || planned == NULL)
+        /* Probe initializes every candidate. Only selectedCount entries of
+         * selected are read, and ProfileLoad writes those before use. */
+        ProfileCandidate *candidates = PlatformAllocate(sizeof(*candidates) * count, false);
+        LaiueModuleBinaryV1 *selected = PlatformAllocate(sizeof(*selected) * count, false);
+        if (candidates == NULL || selected == NULL)
             status =
                 Fail(diagnostic, LAIUE_MODULE_OUT_OF_MEMORY, "profile scratch allocation failed");
         else
         {
-            memset(candidates, 0, sizeof(*candidates) * LAIUE_MODULE_HOST_MAX_MODULES);
-            memset(planned, 0, sizeof(*planned) * LAIUE_MODULE_HOST_MAX_MODULES);
-            status = ProfileLoad(host, profile, report, diagnostic, candidates, selected, planned);
+            status = ProfileLoad(host, profile, report, diagnostic, candidates, selected);
             ProfileCloseProbes(candidates, count);
         }
         PlatformFree(candidates);
         PlatformFree(selected);
-        PlatformFree(planned);
     }
     End(host);
     return status;
