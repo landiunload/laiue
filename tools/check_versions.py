@@ -34,7 +34,8 @@ FIRST_IMAGES_SCHEMA = 5
 # Переменная в env workflow и то, с чем её сравнивать.
 ENV_PINS = {
     "LLVM_VERSION": "llvm-major",
-    "LLVM_WINDOWS_RELEASE": "llvm",
+    "LLVM_WINDOWS_RELEASE": "llvm-x64",
+    "LLVM_WINDOWS_ARM64_RELEASE": "llvm-arm64",
     "DXC_RELEASE": "dxc",
     "VULKAN_SDK_RELEASE": "vulkan-sdk",
     "ANDROID_NDK_VERSION": "android-ndk",
@@ -109,6 +110,32 @@ def github_latest(fetch, repository):
     return answer["tag_name"]
 
 
+def llvm_windows_versions(fetch, architectures):
+    """Проверяем именно архивы CI: выпуск может появиться раньше Windows-бинарников."""
+    versions = {}
+    page = 1
+    while architectures.keys() - versions.keys():
+        url = f"{GITHUB_API}llvm/llvm-project/releases?per_page=10&page={page}"
+        releases = json.loads(fetch(url))
+        for release in releases:
+            if release["draft"] or release["prerelease"]:
+                continue
+            version = release["tag_name"].removeprefix("llvmorg-")
+            if not PLAIN_VERSION.fullmatch(version):
+                continue
+            files = {a["name"] for a in release["assets"] if a["state"] == "uploaded"}
+            for source, target in architectures.items():
+                if f"clang+llvm-{version}-{target}-pc-windows-msvc.tar.zst" in files:
+                    versions[source] = max(version, versions.get(source, "0"), key=parse_version)
+        if len(releases) < 10:
+            break
+        page += 1
+    missing = architectures.keys() - versions.keys()
+    if missing:
+        raise SourceError(f"no stable Windows LLVM archive for {', '.join(sorted(missing))}")
+    return versions
+
+
 def newest_schema(fetch, template, first):
     """Самый свежий индекс Google: номер растёт, пока адрес существует."""
     body = fetch(template.format(first))
@@ -151,15 +178,17 @@ def newest_in_path(paths, prefix, suffix=""):
 
 def read_latest(fetch, sources):
     """Новейшие версии для набора источников: {источник: версия}."""
-    latest = {}
+    targets = {"llvm-x64": "x86_64", "llvm-arm64": "aarch64"}
+    requested = {key: arch for key, arch in targets.items() if key in sources}
+    latest = llvm_windows_versions(fetch, requested)
     repository = None
     images = None
-    for source in sorted(sources):
+    for source in sorted(set(sources) - latest.keys()):
         if source.startswith("github:"):
             latest[source] = github_latest(fetch, source.removeprefix("github:"))
-        elif source in ("llvm", "llvm-major"):
+        elif source == "llvm-major":
             tag = github_latest(fetch, "llvm/llvm-project").removeprefix("llvmorg-")
-            latest[source] = tag if source == "llvm" else tag.split(".")[0]
+            latest[source] = tag.split(".")[0]
         elif source == "dxc":
             latest[source] = github_latest(fetch, "microsoft/DirectXShaderCompiler")
         elif source == "cmake-minor":

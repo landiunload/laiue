@@ -13,11 +13,13 @@ import check_versions  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+LLVM_RELEASES = check_versions.GITHUB_API + "llvm/llvm-project/releases?per_page=10&page=1"
 
 WORKFLOW = f"""
 env:
   LLVM_VERSION: '23'
   LLVM_WINDOWS_RELEASE: 23.1.5
+  LLVM_WINDOWS_ARM64_RELEASE: 23.1.5
   DXC_RELEASE: v1.9.2609
   VULKAN_SDK_RELEASE: 1.4.363.1
   ANDROID_NDK_VERSION: 30.0.16248370
@@ -70,9 +72,22 @@ def github(tag):
     return json.dumps({"tag_name": tag}).encode()
 
 
+def llvm_release(version, *targets):
+    return {
+        "tag_name": f"llvmorg-{version}",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {"name": f"clang+llvm-{version}-{arch}-pc-windows-msvc.tar.zst", "state": "uploaded"}
+            for arch in targets
+        ],
+    }
+
+
 def sources():
     """Ответы, в которых всё закреплённое новейшее."""
     return {
+        LLVM_RELEASES: json.dumps([llvm_release("23.1.5", "x86_64", "aarch64")]).encode(),
         check_versions.GITHUB_API + "llvm/llvm-project/releases/latest": github("llvmorg-23.1.5"),
         check_versions.GITHUB_API
         + "microsoft/DirectXShaderCompiler/releases/latest": github("v1.9.2609"),
@@ -127,10 +142,32 @@ class CheckVersionsTest(unittest.TestCase):
         answers = sources()
         url = check_versions.GITHUB_API + "llvm/llvm-project/releases/latest"
         answers[url] = github("llvmorg-23.1.6")
+        answers[LLVM_RELEASES] = json.dumps([llvm_release("23.1.6", "x86_64", "aarch64")]).encode()
         code, text = self.check(answers)
         self.assertEqual(code, 1)
         self.assertRegex(text, r"LLVM_WINDOWS_RELEASE \| 23\.1\.5 \| 23\.1\.6 \| outdated")
         self.assertRegex(text, r"LLVM_VERSION \| 23 \| 23 \| ok")
+
+    def test_windows_llvm_tracks_the_uploaded_archive_for_each_target(self):
+        answers = sources()
+        newer = llvm_release("23.1.6", "aarch64", "x86_64")
+        newer["assets"][1]["state"] = "starter"
+        preview = llvm_release("23.1.7", "x86_64")
+        preview["prerelease"] = True
+        answers[LLVM_RELEASES] = json.dumps(
+            [preview, newer, llvm_release("23.1.5", "x86_64", "aarch64")]
+        ).encode()
+        code, text = self.check(answers)
+        self.assertEqual(code, 1)
+        self.assertIn("LLVM_WINDOWS_RELEASE | 23.1.5 | 23.1.5 | ok", text)
+        self.assertIn("LLVM_WINDOWS_ARM64_RELEASE | 23.1.5 | 23.1.6 | outdated", text)
+
+    def test_missing_windows_archive_fails(self):
+        answers = sources()
+        answers[LLVM_RELEASES] = json.dumps([llvm_release("23.1.5", "x86_64")]).encode()
+        code, text = self.check(answers)
+        self.assertEqual(code, 1)
+        self.assertIn("no stable Windows LLVM archive for llvm-arm64", text)
 
     def test_a_new_major_outdates_the_major_pin_too(self):
         answers = sources()
@@ -228,6 +265,7 @@ class RealTreeTest(unittest.TestCase):
         for name in (
             "LLVM_VERSION",
             "LLVM_WINDOWS_RELEASE",
+            "LLVM_WINDOWS_ARM64_RELEASE",
             "DXC_RELEASE",
             "VULKAN_SDK_RELEASE",
             "ANDROID_NDK_VERSION",
