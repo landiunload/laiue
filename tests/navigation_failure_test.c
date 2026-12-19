@@ -75,8 +75,47 @@ static bool Inside(const LaiueNavRect *rect, int64_t x, int64_t y)
            y < rect->y + (int64_t)rect->height;
 }
 
+static void CheckGraphAllocation(void)
+{
+    LaiueNavGraph *graph = NULL;
+    LaiueNavQuery *query = NULL;
+    const LaiueNavPosition point = {0, 0, 0};
+    LaiueNavNode start = 0u, goal = 0u;
+    LaiueNavEdge edge = 0u;
+    Expect(LaiueNavGraphCreate(NULL, &graph) == LAIUE_NAV_OK &&
+               LaiueNavQueryCreate(&query) == LAIUE_NAV_OK,
+           "search objects");
+    Expect(LaiueNavGraphAddNode(graph, &point, 0u, &start) == LAIUE_NAV_OK, "start");
+    for (uint32_t i = 1u; i <= 160u; ++i)
+    {
+        const LaiueNavEdgeDesc desc = {sizeof(desc), i, 1u, 0u};
+        Expect(LaiueNavGraphAddNode(graph, &point, i, &goal) == LAIUE_NAV_OK &&
+                   LaiueNavGraphAddEdge(graph, start, goal, &desc, &edge) == LAIUE_NAV_OK,
+               "fan-out");
+    }
+    Expect(LaiueNavGraphPrepare(graph) == LAIUE_NAV_OK, "prepare fan-out");
+    const LaiueNavPathRequest request = {
+        .structSize = sizeof(request), .start = start, .goal = goal, .modes = 1u};
+    LaiueNavPathResult result = {.structSize = sizeof(result)};
+    LaiueNavEdge path;
+    Expect(LaiueNavQueryBegin(query, graph, &request) == LAIUE_NAV_OK, "allocate base queue");
+    failAllocateCall = allocateCalls + 1u;
+    LaiueNavQueryContinue(query, 0u, &result);
+    Expect(allocateCalls == failAllocateCall && result.pathStatus == LAIUE_NAV_PATH_FOUND,
+           "optional queue allocation failure falls back to the heap");
+    failAllocateCall = 0u;
+    LaiueNavQueryGetPath(query, &path, 1u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.cost == 160u && path == edge, "fallback path");
+    LaiueNavFindPath(graph, query, &request, &path, 1u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.cost == 160u && path == edge, "retry path");
+    LaiueNavQueryDestroy(query);
+    LaiueNavGraphDestroy(graph);
+    Expect(liveAllocations == 0u, "all graph allocations released");
+}
+
 LAIUE_TEST_ENTRY(NavigationFailureTestEntryPoint)
 {
+    CheckGraphAllocation();
     /* Частичные чанки со всех сторон, целые (1, 1) и (2, 1) внутри. */
     const LaiueNavRect fill = {10, 10, 192u, 128u};
     const uint8_t cost = 9u;

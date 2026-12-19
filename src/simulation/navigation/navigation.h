@@ -186,10 +186,11 @@ LAIUE_NAVIGATION_API void LaiueNavFindPath(const LaiueNavGraph *graph, LaiueNavQ
                                            uint32_t capacity, LaiueNavPathResult *outResult);
 
 /* Пошаговый поиск: Begin запоминает запрос, каждый Continue раскрывает не
- * больше maxExpansions узлов (0 — до конца). Пока результат IN_PROGRESS,
- * граф можно менять только по стоимости рёбер; структурное изменение даёт
- * STALE, в том числе при повторном Continue после FOUND. Путь забирается
- * через LaiueNavQueryGetPath после FOUND. */
+ * больше maxExpansions узлов (0 — до конца). При изменении стоимости,
+ * маски или позиции между шагами следующий Continue начинает поиск заново
+ * с текущим бюджетом и новым счётчиком раскрытий. Структурные правки
+ * прерывают поиск со STALE. После FOUND любое изменение графа даёт STALE
+ * при Continue или GetPath. Повторная запись тех же значений безвредна. */
 LAIUE_NAVIGATION_API LaiueNavStatus LaiueNavQueryBegin(LaiueNavQuery *query,
                                                        const LaiueNavGraph *graph,
                                                        const LaiueNavPathRequest *request);

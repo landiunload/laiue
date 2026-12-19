@@ -45,8 +45,7 @@ static const NavEdgeRecord *LiveEdge(const LaiueNavGraph *graph, LaiueNavEdge ed
     return record->alive != 0u && record->generation == HandleGeneration(edge) ? record : NULL;
 }
 
-static bool Grow(void **array, uint32_t *capacity, uint32_t needed, size_t elementSize,
-                 uint32_t **freeList)
+static bool Grow(void **array, uint32_t *capacity, uint32_t needed, size_t elementSize)
 {
     if (needed <= *capacity)
         return true;
@@ -61,10 +60,6 @@ static bool Grow(void **array, uint32_t *capacity, uint32_t needed, size_t eleme
     if (records == NULL)
         return false;
     *array = records;
-    uint32_t *list = PlatformReallocate(*freeList, (size_t)grown * sizeof(uint32_t), false);
-    if (list == NULL)
-        return false;
-    *freeList = list;
     *capacity = grown;
     return true;
 }
@@ -85,10 +80,12 @@ LaiueNavStatus LaiueNavGraphCreate(const LaiueNavGraphDesc *desc, LaiueNavGraph 
     LaiueNavGraph *graph = PlatformAllocate(sizeof(*graph), true);
     if (graph == NULL)
         return LAIUE_NAV_OUT_OF_MEMORY;
+    graph->firstFreeNode = NAV_NONE;
+    graph->firstFreeEdge = NAV_NONE;
     if (desc != NULL && (!Grow((void **)&graph->nodes, &graph->nodeCapacity, desc->nodeCapacityHint,
-                               sizeof(NavNodeRecord), &graph->freeNodes) ||
+                               sizeof(NavNodeRecord)) ||
                          !Grow((void **)&graph->edges, &graph->edgeCapacity, desc->edgeCapacityHint,
-                               sizeof(NavEdgeRecord), &graph->freeEdges)))
+                               sizeof(NavEdgeRecord))))
     {
         LaiueNavGraphDestroy(graph);
         return LAIUE_NAV_OUT_OF_MEMORY;
@@ -109,9 +106,7 @@ void LaiueNavGraphDestroy(LaiueNavGraph *graph)
     if (graph == NULL)
         return;
     PlatformFree(graph->nodes);
-    PlatformFree(graph->freeNodes);
     PlatformFree(graph->edges);
-    PlatformFree(graph->freeEdges);
     PlatformFree(graph->csr);
     PlatformFree(graph->csrStart);
     PlatformFree(graph->edgeSlot);
@@ -126,14 +121,17 @@ LaiueNavStatus LaiueNavGraphAddNode(LaiueNavGraph *graph, const LaiueNavPosition
     if (graph == NULL || position == NULL || outNode == NULL)
         return LAIUE_NAV_INVALID_ARGUMENT;
     uint32_t index;
-    if (graph->freeNodeCount != 0u)
-        index = graph->freeNodes[--graph->freeNodeCount];
+    if (graph->firstFreeNode != NAV_NONE)
+    {
+        index = graph->firstFreeNode;
+        graph->firstFreeNode = graph->nodes[index].firstOut;
+    }
     else
     {
         if (graph->nodeSlots == NAV_NONE - 1u)
             return LAIUE_NAV_LIMIT_REACHED;
         if (!Grow((void **)&graph->nodes, &graph->nodeCapacity, graph->nodeSlots + 1u,
-                  sizeof(NavNodeRecord), &graph->freeNodes))
+                  sizeof(NavNodeRecord)))
             return LAIUE_NAV_OUT_OF_MEMORY;
         index = graph->nodeSlots++;
         graph->nodes[index].generation = 0u;
@@ -174,7 +172,8 @@ static void FreeEdge(LaiueNavGraph *graph, uint32_t edgeIndex)
     NavEdgeRecord *edge = &graph->edges[edgeIndex];
     edge->alive = 0u;
     edge->generation = NextGeneration(edge->generation);
-    graph->freeEdges[graph->freeEdgeCount++] = edgeIndex;
+    edge->nextOut = graph->firstFreeEdge;
+    graph->firstFreeEdge = edgeIndex;
     --graph->aliveEdges;
 }
 
@@ -200,7 +199,8 @@ LaiueNavStatus LaiueNavGraphRemoveNode(LaiueNavGraph *graph, LaiueNavNode node)
     }
     record->alive = 0u;
     record->generation = NextGeneration(record->generation);
-    graph->freeNodes[graph->freeNodeCount++] = index;
+    record->firstOut = graph->firstFreeNode;
+    graph->firstFreeNode = index;
     --graph->aliveNodes;
     MarkStructureChanged(graph);
     return LAIUE_NAV_OK;
@@ -226,7 +226,10 @@ LaiueNavStatus LaiueNavGraphSetNodePosition(LaiueNavGraph *graph, LaiueNavNode n
         return LAIUE_NAV_INVALID_ARGUMENT;
     if (LiveNode(graph, node) == NULL)
         return LAIUE_NAV_NOT_FOUND;
-    graph->nodes[HandleIndex(node)].position = *position;
+    LaiueNavPosition *current = &graph->nodes[HandleIndex(node)].position;
+    if (current->x == position->x && current->y == position->y && current->z == position->z)
+        return LAIUE_NAV_OK;
+    *current = *position;
     ++graph->revision;
     return LAIUE_NAV_OK;
 }
@@ -242,14 +245,17 @@ LaiueNavStatus LaiueNavGraphAddEdge(LaiueNavGraph *graph, LaiueNavNode from, Lai
     if (LiveNode(graph, from) == NULL || LiveNode(graph, to) == NULL)
         return LAIUE_NAV_NOT_FOUND;
     uint32_t index;
-    if (graph->freeEdgeCount != 0u)
-        index = graph->freeEdges[--graph->freeEdgeCount];
+    if (graph->firstFreeEdge != NAV_NONE)
+    {
+        index = graph->firstFreeEdge;
+        graph->firstFreeEdge = graph->edges[index].nextOut;
+    }
     else
     {
         if (graph->edgeSlots == NAV_NONE - 1u)
             return LAIUE_NAV_LIMIT_REACHED;
         if (!Grow((void **)&graph->edges, &graph->edgeCapacity, graph->edgeSlots + 1u,
-                  sizeof(NavEdgeRecord), &graph->freeEdges))
+                  sizeof(NavEdgeRecord)))
             return LAIUE_NAV_OUT_OF_MEMORY;
         index = graph->edgeSlots++;
         graph->edges[index].generation = 0u;
@@ -307,6 +313,8 @@ LaiueNavStatus LaiueNavGraphSetEdgeCost(LaiueNavGraph *graph, LaiueNavEdge edge,
     if (LiveEdge(graph, edge) == NULL)
         return LAIUE_NAV_NOT_FOUND;
     const uint32_t index = HandleIndex(edge);
+    if (graph->edges[index].cost == cost)
+        return LAIUE_NAV_OK;
     graph->edges[index].cost = cost;
     if (graph->prepared)
         graph->csr[graph->edgeSlot[index]].cost = cost;
@@ -319,6 +327,8 @@ LaiueNavStatus LaiueNavGraphSetEdgeModes(LaiueNavGraph *graph, LaiueNavEdge edge
     if (LiveEdge(graph, edge) == NULL)
         return LAIUE_NAV_NOT_FOUND;
     const uint32_t index = HandleIndex(edge);
+    if (graph->edges[index].modes == modes)
+        return LAIUE_NAV_OK;
     graph->edges[index].modes = modes;
     if (graph->prepared)
         graph->csr[graph->edgeSlot[index]].modes = modes;
@@ -418,11 +428,12 @@ static uint64_t Heuristic(const LaiueNavQuery *query, uint32_t node)
     const uint64_t dx = AbsoluteDifference(from->x, to->x);
     const uint64_t dy = AbsoluteDifference(from->y, to->y);
     const uint64_t dz = AbsoluteDifference(from->z, to->z);
-    if (dx >= (uint64_t)NAV_HEURISTIC_AXIS_LIMIT || dy >= (uint64_t)NAV_HEURISTIC_AXIS_LIMIT ||
-        dz >= (uint64_t)NAV_HEURISTIC_AXIS_LIMIT)
+    if ((dx | dy | dz) >= (uint64_t)NAV_HEURISTIC_AXIS_LIMIT)
         return 0u;
     /* Корень снизу и деление снизу оставляют оценку не выше точной. */
     const uint64_t distance = NavIntegerSqrt(dx * dx + dy * dy + dz * dz);
+    if (request->heuristicNumerator == request->heuristicDenominator)
+        return distance;
     return distance * request->heuristicNumerator / request->heuristicDenominator;
 }
 
@@ -451,6 +462,7 @@ LaiueNavStatus LaiueNavQueryBegin(LaiueNavQuery *query, const LaiueNavGraph *gra
     if (query == NULL)
         return LAIUE_NAV_INVALID_ARGUMENT;
     query->kind = NAV_SEARCH_GRAPH;
+    query->expansions = 0u;
     query->graph = graph;
     if (graph == NULL || request == NULL || request->structSize < sizeof(*request) ||
         request->heuristicNumerator > NAV_HEURISTIC_LIMIT ||
@@ -478,12 +490,13 @@ LaiueNavStatus LaiueNavQueryBegin(LaiueNavQuery *query, const LaiueNavGraph *gra
     query->request = *request;
     query->request.structSize = sizeof(query->request);
     query->structureRevision = graph->structureRevision;
+    query->revision = graph->revision;
     query->startIndex = HandleIndex(request->start);
     query->goalIndex = HandleIndex(request->goal);
     query->state = LAIUE_NAV_PATH_IN_PROGRESS;
     const uint32_t start = query->startIndex;
     NavQuerySet(query, start, 0u, NAV_NONE);
-    if (!NavHeapPush(query, Heuristic(query, start), 0u, start))
+    if (!NavFrontierPush(query, Heuristic(query, start), 0u, start))
     {
         Fail(query, LAIUE_NAV_OUT_OF_MEMORY);
         return LAIUE_NAV_OUT_OF_MEMORY;
@@ -496,8 +509,7 @@ static uint32_t PathLength(const LaiueNavQuery *query)
     uint32_t count = 0u;
     for (uint32_t node = query->goalIndex; node != query->startIndex;)
     {
-        const NavCsrEdge *edge = &query->graph->csr[query->nodes[node].parent];
-        node = query->graph->edges[edge->edge].from;
+        node = query->graph->edges[query->nodes[node].parent].from;
         ++count;
     }
     return count;
@@ -513,8 +525,19 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
     }
     const LaiueNavGraph *graph = query->graph;
     if ((query->state == LAIUE_NAV_PATH_IN_PROGRESS || query->state == LAIUE_NAV_PATH_FOUND) &&
-        (!graph->prepared || graph->structureRevision != query->structureRevision))
-        Fail(query, LAIUE_NAV_STALE);
+        graph->revision != query->revision)
+    {
+        if (query->state == LAIUE_NAV_PATH_FOUND || !graph->prepared ||
+            graph->structureRevision != query->structureRevision)
+            Fail(query, LAIUE_NAV_STALE);
+        else
+        {
+            /* Стоимость уже пройденного ребра могла измениться. Переиспользуем
+             * буферы, но начинаем с новой версии графа и текущим бюджетом. */
+            const LaiueNavPathRequest restart = query->request;
+            (void)LaiueNavQueryBegin(query, graph, &restart);
+        }
+    }
     const LaiueNavPathRequest *request = &query->request;
     uint32_t budget = maxExpansions;
     while (query->state == LAIUE_NAV_PATH_IN_PROGRESS)
@@ -526,7 +549,7 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
         }
         if (maxExpansions != 0u && budget == 0u)
             break;
-        const NavHeapEntry top = NavHeapPop(query);
+        const NavHeapEntry top = NavFrontierPop(query);
         const uint32_t node = top.node;
         if (NavQueryClosed(query, node) || top.g != query->nodes[node].g)
             continue;
@@ -553,15 +576,15 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
             if ((edge->modes & request->modes) == 0u)
                 continue;
             const uint32_t next = edge->to;
-            if (NavQueryClosed(query, next))
-                continue;
+            /* Округление может нарушить согласованность эвристики. Более
+             * дешёвый путь открывает даже уже раскрытый узел повторно. */
             const uint64_t g = top.g + edge->cost;
             if (NavQueryVisited(query, next) && query->nodes[next].g <= g)
                 continue;
-            NavQuerySet(query, next, g, slot);
+            NavQuerySet(query, next, g, edge->edge);
             const uint64_t h = Heuristic(query, next);
             const uint64_t f = h > UINT64_MAX - g ? UINT64_MAX : g + h;
-            if (!NavHeapPush(query, f, g, next))
+            if (!NavFrontierPush(query, f, g, next))
             {
                 Fail(query, LAIUE_NAV_OUT_OF_MEMORY);
                 break;
@@ -582,7 +605,7 @@ void LaiueNavQueryGetPath(LaiueNavQuery *query, LaiueNavEdge *edges, uint32_t ca
         return;
     }
     const LaiueNavGraph *graph = query->graph;
-    if (!graph->prepared || graph->structureRevision != query->structureRevision)
+    if (!graph->prepared || graph->revision != query->revision)
     {
         SetResult(outResult, LAIUE_NAV_PATH_ERROR, LAIUE_NAV_STALE, 0u, query->expansions, 0u);
         return;
@@ -599,9 +622,9 @@ void LaiueNavQueryGetPath(LaiueNavQuery *query, LaiueNavEdge *edges, uint32_t ca
     uint32_t position = count;
     for (uint32_t node = query->goalIndex; node != query->startIndex && position != 0u;)
     {
-        const NavCsrEdge *edge = &graph->csr[query->nodes[node].parent];
-        const NavEdgeRecord *record = &graph->edges[edge->edge];
-        edges[--position] = MakeHandle(edge->edge, record->generation);
+        const uint32_t edge = query->nodes[node].parent;
+        const NavEdgeRecord *record = &graph->edges[edge];
+        edges[--position] = MakeHandle(edge, record->generation);
         node = record->from;
     }
     SetResult(outResult, LAIUE_NAV_PATH_FOUND, LAIUE_NAV_OK, count, query->expansions,

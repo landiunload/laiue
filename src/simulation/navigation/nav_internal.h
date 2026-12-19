@@ -44,15 +44,13 @@ struct LaiueNavGraph
     uint32_t nodeSlots;
     uint32_t nodeCapacity;
     uint32_t aliveNodes;
-    uint32_t *freeNodes;
-    uint32_t freeNodeCount;
+    uint32_t firstFreeNode; /* Удалённые узлы связаны через firstOut. */
 
     NavEdgeRecord *edges;
     uint32_t edgeSlots;
     uint32_t edgeCapacity;
     uint32_t aliveEdges;
-    uint32_t *freeEdges;
-    uint32_t freeEdgeCount;
+    uint32_t firstFreeEdge; /* Удалённые рёбра связаны через nextOut. */
 
     NavCsrEdge *csr;
     uint32_t *csrStart; /* nodeSlots + 1 */
@@ -71,7 +69,10 @@ typedef struct NavHeapEntry
     uint64_t f;
     uint64_t g;
     uint32_t node;
+    uint32_t next;
 } NavHeapEntry;
+
+typedef struct NavBuckets NavBuckets;
 
 typedef enum NavSearchKind
 {
@@ -98,6 +99,9 @@ struct LaiueNavQuery
     NavHeapEntry *heap;
     uint32_t heapCount;
     uint32_t heapCapacity;
+    NavBuckets *buckets;
+    bool tryBuckets;
+    bool useBuckets;
 
     NavSearchKind kind;
     LaiueNavPathStatus state;
@@ -107,6 +111,7 @@ struct LaiueNavQuery
 
     const LaiueNavGraph *graph;
     uint64_t structureRevision;
+    uint64_t revision;
     LaiueNavPathRequest request;
     uint32_t startIndex;
     uint32_t goalIndex;
@@ -117,6 +122,8 @@ struct LaiueNavQuery
 bool NavQueryReset(LaiueNavQuery *query, uint32_t nodeCount);
 bool NavHeapPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node);
 NavHeapEntry NavHeapPop(LaiueNavQuery *query);
+bool NavFrontierPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node);
+NavHeapEntry NavFrontierPop(LaiueNavQuery *query);
 
 static inline bool NavQueryVisited(const LaiueNavQuery *query, uint32_t node)
 {
