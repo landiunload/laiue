@@ -11,7 +11,14 @@ MSVC/clang-cl на Windows, GCC/Clang на Linux либо AppleClang на macOS.
 Матрица и зависимости описаны в
 [docs/portability.md](portability.md).
 
+В Developer PowerShell перед конфигурацией MSVC установите UTF-8.
+При несовпадении кодировки вывода `/showIncludes` с сохранённым префиксом
+Ninja может пропустить изменения заголовков. Если `ninja -t deps` показывает
+ноль зависимостей у файла с локальными заголовками, пересоздайте конфигурацию
+с `cmake --fresh --preset windows-msvc` и пересоберите проект.
+
 ```powershell
+chcp.com 65001 | Out-Null
 cmake --preset windows-msvc
 cmake --build --preset windows-msvc-debug --parallel
 ctest --preset windows-msvc-debug --parallel
