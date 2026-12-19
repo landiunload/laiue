@@ -919,11 +919,17 @@ jobs:
           timeout 10s "$adb" -s emulator-5554 logcat -d -s dev.laiue.viewer:V > "$log"
           gone="$(grep -Fc 'viewer: the surface is gone' "$log" || true)"
           back="$(grep -Fc 'viewer: the surface is back' "$log" || true)"
+          # Resume the same task after HOME. A new start intent can create
+          # a replacement activity when the original has already disappeared.
+          task="$(timeout 10s "$adb" -s emulator-5554 shell dumpsys activity activities |
+            sed -nE 's/.*Task\{[^}]* #([0-9]+) [^}]* A=[0-9]+:dev\.laiue\.viewer[ }].*/\1/p' |
+            sort -u)"
+          [[ "$task" =~ ^[0-9]+$ ]] || fail "expected exactly one viewer task"
           timeout 10s "$adb" -s emulator-5554 shell input keyevent KEYCODE_HOME
           expect_lines 'viewer: the surface is gone' "$((gone + 1))"
           shot "$home"
           if same_picture "$before" "$home"; then fail "the picture stayed on the screen after HOME"; fi
-          timeout 30s "$adb" -s emulator-5554 shell am start -W -n "$viewer" \
+          timeout 30s "$adb" -s emulator-5554 shell am task focus "$task" \
             || fail "the viewer did not come back"
           expect_lines 'viewer: the surface is back' "$((back + 1))"
           until shot "$after" && same_picture "$before" "$after"; do
