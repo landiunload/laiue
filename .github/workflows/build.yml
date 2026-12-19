@@ -801,6 +801,9 @@ jobs:
           done
           timeout 10s "$adb" -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           timeout 10s "$adb" -s emulator-5554 shell wm dismiss-keyguard
+          # On a fresh image sys.boot_completed precedes user unlock broadcasts.
+          # Let the display switch to the user's topology before taking captures.
+          timeout 90s "$adb" -s emulator-5554 shell am wait-for-broadcast-idle
       - name: Verify native Android gameplay, rotation and resume
         timeout-minutes: 6
         shell: pwsh
