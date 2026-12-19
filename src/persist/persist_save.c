@@ -21,12 +21,16 @@ typedef struct SaveState
     PersistProgressCounters *progress;
     PlatformWriteFile file;
     uint64_t written;
-    PersistEntry *entries;
+    uint8_t *directory;
     uint32_t *order;
     SaveBlock blocks[SAVE_BATCH_BLOCKS];
-    uint8_t *compressed; /* SAVE_BATCH_BLOCKS × BOUND(BLOCK_SIZE) */
-    uint32_t *scratch;   /* SAVE_BATCH_BLOCKS × таблица кодировщика */
-    uint8_t *copyBuffer; /* PERSIST_IO_CHUNK */
+    uint32_t capacity;
+    uint32_t stride;
+    uint32_t ready;
+    uint32_t next;
+    uint8_t *compressed;
+    uint32_t *scratch;
+    uint8_t *copyBuffer;
 } SaveState;
 
 static bool Cancelled(const SaveState *state)
@@ -61,23 +65,30 @@ static LaiuePersistStatus WriteBytes(SaveState *state, const void *bytes, uint64
     return LAIUE_PERSIST_OK;
 }
 
-static uint64_t SectionRawSize(const PersistSection *section)
+/* New sections supply raw bytes. Copied sections supply their stored
+ * representation directly, so progress and copy buffers use that size. */
+static uint64_t SectionInputSize(const PersistSection *section)
 {
     switch (section->kind)
     {
     case PERSIST_SECTION_BORROWED:
         return section->borrowedSize;
     case PERSIST_SECTION_COPIED:
-        return PersistReaderEntry(section->source, section->sourceIndex)->rawSize;
+        return PersistReaderEntry(section->source, section->sourceIndex)->storedSize;
     default:
         return section->chunks.size;
     }
 }
 
+static uint64_t BlockCount(uint64_t size)
+{
+    return size / LAIUE_PERSIST_LZ_BLOCK_SIZE + (size % LAIUE_PERSIST_LZ_BLOCK_SIZE != 0u);
+}
+
 static const uint8_t *SectionBlock(const PersistSection *section, uint64_t blockIndex,
                                    uint32_t *outLength)
 {
-    const uint64_t size = SectionRawSize(section);
+    const uint64_t size = SectionInputSize(section);
     const uint64_t offset = blockIndex * LAIUE_PERSIST_LZ_BLOCK_SIZE;
     *outLength = size - offset < LAIUE_PERSIST_LZ_BLOCK_SIZE ? (uint32_t)(size - offset)
                                                              : LAIUE_PERSIST_LZ_BLOCK_SIZE;
@@ -92,77 +103,87 @@ static void CompressRange(void *context, uint32_t begin, uint32_t end)
     for (uint32_t index = begin; index < end; ++index)
     {
         SaveBlock *block = &state->blocks[index];
-        const uint32_t capacity = LAIUE_PERSIST_LZ_BOUND(LAIUE_PERSIST_LZ_BLOCK_SIZE);
+        const uint32_t capacity = state->stride;
         block->storedLength = LaiuePersistLzCompress(
             block->raw, block->rawLength, state->compressed + (size_t)index * capacity, capacity,
             state->scratch + (size_t)index * (LAIUE_PERSIST_LZ_SCRATCH_BYTES / sizeof(uint32_t)));
     }
 }
 
-static LaiuePersistStatus WriteGenerated(SaveState *state, const PersistSection *section,
-                                         PersistEntry *entry)
+/* Gather blocks in directory order. Copied and empty sections consume no
+ * compression slots. The writer drains the batch in the same order, even
+ * when the executor finishes the ranges in a different order. */
+static void CompressBatch(SaveState *state, uint32_t position, uint64_t first)
 {
-    const uint64_t rawSize = SectionRawSize(section);
-    entry->rawSize = rawSize;
-    entry->codec = rawSize == 0u ? LAIUE_PERSIST_CODEC_NONE : state->desc->codec;
-    uint32_t rawCrc = 0u;
-    uint32_t storedCrc = 0u;
-    const uint64_t blockCount =
-        rawSize / LAIUE_PERSIST_LZ_BLOCK_SIZE + (rawSize % LAIUE_PERSIST_LZ_BLOCK_SIZE != 0u);
-    for (uint64_t first = 0u; first < blockCount; first += SAVE_BATCH_BLOCKS)
+    const LaiuePersistDocument *document = state->document;
+    uint32_t count = 0u;
+    for (; position < document->count && count < state->capacity; ++position, first = 0u)
+    {
+        const PersistSection *section = &document->sections[state->order[position]];
+        if (section->kind == PERSIST_SECTION_COPIED)
+            continue;
+        const uint64_t size = SectionInputSize(section);
+        while (first < BlockCount(size) && count < state->capacity)
+        {
+            SaveBlock *block = &state->blocks[count++];
+            block->raw = SectionBlock(section, first++, &block->rawLength);
+        }
+    }
+    const LaiueTaskExecutor *executor = state->desc->executor;
+    if (count > 1u)
+        executor->run(executor->context, count, 1u, CompressRange, state);
+    else
+        CompressRange(state, 0u, count);
+    state->ready = count;
+    state->next = 0u;
+}
+
+static LaiuePersistStatus WriteGenerated(SaveState *state, uint32_t position, PersistEntry *entry)
+{
+    const PersistSection *section = &state->document->sections[state->order[position]];
+    entry->rawSize = SectionInputSize(section);
+    entry->codec = entry->rawSize == 0u ? LAIUE_PERSIST_CODEC_NONE : state->desc->codec;
+    const uint64_t blocks = BlockCount(entry->rawSize);
+    for (uint64_t index = 0u; index < blocks; ++index)
     {
         if (Cancelled(state))
             return LAIUE_PERSIST_CANCELLED;
-        const uint32_t batch = blockCount - first < SAVE_BATCH_BLOCKS
-                                   ? (uint32_t)(blockCount - first)
-                                   : SAVE_BATCH_BLOCKS;
-        for (uint32_t index = 0u; index < batch; ++index)
-        {
-            SaveBlock *block = &state->blocks[index];
-            block->raw = SectionBlock(section, first + index, &block->rawLength);
-            block->storedLength = 0u;
-        }
+        const uint8_t *raw;
+        uint32_t rawLength;
+        LaiuePersistStatus status;
         if (entry->codec == LAIUE_PERSIST_CODEC_LZ)
         {
-            const LaiueTaskExecutor *executor = state->desc->executor;
-            if (executor != NULL && executor->run != NULL && batch > 1u)
-                executor->run(executor->context, batch, 1u, CompressRange, state);
-            else
-                CompressRange(state, 0u, batch);
+            if (state->next == state->ready)
+                CompressBatch(state, position, index);
+            const uint32_t slot = state->next++;
+            const SaveBlock *block = &state->blocks[slot];
+            raw = block->raw;
+            rawLength = block->rawLength;
+            const bool compressed = block->storedLength != 0u;
+            const uint8_t *payload =
+                compressed ? state->compressed + (size_t)slot * state->stride : raw;
+            const uint32_t length = compressed ? block->storedLength : rawLength;
+            uint8_t header[PERSIST_BLOCK_HEADER_SIZE];
+            PersistStoreU32(header, rawLength);
+            PersistStoreU32(header + 4u, compressed ? length : length | PERSIST_BLOCK_UNCOMPRESSED);
+            entry->storedCrc = LaiuePersistCrc32c(entry->storedCrc, header, sizeof(header));
+            entry->storedCrc = LaiuePersistCrc32c(entry->storedCrc, payload, length);
+            status = WriteBytes(state, header, sizeof(header));
+            if (status == LAIUE_PERSIST_OK)
+                status = WriteBytes(state, payload, length);
         }
-        for (uint32_t index = 0u; index < batch; ++index)
+        else
         {
-            const SaveBlock *block = &state->blocks[index];
-            rawCrc = LaiuePersistCrc32c(rawCrc, block->raw, block->rawLength);
-            LaiuePersistStatus status;
-            if (entry->codec == LAIUE_PERSIST_CODEC_LZ)
-            {
-                const bool compressed = block->storedLength != 0u;
-                const uint8_t *payload =
-                    compressed
-                        ? state->compressed +
-                              (size_t)index * LAIUE_PERSIST_LZ_BOUND(LAIUE_PERSIST_LZ_BLOCK_SIZE)
-                        : block->raw;
-                const uint32_t length = compressed ? block->storedLength : block->rawLength;
-                uint8_t header[PERSIST_BLOCK_HEADER_SIZE];
-                PersistStoreU32(header, block->rawLength);
-                PersistStoreU32(header + 4u,
-                                compressed ? length : length | PERSIST_BLOCK_UNCOMPRESSED);
-                storedCrc = LaiuePersistCrc32c(storedCrc, header, sizeof(header));
-                storedCrc = LaiuePersistCrc32c(storedCrc, payload, length);
-                status = WriteBytes(state, header, sizeof(header));
-                if (status == LAIUE_PERSIST_OK)
-                    status = WriteBytes(state, payload, length);
-            }
-            else
-                status = WriteBytes(state, block->raw, block->rawLength);
-            if (status != LAIUE_PERSIST_OK)
-                return status;
-            AddBytesDone(state, block->rawLength);
+            raw = SectionBlock(section, index, &rawLength);
+            status = WriteBytes(state, raw, rawLength);
         }
+        if (status != LAIUE_PERSIST_OK)
+            return status;
+        entry->rawCrc = LaiuePersistCrc32c(entry->rawCrc, raw, rawLength);
+        AddBytesDone(state, rawLength);
     }
-    entry->rawCrc = rawCrc;
-    entry->storedCrc = entry->codec == LAIUE_PERSIST_CODEC_LZ ? storedCrc : rawCrc;
+    if (entry->codec == LAIUE_PERSIST_CODEC_NONE)
+        entry->storedCrc = entry->rawCrc;
     return LAIUE_PERSIST_OK;
 }
 
@@ -202,33 +223,30 @@ static const char *SectionNameAt(const void *context, uint32_t index)
     return ((const LaiuePersistDocument *)context)->sections[index].name;
 }
 
+static void EncodeEntry(uint8_t *record, const PersistEntry *entry)
+{
+    memcpy(record, entry->name, LAIUE_PERSIST_SECTION_NAME_CAPACITY);
+    PersistStoreU64(record + 80u, entry->offset);
+    PersistStoreU64(record + 88u, entry->storedSize);
+    PersistStoreU64(record + 96u, entry->rawSize);
+    PersistStoreU32(record + 104u, entry->schemaVersion);
+    PersistStoreU32(record + 108u,
+                    (entry->flags & PERSIST_SECTION_FLAG_MASK) | (entry->codec << 8u));
+    PersistStoreU32(record + 112u, entry->storedCrc);
+    PersistStoreU32(record + 116u, entry->rawCrc);
+    PersistStoreU64(record + 120u, entry->tag);
+}
+
 static LaiuePersistStatus WriteDirectoryAndEpilogue(SaveState *state)
 {
     const uint32_t count = state->document->count;
     const uint64_t directoryOffset = state->written;
-    uint8_t record[PERSIST_ENTRY_SIZE];
-    uint32_t crc = 0u;
-    for (uint32_t index = 0u; index < count; ++index)
-    {
-        const PersistEntry *entry = &state->entries[index];
-        memset(record, 0, sizeof(record));
-        memcpy(record, entry->name, LAIUE_PERSIST_SECTION_NAME_CAPACITY);
-        PersistStoreU64(record + 80u, entry->offset);
-        PersistStoreU64(record + 88u, entry->storedSize);
-        PersistStoreU64(record + 96u, entry->rawSize);
-        PersistStoreU32(record + 104u, entry->schemaVersion);
-        PersistStoreU32(record + 108u,
-                        (entry->flags & PERSIST_SECTION_FLAG_MASK) | (entry->codec << 8u));
-        PersistStoreU32(record + 112u, entry->storedCrc);
-        PersistStoreU32(record + 116u, entry->rawCrc);
-        PersistStoreU64(record + 120u, entry->tag);
-        crc = LaiuePersistCrc32c(crc, record, sizeof(record));
-        const LaiuePersistStatus status = WriteBytes(state, record, sizeof(record));
-        if (status != LAIUE_PERSIST_OK)
-            return status;
-    }
-    uint8_t epilogue[PERSIST_EPILOGUE_SIZE];
     const uint64_t directorySize = (uint64_t)count * PERSIST_ENTRY_SIZE;
+    const uint32_t crc = LaiuePersistCrc32c(0u, state->directory, directorySize);
+    const LaiuePersistStatus status = WriteBytes(state, state->directory, directorySize);
+    if (status != LAIUE_PERSIST_OK)
+        return status;
+    uint8_t epilogue[PERSIST_EPILOGUE_SIZE];
     PersistStoreU64(epilogue, directoryOffset);
     PersistStoreU64(epilogue + 8u, directorySize);
     PersistStoreU64(epilogue + 16u, state->written + PERSIST_EPILOGUE_SIZE);
@@ -251,26 +269,27 @@ static LaiuePersistStatus WriteFileBody(SaveState *state)
     PersistStoreU32(prologue + 24u, document->applicationVersion);
     PersistStoreU32(prologue + 28u, LaiuePersistCrc32c(0u, prologue, 28u));
     LaiuePersistStatus status = WriteBytes(state, prologue, sizeof(prologue));
-    for (uint32_t position = 0u; position < document->count && status == LAIUE_PERSIST_OK;
-         ++position)
+    if (status != LAIUE_PERSIST_OK)
+        return status;
+    for (uint32_t position = 0u; position < document->count; ++position)
     {
         const PersistSection *section = &document->sections[state->order[position]];
-        PersistEntry *entry = &state->entries[position];
-        memset(entry, 0, sizeof(*entry));
-        memcpy(entry->name, section->name, sizeof(entry->name));
-        entry->schemaVersion = section->schemaVersion;
-        entry->flags = section->flags;
-        entry->tag = section->tag;
-        entry->offset = state->written;
-        status = section->kind == PERSIST_SECTION_COPIED ? WriteCopied(state, section, entry)
-                                                         : WriteGenerated(state, section, entry);
-        entry->storedSize = state->written - entry->offset;
+        PersistEntry entry = {0};
+        memcpy(entry.name, section->name, sizeof(entry.name));
+        entry.schemaVersion = section->schemaVersion;
+        entry.flags = section->flags;
+        entry.tag = section->tag;
+        entry.offset = state->written;
+        status = section->kind == PERSIST_SECTION_COPIED ? WriteCopied(state, section, &entry)
+                                                         : WriteGenerated(state, position, &entry);
+        if (status != LAIUE_PERSIST_OK)
+            return status;
+        entry.storedSize = state->written - entry.offset;
+        EncodeEntry(state->directory + (size_t)position * PERSIST_ENTRY_SIZE, &entry);
         if (state->progress != NULL)
             (void)PlatformAtomicIncrementU32(&state->progress->sectionsDone);
     }
-    if (status == LAIUE_PERSIST_OK)
-        status = WriteDirectoryAndEpilogue(state);
-    return status;
+    return WriteDirectoryAndEpilogue(state);
 }
 
 /* Пути сохранения живут в куче: без CRT нет __chkstk, а кадр больше
@@ -367,7 +386,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
         PlatformAtomicStoreU32Release(&progress->sectionsTotal, count);
         uint64_t known = 0u;
         for (uint32_t index = 0u; index < count; ++index)
-            known += SectionRawSize(&document->sections[index]);
+            known += SectionInputSize(&document->sections[index]);
         AddBytesTotal(&state, known);
     }
 
@@ -377,25 +396,56 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
 
     const size_t orderBytes = (size_t)(count == 0u ? 1u : count) * sizeof(uint32_t);
     state.order = PlatformAllocate(orderBytes * 2u, false);
-    state.entries =
-        PlatformAllocate((size_t)(count == 0u ? 1u : count) * sizeof(PersistEntry), false);
-    state.copyBuffer = PlatformAllocate(PERSIST_IO_CHUNK, false);
-    if (desc->codec == LAIUE_PERSIST_CODEC_LZ)
-    {
-        state.compressed = PlatformAllocate(
-            (size_t)SAVE_BATCH_BLOCKS * LAIUE_PERSIST_LZ_BOUND(LAIUE_PERSIST_LZ_BLOCK_SIZE), false);
-        state.scratch =
-            PlatformAllocate((size_t)SAVE_BATCH_BLOCKS * LAIUE_PERSIST_LZ_SCRATCH_BYTES, false);
-    }
-    if (state.order == NULL || state.entries == NULL || state.copyBuffer == NULL ||
-        (desc->codec == LAIUE_PERSIST_CODEC_LZ &&
-         (state.compressed == NULL || state.scratch == NULL)))
+    state.directory =
+        PlatformAllocate((size_t)(count == 0u ? 1u : count) * PERSIST_ENTRY_SIZE, false);
+    if (state.order == NULL || state.directory == NULL)
     {
         status = LAIUE_PERSIST_OUT_OF_MEMORY;
         goto cleanup;
     }
+    /* Each encoder needs its own 256 KiB hash table. Bound their number
+     * by total input bytes so tiny sections can share a warm table. */
+    const uint32_t window = desc->executor != NULL && desc->executor->run != NULL
+                                ? SAVE_BATCH_BLOCKS * LAIUE_PERSIST_LZ_BLOCK_SIZE
+                                : LAIUE_PERSIST_LZ_BLOCK_SIZE;
+    uint32_t work = 0u;
+    uint64_t copySize = 0u;
     for (uint32_t index = 0u; index < count; ++index)
+    {
         state.order[index] = index;
+        const PersistSection *section = &document->sections[index];
+        if (section->kind == PERSIST_SECTION_COPIED)
+        {
+            const uint64_t bytes = SectionInputSize(section);
+            if (bytes > copySize)
+                copySize = bytes;
+        }
+        else if (desc->codec == LAIUE_PERSIST_CODEC_LZ)
+        {
+            const uint64_t size = SectionInputSize(section);
+            work += size < window - work ? (uint32_t)size : window - work;
+            const uint32_t length =
+                size < LAIUE_PERSIST_LZ_BLOCK_SIZE ? (uint32_t)size : LAIUE_PERSIST_LZ_BLOCK_SIZE;
+            if (LAIUE_PERSIST_LZ_BOUND(length) > state.stride)
+                state.stride = LAIUE_PERSIST_LZ_BOUND(length);
+        }
+    }
+    if (copySize != 0u)
+        state.copyBuffer = PlatformAllocate(
+            copySize < PERSIST_IO_CHUNK ? (size_t)copySize : PERSIST_IO_CHUNK, false);
+    state.capacity = (uint32_t)BlockCount(work);
+    if (state.capacity != 0u)
+    {
+        state.compressed = PlatformAllocate((size_t)state.capacity * state.stride, false);
+        state.scratch =
+            PlatformAllocate((size_t)state.capacity * LAIUE_PERSIST_LZ_SCRATCH_BYTES, false);
+    }
+    if ((copySize != 0u && state.copyBuffer == NULL) ||
+        (state.capacity != 0u && (state.compressed == NULL || state.scratch == NULL)))
+    {
+        status = LAIUE_PERSIST_OUT_OF_MEMORY;
+        goto cleanup;
+    }
     PersistSortIndices(state.order, state.order + (count == 0u ? 1u : count), count, SectionNameAt,
                        document);
     for (uint32_t index = 1u; index < count; ++index)
@@ -428,7 +478,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
 cleanup:
     PlatformFree(paths);
     PlatformFree(state.order);
-    PlatformFree(state.entries);
+    PlatformFree(state.directory);
     PlatformFree(state.copyBuffer);
     PlatformFree(state.compressed);
     PlatformFree(state.scratch);

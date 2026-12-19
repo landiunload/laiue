@@ -610,8 +610,16 @@ static void TestCopyRemaining(void)
     ExpectStatus(LaiuePersistDocumentCopyRemaining(document, reader), LAIUE_PERSIST_OK,
                  "copy remaining");
     LaiuePersistSaveDesc save = SaveDesc(savePath, 2u, LAIUE_PERSIST_CODEC_LZ);
-    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "incremental save");
-    LaiuePersistDocumentDestroy(document);
+    LaiuePersistJob *job = NULL;
+    ExpectStatus(LaiuePersistSaveStart(document, &save, &job), LAIUE_PERSIST_OK,
+                 "incremental save start");
+    ExpectStatus(LaiuePersistJobWait(job), LAIUE_PERSIST_OK, "incremental save");
+    LaiuePersistProgress progress = {0};
+    progress.structSize = sizeof(progress);
+    Expect(LaiuePersistJobPoll(job, &progress) && progress.bytesDone == progress.bytesTotal &&
+               progress.bytesDone != 0u && progress.sectionsDone == progress.sectionsTotal,
+           "incremental save accounts for stored bytes of copied sections");
+    LaiuePersistJobDestroy(job);
     LaiuePersistClose(reader);
     reader = OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
     CheckGeneration(reader, 5u);
@@ -698,12 +706,14 @@ static void TestJobs(void)
     LaiuePersistProgress progress;
     memset(&progress, 0, sizeof(progress));
     progress.structSize = sizeof(progress);
-    Expect(LaiuePersistJobPoll(job, &progress) && progress.state == LAIUE_PERSIST_JOB_RUNNING,
+    Expect(LaiuePersistJobPoll(job, &progress) && progress.state == LAIUE_PERSIST_JOB_RUNNING &&
+               progress.status == LAIUE_PERSIST_OK,
            "job is running while producer waits");
     LaiuePersistJobCancel(job);
     PlatformAtomicStoreU32Release(&gate.release, 1u);
     ExpectStatus(LaiuePersistJobWait(job), LAIUE_PERSIST_CANCELLED, "cancelled save");
-    Expect(LaiuePersistJobPoll(job, &progress) && progress.state == LAIUE_PERSIST_JOB_CANCELLED,
+    Expect(LaiuePersistJobPoll(job, &progress) && progress.state == LAIUE_PERSIST_JOB_CANCELLED &&
+               progress.status == LAIUE_PERSIST_CANCELLED,
            "cancelled state");
     LaiuePersistJobDestroy(job);
     LaiuePersistReader *reader =
@@ -782,9 +792,99 @@ static void TestLoadJob(void)
     memset(&state, 0, sizeof(state));
     state.failAt = true;
     ExpectStatus(LaiuePersistLoadStart(&desc, &job), LAIUE_PERSIST_OK, "load start 2");
+    do
+    {
+        Expect(LaiuePersistJobPoll(job, &progress), "poll failing load");
+        Expect(progress.state != LAIUE_PERSIST_JOB_RUNNING || progress.status == LAIUE_PERSIST_OK,
+               "running job cannot report a final error");
+        if (progress.state == LAIUE_PERSIST_JOB_RUNNING)
+            PlatformSleepMilliseconds(1u);
+    } while (progress.state == LAIUE_PERSIST_JOB_RUNNING);
+    Expect(progress.state == LAIUE_PERSIST_JOB_FAILED &&
+               progress.status == LAIUE_PERSIST_CONSUMER_FAILED,
+           "failure publishes both state and status");
     ExpectStatus(LaiuePersistJobWait(job), LAIUE_PERSIST_CONSUMER_FAILED, "consumer stops load");
     Expect(state.sections == 1u, "load stops at the first refusal");
     LaiuePersistJobDestroy(job);
+}
+
+static void ReverseRanges(void *context, uint32_t count, uint32_t grain,
+                          LaiueTaskRangeFunction function, void *job)
+{
+    Expect(count > 1u && grain == 1u, "independent compression blocks");
+    *(uint32_t *)context += count;
+    while (count != 0u)
+    {
+        function(job, count - 1u, count);
+        --count;
+    }
+}
+
+static void TestSectionBatches(void)
+{
+    /* A copied city section and an empty section interrupt the batch.
+     * The executor completes ranges in reverse directory order. */
+    LaiuePersistDocument *document = NewDocument(1u);
+    LaiuePersistReader *source =
+        OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    ExpectStatus(LaiuePersistDocumentCopySection(document, source, 0u), LAIUE_PERSIST_OK,
+                 "copy first city section");
+    for (uint32_t n = 36u; n > 0u; --n)
+    {
+        char name[] = "part00";
+        if (n <= 18u)
+            name[0] = 'a';
+        name[4] = (char)('0' + n / 10u);
+        name[5] = (char)('0' + n % 10u);
+        LaiuePersistSectionDesc desc = Section(name, 1u);
+        const uint32_t size = n == 7u ? 0u : 65536u + n;
+        ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, bigData + 70000u * n, size),
+                     LAIUE_PERSIST_OK, "add single-block region");
+    }
+    /* Keep the open source in the backup chain through both replacements. */
+    LaiuePersistSaveDesc save = SaveDesc(savePath, 2u, LAIUE_PERSIST_CODEC_LZ);
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "serial regions");
+    uint8_t *serial = NULL;
+    uint64_t serialSize = 0u;
+    Expect(ReadWholeFile(savePath, &serial, &serialSize), "serial file");
+    uint32_t dispatchedBlocks = 0u;
+    LaiueTaskExecutor executor = {sizeof(executor), &dispatchedBlocks, ReverseRanges};
+    save.executor = &executor;
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "batched regions");
+    LaiuePersistDocumentDestroy(document);
+    LaiuePersistClose(source);
+    uint8_t *batched = NULL;
+    uint64_t batchedSize = 0u;
+    Expect(ReadWholeFile(savePath, &batched, &batchedSize) && serialSize == batchedSize &&
+               memcmp(serial, batched, (size_t)serialSize) == 0,
+           "batching preserves the exact file");
+    PlatformFree(batched);
+    PlatformFree(serial);
+    Expect(dispatchedBlocks == 35u, "single-block regions reach the executor");
+
+    /* A small document shares one encoder even when a pool is supplied.
+     * Repeating one byte exercises overlapping matches at distance one. */
+    static const uint8_t zeros[256] = {0};
+    document = NewDocument(2u);
+    dispatchedBlocks = 0u;
+    for (uint32_t n = 0u; n < 16u; ++n)
+    {
+        char name[] = "settingA";
+        name[7] = (char)('A' + n);
+        LaiuePersistSectionDesc desc = Section(name, 1u);
+        ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, zeros, sizeof(zeros)),
+                     LAIUE_PERSIST_OK, "add setting");
+    }
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "save settings");
+    LaiuePersistDocumentDestroy(document);
+    Expect(dispatchedBlocks == 0u, "tiny sections share one encoder");
+    source = OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    uint8_t restored[sizeof(zeros)];
+    memset(restored, 1, sizeof(restored));
+    ExpectStatus(LaiuePersistReaderRead(source, 0u, restored, sizeof(restored)), LAIUE_PERSIST_OK,
+                 "read repeated byte");
+    Expect(memcmp(restored, zeros, sizeof(zeros)) == 0, "distance-one match round trip");
+    LaiuePersistClose(source);
 }
 
 static void Cleanup(void)
@@ -848,6 +948,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     TestMigrations();
     TestJobs();
     TestLoadJob();
+    TestSectionBatches();
 
     LaiueTaskPoolDestroy(pool);
     PlatformFree(bigData);
