@@ -482,7 +482,8 @@ LaiueNavStatus LaiueNavQueryBegin(LaiueNavQuery *query, const LaiueNavGraph *gra
         Fail(query, LAIUE_NAV_NOT_FOUND);
         return LAIUE_NAV_NOT_FOUND;
     }
-    if (!NavQueryReset(query, graph->nodeSlots))
+    const bool atGoal = request->start == request->goal;
+    if (!NavQueryReset(query, atGoal ? 0u : graph->nodeSlots))
     {
         Fail(query, LAIUE_NAV_OUT_OF_MEMORY);
         return LAIUE_NAV_OUT_OF_MEMORY;
@@ -494,6 +495,8 @@ LaiueNavStatus LaiueNavQueryBegin(LaiueNavQuery *query, const LaiueNavGraph *gra
     query->startIndex = HandleIndex(request->start);
     query->goalIndex = HandleIndex(request->goal);
     query->state = LAIUE_NAV_PATH_IN_PROGRESS;
+    if (atGoal)
+        return LAIUE_NAV_OK;
     const uint32_t start = query->startIndex;
     NavQuerySet(query, start, 0u, NAV_NONE);
     if (!NavFrontierPush(query, Heuristic(query, start), 0u, start))
@@ -544,7 +547,15 @@ void LaiueNavQueryContinue(LaiueNavQuery *query, uint32_t maxExpansions,
     {
         if (query->heapCount == 0u)
         {
-            query->state = LAIUE_NAV_PATH_NO_PATH;
+            if (query->startIndex == query->goalIndex)
+            {
+                /* Сохраняем один шаг поиска и не создаём очередь для пустого пути. */
+                query->state = LAIUE_NAV_PATH_FOUND;
+                query->expansions = 1u;
+                query->foundCount = 0u;
+            }
+            else
+                query->state = LAIUE_NAV_PATH_NO_PATH;
             break;
         }
         if (maxExpansions != 0u && budget == 0u)

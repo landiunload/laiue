@@ -98,6 +98,21 @@ static void CheckGraphAllocation(void)
         .structSize = sizeof(request), .start = start, .goal = goal, .modes = 1u};
     LaiueNavPathResult result = {.structSize = sizeof(result)};
     LaiueNavEdge path;
+    LaiueNavPathRequest trivial = request;
+    trivial.goal = start;
+    const uint32_t previous = allocateCalls;
+    failAllocateCall = previous + 1u;
+    Expect(LaiueNavQueryBegin(query, graph, &trivial) == LAIUE_NAV_OK, "start at goal");
+    LaiueNavQueryGetPath(query, NULL, 0u, &result);
+    Expect(result.status == LAIUE_NAV_INVALID_ARGUMENT, "begin alone does not publish a path");
+    LaiueNavQueryContinue(query, 1u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_FOUND && result.expansions == 1u &&
+               result.cost == 0u && result.count == 0u,
+           "trivial path takes one expansion");
+    LaiueNavQueryGetPath(query, NULL, 0u, &result);
+    Expect(result.status == LAIUE_NAV_OK && allocateCalls == previous,
+           "trivial path needs no node array or queue");
+    failAllocateCall = 0u;
     Expect(LaiueNavQueryBegin(query, graph, &request) == LAIUE_NAV_OK, "allocate base queue");
     failAllocateCall = allocateCalls + 1u;
     LaiueNavQueryContinue(query, 0u, &result);
