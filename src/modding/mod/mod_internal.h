@@ -11,7 +11,8 @@ LaiueModStatus LaiueModDiagnosticSet(LaiueModDiagnostic *diagnostic, LaiueModSta
                                      int32_t modResult, const char *message);
 
 bool LaiueModAsciiEquals(const char *first, const char *second);
-bool LaiueModServiceNameHashIfSafe(const char *name, uint32_t *outHash);
+/* Returns the validated byte length, or zero for an invalid name. */
+uint32_t LaiueModServiceNameHashIfSafe(const char *name, uint32_t *outHash);
 bool LaiueModWideCopy(wchar_t *destination, uint32_t capacity, const wchar_t *source);
 bool LaiueModPathJoin(wchar_t *destination, uint32_t capacity, const wchar_t *first,
                       const wchar_t *second, const wchar_t *third);
