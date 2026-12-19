@@ -204,8 +204,9 @@ descriptor/state в выбранном provider и освобождается т
 
 ## Перенесённые providers
 
-`laiue_numeric` уже экспортирует новый entry point и service
-`laiue.numeric`. Таблица оборачивает существующую `InfiniteCoord`-арифметику и
+`laiue_numeric` публикует `laiue.numeric` и отдельную таблицу
+[`laiue.numeric.decimal`](applications.md) для разбора десятичных чисел.
+Исходная таблица оборачивает существующую `InfiniteCoord`-арифметику и
 переводит результаты `bool` в фиксированный `uint32_t`, поэтому потребитель не
 импортирует numeric DLL напрямую. `laiue_task` аналогично публикует
 `laiue.jobs` с opaque task pool и пакетным executor. Для статических/mobile/

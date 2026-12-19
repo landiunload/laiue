@@ -1,4 +1,5 @@
 #include "numeric/numeric_service.h"
+#include "numeric/decimal_service.h"
 
 #include "platform/system.h"
 
@@ -130,17 +131,38 @@ static uint32_t ModuleStart(void *context)
         .table = &service,
         .tableSize = sizeof(service),
     };
-    return state != NULL && state->host != NULL &&
-                   state->host->publishService(state->host->context, &published) == LAIUE_MODULE_OK
-               ? 1u
-               : 0u;
+    static const LaiueDecimalServiceV1 decimal = {
+        .structSize = sizeof(LaiueDecimalServiceV1),
+        .abiVersion = LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+        .tryParseI64 = LaiueDecimalTryParseI64,
+    };
+    const LaiueModuleServiceV1 extension = {
+        .name = LAIUE_DECIMAL_SERVICE_NAME,
+        .version = LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+        .table = &decimal,
+        .tableSize = sizeof(decimal),
+    };
+    if (state == NULL || state->host == NULL)
+        return 0u;
+    const LaiueModuleHostV1 *host = state->host;
+    if (host->publishService(host->context, &published) != LAIUE_MODULE_OK)
+        return 0u;
+    if (host->publishService(host->context, &extension) != LAIUE_MODULE_OK)
+    {
+        (void)host->unpublishService(host->context, LAIUE_NUMERIC_SERVICE_NAME);
+        return 0u;
+    }
+    return 1u;
 }
 
 static void ModuleStop(void *context)
 {
     LaiueNumericModuleState *state = (LaiueNumericModuleState *)context;
     if (state != NULL && state->host != NULL && state->host->unpublishService != NULL)
+    {
+        (void)state->host->unpublishService(state->host->context, LAIUE_DECIMAL_SERVICE_NAME);
         (void)state->host->unpublishService(state->host->context, LAIUE_NUMERIC_SERVICE_NAME);
+    }
 }
 
 static void ModuleDestroy(void *context)
@@ -155,19 +177,20 @@ static void ModuleDestroy(void *context)
     }
 }
 
-static const char *const provides[] = {LAIUE_NUMERIC_SERVICE_NAME};
+static const char *const provides[] = {LAIUE_NUMERIC_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_NAME};
 
 static const LaiueModuleApiV1 api = {
     .structSize = sizeof(LaiueModuleApiV1),
     .abiVersion = LAIUE_MODULE_ABI_VERSION_1,
-    .descriptor = {
-        .structSize = sizeof(LaiueModuleDescriptorV1),
-        .abiVersion = LAIUE_MODULE_ABI_VERSION_1,
-        .id = "laiue.numeric",
-        .version = "1.0.0",
-        .providesServices = provides,
-        .providesCount = 1u,
-    },
+    .descriptor =
+        {
+            .structSize = sizeof(LaiueModuleDescriptorV1),
+            .abiVersion = LAIUE_MODULE_ABI_VERSION_1,
+            .id = "laiue.numeric",
+            .version = "1.0.0",
+            .providesServices = provides,
+            .providesCount = 2u,
+        },
     .create = ModuleCreate,
     .start = ModuleStart,
     .stop = ModuleStop,

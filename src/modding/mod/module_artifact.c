@@ -161,3 +161,63 @@ LaiueModuleStatus LaiueModuleHostLoadNamedProfileV1(LaiueModuleHost *host,
     PlatformFree(paths);
     return status;
 }
+
+const void *LaiueModuleOpenServiceV1(const char *moduleName, const char *serviceName,
+                                     uint32_t abiVersion, uint32_t minimumSize,
+                                     LaiueModuleHost **outHost, LaiueModuleDiagnostic *diagnostic)
+{
+    return LaiueModuleOpenServiceAtV1(NULL, moduleName, serviceName, abiVersion, minimumSize,
+                                      outHost, diagnostic);
+}
+
+const void *LaiueModuleOpenServiceAtV1(const wchar_t *directory, const char *moduleName,
+                                       const char *serviceName, uint32_t abiVersion,
+                                       uint32_t minimumSize, LaiueModuleHost **outHost,
+                                       LaiueModuleDiagnostic *diagnostic)
+{
+    uint32_t header[2] = {0u, 0u};
+    if (outHost != NULL)
+        *outHost = NULL;
+    if (outHost == NULL || serviceName == NULL || serviceName[0] == '\0' || abiVersion == 0u ||
+        minimumSize < sizeof(header))
+    {
+        Fail(diagnostic, LAIUE_MODULE_INVALID_ARGUMENT, "invalid service request");
+        return NULL;
+    }
+
+    LaiueModuleHostConfigV1 config;
+    LaiueModuleHostConfigInitialize(&config);
+    LaiueModuleHost *host = LaiueModuleHostCreate(&config, diagnostic);
+    if (host == NULL)
+        return NULL;
+    const LaiueModuleNamedProfileV1 profile = {.structSize = sizeof(profile),
+                                               .directory = directory,
+                                               .names = &moduleName,
+                                               .nameCount = 1u};
+    if (LaiueModuleHostLoadNamedProfileV1(host, &profile, NULL, diagnostic) != LAIUE_MODULE_OK)
+    {
+        LaiueModuleHostDestroy(host);
+        return NULL;
+    }
+
+    uint32_t version = 0u;
+    uint32_t size = 0u;
+    const void *table = LaiueModuleHostQueryService(host, serviceName, 1u, 1u, &version, &size);
+    if (table == NULL)
+    {
+        Fail(diagnostic, LAIUE_MODULE_SERVICE_NOT_FOUND, "module did not publish the service");
+        LaiueModuleHostDestroy(host);
+        return NULL;
+    }
+    if (size >= minimumSize)
+        memcpy(header, table, sizeof(header));
+    if (size < minimumSize || version != abiVersion || header[0] < minimumSize ||
+        header[0] > size || header[1] != abiVersion)
+    {
+        Fail(diagnostic, LAIUE_MODULE_ABI_MISMATCH, "incompatible service version or size");
+        LaiueModuleHostDestroy(host);
+        return NULL;
+    }
+    *outHost = host;
+    return table;
+}

@@ -40,4 +40,24 @@ if(NOT TARGET laiue::bootstrap)
             INTERFACE_LINK_LIBRARIES laiue::platform_support)
     endif()
 endif()
+# Stage dynamic providers next to the executable or native adapter. Only
+# bootstrap is linked, so a missing provider is diagnosed by the module host.
+function(laiue_use_modules target)
+    target_link_libraries(${target} PRIVATE laiue::bootstrap)
+    foreach(name IN LISTS ARGN)
+        get_target_property(kind laiue::${name} TYPE)
+        if(NOT kind STREQUAL "SHARED_LIBRARY")
+            message(FATAL_ERROR "laiue_use_modules requires a shared provider: ${name}")
+        endif()
+        # Refresh the provider even when the executable does not need relinking.
+        set(stage "${target}_stage_laiue_${name}")
+        add_custom_target(${stage}
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:laiue::${name}>" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+        add_dependencies(${target} ${stage})
+    endforeach()
+endfunction()
+
 check_required_components(laiue)

@@ -226,6 +226,21 @@ LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostLoadNamedProfileV1(
     LaiueModuleHost *host, const LaiueModuleNamedProfileV1 *profile,
     LaiueModuleLoadReportV1 *report, LaiueModuleDiagnostic *diagnostic);
 
+/* Open one standalone module with the default host and search directory.
+ * The table must start with uint32_t structSize, abiVersion. Require the exact
+ * ABI version and minimumSize <= structSize <= published table size.
+ * On success the table is borrowed until unload or LaiueModuleHostDestroy.
+ * On failure the new host is destroyed and *outHost is NULL. */
+LAIUE_MOD_API const void *LaiueModuleOpenServiceV1(
+    const char *moduleName, const char *serviceName, uint32_t abiVersion, uint32_t minimumSize,
+    LaiueModuleHost **outHost, LaiueModuleDiagnostic *diagnostic);
+
+/* Same contract with an explicit provider directory for external adapters.
+ * NULL selects the platform default. An explicit path has no fallback. */
+LAIUE_MOD_API const void *LaiueModuleOpenServiceAtV1(
+    const wchar_t *directory, const char *moduleName, const char *serviceName, uint32_t abiVersion,
+    uint32_t minimumSize, LaiueModuleHost **outHost, LaiueModuleDiagnostic *diagnostic);
+
 /* These snapshots return zero while a lifecycle operation is in progress. */
 LAIUE_MOD_API uint32_t LaiueModuleHostLoadedCount(const LaiueModuleHost *host);
 /* Fixed-width C ABI result: non-zero when the selected module is loaded. */

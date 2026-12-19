@@ -400,7 +400,13 @@ try {
         '--ez', 'laiueScenario', 'true', '--ei', 'laiueScenarioRunId', "$runId",
         '--ez', 'laiueVulkanCore', $(if ($VulkanCore) { 'true' } else { 'false' }))
     if ($started -match 'Activity not started') { throw "The scenario did not start: $started" }
-    $appProcessId = Invoke-Adb -Arguments @('shell', 'pidof', $package)
+    # am start -W can return before Zygote has registered the new process.
+    # Retry only pidof's "not found" status on cold start. Resume must still
+    # find the original PID immediately.
+    $probe = 'for i in $(seq 1 50); do ' +
+        "pidof $package && exit 0; " +
+        'rc=$?; [ "$rc" = 1 ] || exit "$rc"; sleep 0.1; done; exit 1'
+    $appProcessId = Invoke-Adb -Arguments @('shell', $probe) -CommandTimeoutSeconds 10
     if ($appProcessId -notmatch '^\d+$') { throw 'NativeActivity did not retain a running application process.' }
 
     foreach ($checkpoint in 1..9) {

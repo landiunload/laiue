@@ -143,6 +143,24 @@ static void TestViewRay(void)
     const float zero[16] = {0.0f};
     Expect(!ViewRayThroughScreenPoint(zero, 0.0f, 0.0f, origin, direction),
            "a degenerate camera gives no ray");
+    Expect(!ViewRayFromInverse(zero, 0.0f, 0.0f, origin, direction),
+           "unprojecting with zero homogeneous weight fails");
+    float inverse[16];
+    Expect(Matrix4Invert(viewProjection, inverse), "the camera has an inverse");
+    for (int32_t y = -4; y <= 4; ++y)
+        for (int32_t x = -4; x <= 4; ++x)
+        {
+            float start[3];
+            float ray[3];
+            const float u = (float)x * 0.25f;
+            const float v = (float)y * 0.25f;
+            Expect(ViewRayThroughScreenPoint(viewProjection, u, v, origin, direction) &&
+                       ViewRayFromInverse(inverse, u, v, start, ray),
+                   "both paths unproject the point");
+            for (int32_t axis = 0; axis < 3; ++axis)
+                Expect(Near(start[axis], origin[axis]) && Near(ray[axis], direction[axis]),
+                       "cached inverse preserves the ray");
+        }
 }
 
 LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)

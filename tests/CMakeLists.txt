@@ -115,6 +115,8 @@ if(NOT (LAIUE_ENABLE_SANITIZERS OR LAIUE_BUILD_FUZZERS))
     set_tests_properties(laiue.harness.crash_report PROPERTIES TIMEOUT 120)
 endif()
 
+laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.transitions)
+
 # Platform.
 laiue_add_harness(laiue_platform_crypto_test PlatformCryptoTestEntry platform_crypto_test.c
     TEST laiue.platform.crypto)
@@ -246,6 +248,8 @@ laiue_add_harness(laiue_net_udp_none_test NetUdpNoneTestEntryPoint net_udp_none_
     STATIC INCLUDES "${laiue_src}" TEST laiue.net.udp_none)
 
 # World and numeric.
+laiue_add_harness(laiue_decimal_test DecimalTestEntry decimal_test.c
+    LIBRARIES laiue_numeric TEST laiue.numeric.decimal)
 laiue_add_harness(laiue_infinite_coord_test CoordTestEntryPoint infinite_coord_test.c
     LIBRARIES laiue_numeric TEST laiue.numeric.infinite_coord)
 laiue_add_harness(laiue_world_provider_test WorldProviderTestEntryPoint world_provider_test.c

@@ -31,12 +31,17 @@ typedef struct LaiueSceneMathServiceV1
     bool (*viewRayThroughScreenPoint)(const float viewProjection[16], float ndcX,
                                       float ndcY, float outOrigin[3],
                                       float outDirection[3]);
+    /* Optional tail for repeated rays using a precomputed inverse. */
+    bool (*viewRayFromInverse)(const float inverse[16], float ndcX, float ndcY,
+                               float outOrigin[3], float outDirection[3]);
 } LaiueSceneMathServiceV1;
 
 #define LAIUE_SCENE_MATH_SERVICE_V1_LEGACY_SIZE \
     ((uint32_t)offsetof(LaiueSceneMathServiceV1, matrix4Perspective))
 #define LAIUE_SCENE_MATH_SERVICE_V1_CAMERA_SIZE \
     ((uint32_t)offsetof(LaiueSceneMathServiceV1, matrix4Invert))
-#define LAIUE_SCENE_MATH_SERVICE_V1_PICKING_SIZE ((uint32_t)sizeof(LaiueSceneMathServiceV1))
+#define LAIUE_SCENE_MATH_SERVICE_V1_PICKING_SIZE \
+    ((uint32_t)offsetof(LaiueSceneMathServiceV1, viewRayFromInverse))
+#define LAIUE_SCENE_MATH_SERVICE_V1_INVERSE_RAY_SIZE ((uint32_t)sizeof(LaiueSceneMathServiceV1))
 
 const LaiueModuleApiV1 *LaiueSceneMathGetStaticModuleApiV1(void);

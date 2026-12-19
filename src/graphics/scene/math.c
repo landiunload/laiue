@@ -236,13 +236,19 @@ bool ViewRayThroughScreenPoint(const float viewProjection[16], float ndcX, float
                                float outOrigin[3], float outDirection[3])
 {
     float inverse[16];
+    return Matrix4Invert(viewProjection, inverse) &&
+           ViewRayFromInverse(inverse, ndcX, ndcY, outOrigin, outDirection);
+}
+
+bool ViewRayFromInverse(const float inverse[16], float ndcX, float ndcY, float outOrigin[3],
+                        float outDirection[3])
+{
     float nearPoint[3];
     float deeperPoint[3];
     // Вторая точка берётся на глубине 0.5, а не на дальней плоскости: при
     // дальней плоскости в десятки километров глубина около 1 теряет точность
     // во float, а направлению хватает любой второй точки луча.
-    if (!Matrix4Invert(viewProjection, inverse) ||
-        !Unproject(inverse, ndcX, ndcY, 0.0f, nearPoint) ||
+    if (!Unproject(inverse, ndcX, ndcY, 0.0f, nearPoint) ||
         !Unproject(inverse, ndcX, ndcY, 0.5f, deeperPoint))
     {
         return false;

@@ -1,12 +1,16 @@
+#include "flow/flow.h"
 #include "mod/application.h"
+#include "numeric/decimal_service.h"
 #include "mod/module_host.h"
 #include "numeric/numeric_service.h"
 
 #include <stdint.h>
+#include <wchar.h>
 
 /* Exercises the installed SDK from an ordinary console application. */
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
     wchar_t directory[LAIUE_APPLICATION_PATH_CAPACITY];
     wchar_t fileName[LAIUE_MODULE_ARTIFACT_NAME_CAPACITY];
     if (LaiueApplicationExecutableDirectory(directory, LAIUE_APPLICATION_PATH_CAPACITY) == 0u ||
@@ -18,6 +22,25 @@ int main(void)
     LaiueModuleHostConfigV1 config;
     LaiueModuleHostConfigInitialize(&config);
     LaiueModuleDiagnostic diagnostic;
+    if (argc == 2)
+    {
+        /* The adapter's providers are outside the executable directory. */
+        static const wchar_t suffix[] = L"/providers";
+        const size_t length = wcslen(directory);
+        if (length + sizeof(suffix) / sizeof(*suffix) > LAIUE_APPLICATION_PATH_CAPACITY)
+            return 9;
+        wmemcpy(directory + length, suffix, sizeof(suffix) / sizeof(*suffix));
+        LaiueModuleHost *owner = NULL;
+        const LaiueDecimalServiceV1 *table = LaiueModuleOpenServiceAtV1(
+            directory, "numeric", LAIUE_DECIMAL_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+            sizeof(*table), &owner, &diagnostic);
+        int64_t units = 0;
+        if (!table)
+            return 10;
+        const int valid = table->tryParseI64 && table->tryParseI64("2", 1u, 2u, &units);
+        LaiueModuleHostDestroy(owner);
+        return valid && units == 200 ? 0 : 11;
+    }
     LaiueModuleHost *host = LaiueModuleHostCreate(&config, &diagnostic);
     if (host == NULL)
         return 2;
@@ -60,6 +83,23 @@ int main(void)
     if (result == 0 && LaiueApplicationMonotonicSeconds() < started)
         result = 6;
     LaiueModuleHostUnloadAll(host);
+    LaiueModuleHostDestroy(host);
+    if (result != 0)
+        return result;
+
+    const uint32_t offsets[] = {0u, 1u, 1u};
+    const uint32_t targets[] = {1u};
+    const LaiueFlowV1 graph = {sizeof(graph), 2u, offsets, 1u, targets};
+    uint32_t cursor = 0u;
+    if (!LaiueFlowValidate(&graph) || !LaiueFlowStep(&graph, &cursor, 0u) || cursor != 1u)
+        return 7;
+    const LaiueDecimalServiceV1 *decimal = LaiueModuleOpenServiceV1(
+        "numeric", LAIUE_DECIMAL_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+        sizeof(*decimal), &host, &diagnostic);
+    int64_t units = 0;
+    if (!decimal || !decimal->tryParseI64 || !decimal->tryParseI64("1.23", 4u, 2u, &units) ||
+        units != 123)
+        result = 8;
     LaiueModuleHostDestroy(host);
     return result;
 }
