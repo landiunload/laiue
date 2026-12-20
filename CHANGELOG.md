@@ -5,6 +5,44 @@ API and ABI may change between minor versions.
 
 ## Unreleased
 
+## 0.2.0
+
+Download the SDK for Windows, Linux or macOS on x86_64 or ARM64.
+Use the archive for your platform and keep its headers and libraries together.
+To pin this release, point `CMAKE_PREFIX_PATH` at the extracted SDK and use
+`find_package(laiue 0.2.0 EXACT CONFIG REQUIRED)`.
+
+- Load and unload modules at runtime. Run tasks in isolated worker processes
+  with bounded queues, cancellation and recovery.
+- Build applications with decimal arithmetic, state transitions and simpler
+  service lookup. Batch save operations and load assets in the background
+  with priorities, shared reads and a memory budget.
+- Use the UDP transport, navigation queries, TrueType fonts and updated
+  D3D12 and Vulkan backends.
+- Walk keeps controls responsive during simulation stalls. Desktop apps
+  can monitor frames and shutdown. Windows releases the mouse on focus loss
+  and exit.
+
+[Full changes](https://github.com/landiunload/laiue/blob/v0.2.0/CHANGELOG.md#details-for-020)
+· [Compare with 0.1.0](https://github.com/landiunload/laiue/compare/v0.1.0...v0.2.0)
+
+## Details for 0.2.0
+
+- Desktop applications can monitor both frame callbacks and cleanup after
+  the event loop returns. The native prompt lets the user wait or terminate
+  a stalled process. Windows releases mouse confinement without waiting for
+  another frame. Interactive Walk presents the last completed scene while a
+  worker runs the simulation. Android keeps its touch controls available.
+- The optional content loader merges identical outstanding reads and supports
+  independent cancellation. Its budget covers payload bytes. Direct reads
+  remain available for batch processing of distinct files.
+- The application SDK adds decimal arithmetic, flow transitions, camera rays
+  and indexed service lookup. Desktop applications can isolate module calls
+  in one-shot processes or reuse a pool with explicit retry and cancellation.
+  Module teardown protects services that other modules still use.
+- Persistence can batch multiple sections. Navigation uses less working memory
+  and keeps sliced searches consistent when the graph changes.
+
 - The UI can bake a TrueType alpha atlas for ASCII, Cyrillic and punctuation.
   Set `LAIUE_UI_FONT` to choose a TTF file. Linux, Android and macOS try system
   fonts by default. A failed explicit replacement leaves the existing atlas
