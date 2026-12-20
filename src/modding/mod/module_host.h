@@ -101,12 +101,14 @@ LAIUE_MOD_API const char *LaiueModuleStatusString(LaiueModuleStatus status);
 LAIUE_MOD_API void LaiueModuleHostConfigInitialize(LaiueModuleHostConfigV1 *config);
 LAIUE_MOD_API LaiueModuleHost *LaiueModuleHostCreate(const LaiueModuleHostConfigV1 *config,
                                                        LaiueModuleDiagnostic *diagnostic);
+/* TryDestroy leaves the host alive on BUSY or IN_USE. As with Destroy, the
+ * caller must exclude concurrent access to the host during destruction. */
+LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostTryDestroyV1(LaiueModuleHost *host);
 LAIUE_MOD_API void LaiueModuleHostDestroy(LaiueModuleHost *host);
 
 /* Host-owned services (window, graphics, input). Register and unregister work
  * at any time outside a lifecycle operation. Unregister returns
- * LAIUE_MODULE_IN_USE while a loaded module uses the service, so no module is
- * left holding a removed table. */
+ * LAIUE_MODULE_IN_USE while a module or application lease uses the service. */
 LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostRegisterService(
     LaiueModuleHost *host, const LaiueModuleServiceV1 *service,
     LaiueModuleDiagnostic *diagnostic);
@@ -115,6 +117,33 @@ LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostUnregisterService(
 LAIUE_MOD_API const void *LaiueModuleHostQueryService(
     const LaiueModuleHost *host, const char *name, uint32_t minimumVersion,
     uint32_t minimumSize, uint32_t *outVersion, uint32_t *outSize);
+
+/* Zero-initialize one lease per use. Keep it alive at a stable address and
+ * do not copy, modify or share the handle until release. The table can be
+ * handed to workers subject to the service's own threading contract. */
+typedef struct LaiueModuleServiceLeaseV1
+{
+    const void *table;
+    uint32_t version;
+    uint32_t tableSize;
+    const LaiueModuleHost *internalHost;
+    const struct LaiueModuleServiceLeaseV1 *internalSelf;
+    const void *internalService;
+    struct LaiueModuleServiceLeaseV1 **internalLink;
+    struct LaiueModuleServiceLeaseV1 *internalNext;
+} LaiueModuleServiceLeaseV1;
+
+/* Same minimums as QueryService. On failure the lease is unchanged.
+ * BUSY during lifecycle changes, SERVICE_NOT_FOUND for no compatible table.
+ * Release after the last use, including destruction of service-owned objects.
+ * Release clears the lease for reuse and is allowed during lifecycle changes. */
+LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostAcquireServiceV1(LaiueModuleHost *host,
+                                                                const char *name,
+                                                                uint32_t minimumVersion,
+                                                                uint32_t minimumSize,
+                                                                LaiueModuleServiceLeaseV1 *lease);
+LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostReleaseServiceV1(LaiueModuleHost *host,
+                                                                LaiueModuleServiceLeaseV1 *lease);
 
 /* Loads explicit paths; no directory scan or automatic execution is performed.
  * Loading adds to the modules already running and needs no restart: new
@@ -152,6 +181,9 @@ LAIUE_MOD_API void LaiueModuleLoadReportInitialize(
 LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostLoadStatic(
     LaiueModuleHost *host, const LaiueModuleApiV1 *const *apis, uint32_t count,
     LaiueModuleDiagnostic *diagnostic);
+/* Active module leases refuse the entire unload with IN_USE. Host-owned
+ * services survive UnloadAll. The void wrappers discard the status. */
+LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostTryUnloadAllV1(LaiueModuleHost *host);
 LAIUE_MOD_API void LaiueModuleHostUnloadAll(LaiueModuleHost *host);
 
 /* With this flag LaiueModuleHostUnloadV1 also unloads every module that uses
@@ -163,8 +195,8 @@ LAIUE_MOD_API void LaiueModuleHostUnloadAll(LaiueModuleHost *host);
  * obtained one of its tables through queryService. Users leave before the
  * modules they use; without LAIUE_MODULE_UNLOAD_DEPENDENTS a module in use is
  * refused with LAIUE_MODULE_IN_USE, an unknown id with
- * LAIUE_MODULE_NOT_LOADED. The application drops the tables it obtained from
- * these modules before the call. */
+ * LAIUE_MODULE_NOT_LOADED. An application lease on any affected module
+ * refuses the entire unload with LAIUE_MODULE_IN_USE, even with the flag. */
 LAIUE_MOD_API LaiueModuleStatus LaiueModuleHostUnloadV1(LaiueModuleHost *host, const char *id,
                                                         uint32_t flags,
                                                         LaiueModuleDiagnostic *diagnostic);
@@ -250,8 +282,6 @@ LAIUE_MOD_API uint32_t LaiueModuleHostIsLoaded(const LaiueModuleHost *host, cons
  * while the application is running, at its own safe point, for example
  * between ticks. One runs at a time, and a call made while another is in
  * progress returns LAIUE_MODULE_BUSY; none may be called reentrantly from
- * module callbacks. Service
- * queries are thread-safe, but return borrowed pointers rather than leases.
- * Before an unload, the application must stop and join every callback, job,
- * or thread of its own that may still use the services of the modules it
- * unloads. */
+ * module callbacks. QueryService is thread-safe and returns a borrowed
+ * table. Stop all users of borrowed tables before unloading their modules.
+ * Use AcquireServiceV1 to keep a provider loaded across safe points. */

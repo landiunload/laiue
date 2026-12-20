@@ -177,6 +177,37 @@ static double MeasureLookup(uint32_t serviceCount, bool miss, uint32_t rounds,
     return elapsed;
 }
 
+static double MeasureLease(uint32_t count, uint32_t rounds, uint32_t batch, bool fifo,
+                           uint64_t *checksum)
+{
+    static LaiueModuleServiceLeaseV1 leases[1024];
+    if (batch == 0u || batch > 1024u || rounds % batch != 0u)
+        Fail("invalid lease batch");
+    LaiueModuleHost *host = CreateHostWithServices(count);
+    uint64_t sum = 0u;
+    double begin = PlatformMonotonicSeconds();
+    for (uint32_t round = 0u; round < rounds; round += batch)
+    {
+        for (uint32_t i = 0u; i < batch; ++i)
+        {
+            const uint32_t slot = (round + i) % count;
+            if (LaiueModuleHostAcquireServiceV1(host, g_hostServices.names[slot], 1u, 1u,
+                                                &leases[i]) != LAIUE_MODULE_OK)
+                Fail("lease acquisition failed");
+            sum += leases[i].table == &g_hostServices.tables[slot] ? 1u : 0u;
+        }
+        for (uint32_t i = 0u; i < batch; ++i)
+            if (LaiueModuleHostReleaseServiceV1(host, &leases[fifo ? i : batch - 1u - i]) !=
+                LAIUE_MODULE_OK)
+                Fail("lease release failed");
+    }
+    double elapsed = PlatformMonotonicSeconds() - begin;
+    if (sum != rounds || LaiueModuleHostTryDestroyV1(host) != LAIUE_MODULE_OK)
+        Fail("unexpected lease result");
+    *checksum = sum;
+    return elapsed;
+}
+
 static double MeasureRegister(uint32_t rounds, uint64_t *checksum)
 {
     LaiueModuleHost *host = CreateHostWithServices(0u);
@@ -512,6 +543,17 @@ LAIUE_TEST_ENTRY(ModuleHostBenchmarkEntryPoint)
     Report("lifecycle_chain", HOST_CHAIN_MODS * HOST_LIFECYCLE_ROUNDS, elapsed, checksum);
     elapsed = MeasureProfile(HOST_PROFILE_ROUNDS, &checksum);
     Report("profile_one", HOST_PROFILE_ROUNDS, elapsed, checksum);
+
+    elapsed = MeasureLease(1u, HOST_LOOKUP_ITERATIONS, 1u, true, &checksum);
+    Report("lease_one_pair", HOST_LOOKUP_ITERATIONS, elapsed, checksum);
+    elapsed = MeasureLease(HOST_MANY_SERVICES, HOST_LOOKUP_ITERATIONS, 1u, true, &checksum);
+    Report("lease_many_pair", HOST_LOOKUP_ITERATIONS, elapsed, checksum);
+
+    const uint32_t burstRounds = 1024u * 1024u;
+    elapsed = MeasureLease(HOST_MANY_SERVICES, burstRounds, 1024u, true, &checksum);
+    Report("lease_batch_fifo", burstRounds, elapsed, checksum);
+    elapsed = MeasureLease(HOST_MANY_SERVICES, burstRounds, 1024u, false, &checksum);
+    Report("lease_batch_lifo", burstRounds, elapsed, checksum);
 
     g_sink += checksum;
     WriteText("r3modhost2 done sink=");

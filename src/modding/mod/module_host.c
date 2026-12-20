@@ -76,6 +76,7 @@ struct LaiueModuleHost
      * Slots stay put because module dependency bits refer to their indices. */
     uint8_t buckets[LAIUE_MODULE_HOST_MAX_SERVICES];
     uint32_t loadedCount;
+    LaiueModuleServiceLeaseV1 *leases;
 };
 
 static void DiagnosticClear(LaiueModuleDiagnostic *diagnostic)
@@ -246,11 +247,14 @@ static void ForgetService(LaiueModuleHost *host, uint32_t service)
 static bool ServiceVisible(const LaiueModuleHost *host, const ModuleService *service,
                            const LoadedModule *consumer)
 {
+    if (service->owner == LAIUE_MODULE_HOST_MAX_MODULES)
+        return true;
+    const LoadedModule *owner = &host->modules[service->owner];
+    /* A peer can call back into a started consumer before its own start
+     * succeeds. An optional failure would leave that consumer dangling. */
     if (service->pending)
-        return consumer != NULL && consumer->pending;
-    if (service->owner < LAIUE_MODULE_HOST_MAX_MODULES && host->modules[service->owner].unloading)
-        return consumer != NULL && consumer->unloading;
-    return true;
+        return consumer != NULL && consumer->pending && (owner == consumer || owner->started);
+    return !owner->unloading || (consumer != NULL && consumer->unloading);
 }
 
 static uint32_t FindService(const LaiueModuleHost *host, const char *name, ServiceKey key,
@@ -274,46 +278,40 @@ static const void *QueryFor(LaiueModuleHost *host, LoadedModule *consumer, const
                             uint32_t minimumVersion, uint32_t minimumSize, uint32_t *outVersion,
                             uint32_t *outSize, bool record)
 {
-    if (outVersion != NULL)
-        *outVersion = 0u;
-    if (outSize != NULL)
-        *outSize = 0u;
-    ServiceKey key;
-    if (host == NULL || !ServiceName(name, &key))
-        return NULL;
     const void *result = NULL;
     uint32_t version = 0u;
     uint32_t size = 0u;
-    bool noted = true;
-    PlatformRwLockAcquireShared(&host->lock);
-    uint32_t index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
-    if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
+    ServiceKey key;
+    if (host != NULL && ServiceName(name, &key))
     {
-        result = host->services[index].table;
-        version = host->services[index].version;
-        size = host->services[index].tableSize;
-        noted = !record || consumer == NULL || UsesService(consumer, index);
-    }
-    PlatformRwLockReleaseShared(&host->lock);
-    if (!noted)
-    {
-        /* First use by this module. Look again under the exclusive lock, so
-         * the service cannot go away between the lookup and the note. */
-        result = NULL;
-        PlatformRwLockAcquireExclusive(&host->lock);
-        index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
+        PlatformRwLockAcquireShared(&host->lock);
+        uint32_t index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
+        const bool firstUse = index < LAIUE_MODULE_HOST_MAX_SERVICES && record &&
+                              consumer != NULL && !UsesService(consumer, index);
+        if (firstUse)
+        {
+            /* The service may change while upgrading the lock. Only return
+             * metadata from the same lookup that records the dependency. */
+            PlatformRwLockReleaseShared(&host->lock);
+            PlatformRwLockAcquireExclusive(&host->lock);
+            index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
+            if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
+                consumer->usedServices[index / 32u] |= UINT32_C(1) << (index % 32u);
+        }
         if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
         {
             result = host->services[index].table;
             version = host->services[index].version;
             size = host->services[index].tableSize;
-            consumer->usedServices[index / 32u] |= UINT32_C(1) << (index % 32u);
         }
-        PlatformRwLockReleaseExclusive(&host->lock);
+        if (firstUse)
+            PlatformRwLockReleaseExclusive(&host->lock);
+        else
+            PlatformRwLockReleaseShared(&host->lock);
     }
-    if (result != NULL && outVersion != NULL)
+    if (outVersion != NULL)
         *outVersion = version;
-    if (result != NULL && outSize != NULL)
+    if (outSize != NULL)
         *outSize = size;
     return result;
 }
@@ -379,6 +377,75 @@ const void *LaiueModuleHostQueryService(const LaiueModuleHost *host, const char 
 {
     return QueryFor((LaiueModuleHost *)host, NULL, name, minimumVersion, minimumSize, outVersion,
                     outSize, false);
+}
+
+LaiueModuleStatus LaiueModuleHostAcquireServiceV1(LaiueModuleHost *host, const char *name,
+                                                  uint32_t minimumVersion, uint32_t minimumSize,
+                                                  LaiueModuleServiceLeaseV1 *lease)
+{
+    ServiceKey key;
+    if (host == NULL || lease == NULL || lease->table != NULL || !ServiceName(name, &key))
+        return LAIUE_MODULE_INVALID_ARGUMENT;
+
+    /* Link the caller-owned handle under the same lock as lookup. No
+     * allocation, and no extra work on borrowed queries or table calls. */
+    PlatformRwLockAcquireExclusive(&host->lock);
+    LaiueModuleStatus status = LAIUE_MODULE_BUSY;
+    if (!host->lifecycleBusy)
+    {
+        const uint32_t index = FindService(host, name, key, minimumVersion, minimumSize, NULL);
+        status = LAIUE_MODULE_SERVICE_NOT_FOUND;
+        if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
+        {
+            const ModuleService *service = &host->services[index];
+            lease->table = service->table;
+            lease->version = service->version;
+            lease->tableSize = service->tableSize;
+            lease->internalHost = host;
+            lease->internalSelf = lease;
+            lease->internalService = service;
+            lease->internalLink = &host->leases;
+            lease->internalNext = host->leases;
+            if (host->leases != NULL)
+                host->leases->internalLink = &lease->internalNext;
+            host->leases = lease;
+            status = LAIUE_MODULE_OK;
+        }
+    }
+    PlatformRwLockReleaseExclusive(&host->lock);
+    return status;
+}
+
+LaiueModuleStatus LaiueModuleHostReleaseServiceV1(LaiueModuleHost *host,
+                                                  LaiueModuleServiceLeaseV1 *lease)
+{
+    /* Validate identity before following any list pointers. A copied
+     * handle may refer to a neighbor that has already gone out of scope. */
+    if (host == NULL || lease == NULL || lease->internalSelf != lease ||
+        lease->internalHost != host)
+        return LAIUE_MODULE_INVALID_ARGUMENT;
+    PlatformRwLockAcquireExclusive(&host->lock);
+    *lease->internalLink = lease->internalNext;
+    if (lease->internalNext != NULL)
+        lease->internalNext->internalLink = lease->internalLink;
+    *lease = (LaiueModuleServiceLeaseV1){0};
+    PlatformRwLockReleaseExclusive(&host->lock);
+    return LAIUE_MODULE_OK;
+}
+
+/* Caller holds the lock. Match the registration, since distinct services
+ * may publish the same table. */
+static bool HasLease(const LaiueModuleHost *host, const ModuleService *service, uint64_t members)
+{
+    for (const LaiueModuleServiceLeaseV1 *lease = host->leases; lease != NULL;
+         lease = lease->internalNext)
+    {
+        const ModuleService *entry = lease->internalService;
+        if (entry == service || (entry->owner < LAIUE_MODULE_HOST_MAX_MODULES &&
+                                 (members & SlotBit(entry->owner)) != 0u))
+            return true;
+    }
+    return false;
 }
 
 static bool DeclaresService(const LoadedModule *module, const char *name)
@@ -593,10 +660,37 @@ static uint64_t UnwindKey(const LoadedModule *module)
     return module->created ? UINT64_MAX - 1u : UINT64_MAX;
 }
 
-/* Orders members so that every module leaves before the modules whose tables
- * it holds, newest first among those that are free to go. A cycle of users,
- * possible only through tables obtained after start, falls back to the
- * newest member. The caller holds the lock. */
+/* Late queries can form cycles. Break ties only within cycles that have
+ * no outside users. Otherwise the newest module might be their provider.
+ * Compute reachability on the remaining graph only on this slow path. */
+static uint32_t CycleVictim(const LaiueModuleHost *host, const uint64_t *users, uint64_t members)
+{
+    uint64_t reachable[LAIUE_MODULE_HOST_MAX_MODULES];
+    for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
+        reachable[slot] = users[slot] & members;
+    for (uint32_t via = 0u; via < LAIUE_MODULE_HOST_MAX_MODULES; ++via)
+        for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
+            if ((reachable[slot] & SlotBit(via)) != 0u)
+                reachable[slot] |= reachable[via];
+
+    uint32_t best = LAIUE_MODULE_HOST_MAX_MODULES;
+    for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
+    {
+        if ((members & SlotBit(slot)) == 0u)
+            continue;
+        bool outside = false;
+        for (uint32_t user = 0u; user < LAIUE_MODULE_HOST_MAX_MODULES; ++user)
+            if ((reachable[slot] & SlotBit(user)) != 0u && (reachable[user] & SlotBit(slot)) == 0u)
+                outside = true;
+        if (!outside && (best == LAIUE_MODULE_HOST_MAX_MODULES ||
+                         UnwindKey(&host->modules[slot]) > UnwindKey(&host->modules[best])))
+            best = slot;
+    }
+    return best;
+}
+
+/* Users leave before providers, newest first among those free to go.
+ * The caller holds the lock. */
 static uint32_t UnwindOrder(const LaiueModuleHost *host, uint64_t members,
                             uint32_t order[LAIUE_MODULE_HOST_MAX_MODULES])
 {
@@ -606,19 +700,17 @@ static uint32_t UnwindOrder(const LaiueModuleHost *host, uint64_t members,
     while (members != 0u)
     {
         uint32_t best = LAIUE_MODULE_HOST_MAX_MODULES;
-        uint32_t newest = LAIUE_MODULE_HOST_MAX_MODULES;
         for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
         {
             if ((members & SlotBit(slot)) == 0u)
                 continue;
             const uint64_t key = UnwindKey(&host->modules[slot]);
-            if (newest == LAIUE_MODULE_HOST_MAX_MODULES || key > UnwindKey(&host->modules[newest]))
-                newest = slot;
             if ((users[slot] & members & ~SlotBit(slot)) == 0u &&
                 (best == LAIUE_MODULE_HOST_MAX_MODULES || key > UnwindKey(&host->modules[best])))
                 best = slot;
         }
-        const uint32_t next = best != LAIUE_MODULE_HOST_MAX_MODULES ? best : newest;
+        const uint32_t next =
+            best != LAIUE_MODULE_HOST_MAX_MODULES ? best : CycleVictim(host, users, members);
         order[count++] = next;
         members &= ~SlotBit(next);
     }
@@ -742,15 +834,6 @@ LaiueModuleHost *LaiueModuleHostCreate(const LaiueModuleHostConfigV1 *config,
     return host;
 }
 
-void LaiueModuleHostDestroy(LaiueModuleHost *host)
-{
-    if (host == NULL)
-        return;
-    LaiueModuleHostUnloadAll(host);
-    PlatformRwLockDestroy(&host->lock);
-    PlatformFree(host);
-}
-
 LaiueModuleStatus LaiueModuleHostRegisterService(LaiueModuleHost *host,
                                                  const LaiueModuleServiceV1 *service,
                                                  LaiueModuleDiagnostic *diagnostic)
@@ -818,6 +901,8 @@ LaiueModuleStatus LaiueModuleHostUnregisterService(LaiueModuleHost *host, const 
         if (user < LAIUE_MODULE_HOST_MAX_MODULES)
             status = FailNamed(diagnostic, LAIUE_MODULE_IN_USE, "service is in use by ",
                                host->modules[user].id);
+        else if (HasLease(host, &host->services[index], 0u))
+            status = Fail(diagnostic, LAIUE_MODULE_IN_USE, "service is leased by the application");
         else
         {
             ForgetService(host, index);
@@ -1923,16 +2008,51 @@ LaiueModuleStatus LaiueModuleHostLoadStatic(LaiueModuleHost *host,
     return LaiueModuleHostLoad(host, binaries, count, diagnostic);
 }
 
+static LaiueModuleStatus Shutdown(LaiueModuleHost *host, bool destroy)
+{
+    if (host == NULL)
+        return LAIUE_MODULE_INVALID_ARGUMENT;
+    PlatformRwLockAcquireExclusive(&host->lock);
+    LaiueModuleStatus status = LAIUE_MODULE_OK;
+    if (host->lifecycleBusy)
+        status = LAIUE_MODULE_BUSY;
+    else if (destroy ? host->leases != NULL : HasLease(host, NULL, UINT64_MAX))
+        status = LAIUE_MODULE_IN_USE;
+    else
+        host->lifecycleBusy = true;
+    PlatformRwLockReleaseExclusive(&host->lock);
+    if (status != LAIUE_MODULE_OK)
+        return status;
+
+    UnwindModules(host, UINT64_MAX);
+    if (destroy)
+    {
+        PlatformRwLockDestroy(&host->lock);
+        PlatformFree(host);
+    }
+    else
+        End(host);
+    return LAIUE_MODULE_OK;
+}
+
+LaiueModuleStatus LaiueModuleHostTryDestroyV1(LaiueModuleHost *host)
+{
+    return Shutdown(host, true);
+}
+
+void LaiueModuleHostDestroy(LaiueModuleHost *host)
+{
+    (void)LaiueModuleHostTryDestroyV1(host);
+}
+
+LaiueModuleStatus LaiueModuleHostTryUnloadAllV1(LaiueModuleHost *host)
+{
+    return Shutdown(host, false);
+}
+
 void LaiueModuleHostUnloadAll(LaiueModuleHost *host)
 {
-    if (host == NULL || !Begin(host))
-        return;
-    uint64_t members = 0u;
-    for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
-        if (host->modules[slot].used)
-            members |= SlotBit(slot);
-    UnwindModules(host, members);
-    End(host);
+    (void)LaiueModuleHostTryUnloadAllV1(host);
 }
 
 LaiueModuleStatus LaiueModuleHostUnloadV1(LaiueModuleHost *host, const char *id, uint32_t flags,
@@ -1957,7 +2077,9 @@ LaiueModuleStatus LaiueModuleHostUnloadV1(LaiueModuleHost *host, const char *id,
     CollectUsers(host, users);
     const uint64_t members = WithUsers(users, SlotBit(slot));
     const bool refused = members != SlotBit(slot) && (flags & LAIUE_MODULE_UNLOAD_DEPENDENTS) == 0u;
-    for (uint32_t member = 0u; !refused && member < LAIUE_MODULE_HOST_MAX_MODULES; ++member)
+    const bool leased = HasLease(host, NULL, members);
+    for (uint32_t member = 0u; !refused && !leased && member < LAIUE_MODULE_HOST_MAX_MODULES;
+         ++member)
         if ((members & SlotBit(member)) != 0u)
             host->modules[member].unloading = true;
     PlatformRwLockReleaseExclusive(&host->lock);
@@ -1969,6 +2091,9 @@ LaiueModuleStatus LaiueModuleHostUnloadV1(LaiueModuleHost *host, const char *id,
                            user < LAIUE_MODULE_HOST_MAX_MODULES ? host->modules[user].id
                                                                 : "another module");
     }
+    else if (leased)
+        status =
+            Fail(diagnostic, LAIUE_MODULE_IN_USE, "module service is leased by the application");
     else
         UnwindModules(host, members);
     End(host);
