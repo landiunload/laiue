@@ -710,6 +710,15 @@ static void ExpectApplicationLeases(void)
                    LAIUE_MODULE_OK &&
                LaiueModuleHostUnregisterService(host, alias.name, NULL) == LAIUE_MODULE_OK,
            "independent leases protect a registration even when its table has an alias");
+    LaiueModuleServiceLeaseV1 third = {0};
+    Expect(
+        LaiueModuleHostAcquireServiceV1(host, hostServiceName, 1u, 1u, &third) == LAIUE_MODULE_OK &&
+            LaiueModuleHostReleaseServiceV1(host, &second) == LAIUE_MODULE_OK &&
+            LaiueModuleHostReleaseServiceV1(host, &third) == LAIUE_MODULE_OK &&
+            LaiueModuleHostUnregisterService(host, hostServiceName, NULL) == LAIUE_MODULE_IN_USE &&
+            LaiueModuleHostAcquireServiceV1(host, hostServiceName, 1u, 1u, &second) ==
+                LAIUE_MODULE_OK,
+        "removing the middle and head preserves the oldest holder");
     LaiueModuleServiceLeaseV1 copy = first;
     LaiueModuleHostConfigV1 config;
     LaiueModuleHostConfigInitialize(&config);

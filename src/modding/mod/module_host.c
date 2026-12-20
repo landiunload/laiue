@@ -409,8 +409,13 @@ LaiueModuleStatus LaiueModuleHostAcquireServiceV1(LaiueModuleHost *host, const c
             lease->table = service->table;
             lease->version = service->version;
             lease->tableSize = service->tableSize;
+            lease->internalHost = host;
+            lease->internalSelf = lease;
             lease->internalService = service;
+            lease->internalLink = &host->leases;
             lease->internalNext = host->leases;
+            if (host->leases != NULL)
+                host->leases->internalLink = &lease->internalNext;
             host->leases = lease;
             status = LAIUE_MODULE_OK;
         }
@@ -422,21 +427,18 @@ LaiueModuleStatus LaiueModuleHostAcquireServiceV1(LaiueModuleHost *host, const c
 LaiueModuleStatus LaiueModuleHostReleaseServiceV1(LaiueModuleHost *host,
                                                   LaiueModuleServiceLeaseV1 *lease)
 {
-    if (host == NULL || lease == NULL)
+    /* Validate identity before following any list pointers. A copied
+     * handle may refer to a neighbor that has already gone out of scope. */
+    if (host == NULL || lease == NULL || lease->internalSelf != lease ||
+        lease->internalHost != host)
         return LAIUE_MODULE_INVALID_ARGUMENT;
     PlatformRwLockAcquireExclusive(&host->lock);
-    LaiueModuleServiceLeaseV1 **link = &host->leases;
-    while (*link != NULL && *link != lease)
-        link = &(*link)->internalNext;
-    LaiueModuleStatus status = LAIUE_MODULE_INVALID_ARGUMENT;
-    if (*link == lease)
-    {
-        *link = lease->internalNext;
-        *lease = (LaiueModuleServiceLeaseV1){0};
-        status = LAIUE_MODULE_OK;
-    }
+    *lease->internalLink = lease->internalNext;
+    if (lease->internalNext != NULL)
+        lease->internalNext->internalLink = lease->internalLink;
+    *lease = (LaiueModuleServiceLeaseV1){0};
     PlatformRwLockReleaseExclusive(&host->lock);
-    return status;
+    return LAIUE_MODULE_OK;
 }
 
 /* Caller holds the lock. Match the registration, since distinct services

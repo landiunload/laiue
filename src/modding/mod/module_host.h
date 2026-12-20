@@ -126,7 +126,10 @@ typedef struct LaiueModuleServiceLeaseV1
     const void *table;
     uint32_t version;
     uint32_t tableSize;
+    const LaiueModuleHost *internalHost;
+    const struct LaiueModuleServiceLeaseV1 *internalSelf;
     const void *internalService;
+    struct LaiueModuleServiceLeaseV1 **internalLink;
     struct LaiueModuleServiceLeaseV1 *internalNext;
 } LaiueModuleServiceLeaseV1;
 
