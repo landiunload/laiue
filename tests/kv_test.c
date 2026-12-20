@@ -114,6 +114,8 @@ static void Exercise(LaiueKv *store)
     CheckRows(store, before[1].key, before + 1, 5u);
     CheckRows(store, before[2].key, before + 2, 2u);
     CheckRows(store, before[6].key, before + 6, 1u);
+    RejectGet(store, (LaiueKvSlice)BYTES("a\0y"), LAIUE_JOURNAL_MISSING);
+    RejectGet(store, (LaiueKvSlice)BYTES("\xff\0"), LAIUE_JOURNAL_MISSING);
     CheckRows(store, (LaiueKvSlice)BYTES("a\0zz"), NULL, 0u);
 
     LaiueKvSlice borrowed = {0};

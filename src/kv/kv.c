@@ -65,18 +65,29 @@ static int Compare(LaiueKvSlice a, LaiueKvSlice b)
     return order ? order : (a.size > b.size) - (a.size < b.size);
 }
 
-static uint32_t LowerBound(const LaiueKv *store, LaiueKvSlice key)
+typedef struct Lookup
+{
+    uint32_t position;
+    const Entry *entry;
+} Lookup;
+
+/* Keys are unique. A match already identifies the lower bound. */
+static Lookup Find(const LaiueKv *store, LaiueKvSlice key)
 {
     uint32_t begin = 0u, end = store->count;
     while (begin < end)
     {
         const uint32_t mid = begin + (end - begin) / 2u;
-        if (Compare(Key(store->index[mid]), key) < 0)
+        const Entry *entry = store->index[mid];
+        const int cmp = Compare(Key(entry), key);
+        if (cmp < 0)
             begin = mid + 1u;
-        else
+        else if (cmp > 0)
             end = mid;
+        else
+            return (Lookup){mid, entry};
     }
-    return begin;
+    return (Lookup){begin, NULL};
 }
 
 uint64_t LaiueKvSequence(const LaiueKv *store)
@@ -92,11 +103,11 @@ uint32_t LaiueKvGet(const LaiueKv *store, LaiueKvSlice key, LaiueKvSlice *value,
         return store->fault;
     if (key.size > LAIUE_KV_MAX_KEY)
         return LAIUE_JOURNAL_LIMIT;
-    const uint32_t i = LowerBound(store, key);
-    if (i == store->count || Compare(Key(store->index[i]), key) != 0)
+    const Entry *entry = Find(store, key).entry;
+    if (!entry)
         return LAIUE_JOURNAL_MISSING;
-    *value = Value(store->index[i]);
-    *version = store->index[i]->version;
+    *value = Value(entry);
+    *version = entry->version;
     return LAIUE_JOURNAL_OK;
 }
 
@@ -112,7 +123,7 @@ uint32_t LaiueKvVisit(LaiueKv *store, LaiueKvSlice prefix, LaiueKvVisitor visito
         return LAIUE_JOURNAL_LIMIT;
     store->visiting = true;
     uint32_t result = LAIUE_JOURNAL_OK;
-    for (uint32_t i = LowerBound(store, prefix); i < store->count; ++i)
+    for (uint32_t i = Find(store, prefix).position; i < store->count; ++i)
     {
         const Entry *entry = store->index[i];
         const LaiueKvSlice key = Key(entry);
@@ -241,12 +252,10 @@ static uint32_t Prepare(LaiueKv *store, Pending *items, uint32_t count, uint32_t
     for (uint32_t i = 0u; i < count; ++i)
     {
         const LaiueKvMutation *m = &items[i].change;
-        const uint32_t at = LowerBound(store, m->key);
-        items[i].position = at;
+        const Lookup found = Find(store, m->key);
+        items[i].position = found.position;
         items[i].next = NULL; /* Cleanup may visit every slot after a partial allocation. */
-        const Entry *old = at < store->count ? store->index[at] : NULL;
-        if (old && Compare(Key(old), m->key) != 0)
-            old = NULL;
+        const Entry *old = found.entry;
         if ((old ? old->version : 0u) != m->expectedVersion)
             return LAIUE_JOURNAL_CONFLICT;
         if (old)
