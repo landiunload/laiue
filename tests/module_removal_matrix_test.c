@@ -293,9 +293,16 @@ LAIUE_TEST_ENTRY(ModuleRemovalMatrixTestEntryPoint)
 {
     Expect(PlatformExecutableDirectory(directory, LAIUE_PLATFORM_PATH_CAPACITY),
            "executable directory resolves");
-    Expect(ArtifactPath(missingPath, L"removal_matrix_absent", MATRIX_SUFFIX), "missing path fits");
-    Expect(ArtifactPath(corruptPath, L"removal_matrix_corrupt", MATRIX_SUFFIX),
-           "corrupt path fits");
+    /* Concurrent runs share the executable directory. Never overwrite or
+     * remove another run's deliberately corrupt artifact. */
+    wchar_t name[] = L"removal_matrix_0000000000000000";
+    uint8_t random[16];
+    Expect(PlatformRandomBytes(random, sizeof(random)), "unique artifact name");
+    for (size_t i = 0u; i < sizeof(random); ++i)
+        name[sizeof(name) / sizeof(name[0]) - 2u - i] = L"0123456789abcdef"[random[i] & 15u];
+    Expect(ArtifactPath(corruptPath, name, MATRIX_SUFFIX), "corrupt path fits");
+    name[0] = L'x';
+    Expect(ArtifactPath(missingPath, name, MATRIX_SUFFIX), "missing path fits");
     static const uint8_t garbage[64] = {
         0x4c, 0x41, 0x49, 0x55, 0x45, 0x00, 0xff, 0x13, 0x37, 0x00, 0x01, 0x02,
     };
