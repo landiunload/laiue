@@ -15,6 +15,7 @@
 
 #if defined(LAIUE_CONSUMER_HAS_KV)
 #include "kv/kv_service.h"
+#include "task/task_service.h"
 
 static int CheckStore(const LaiueJournalServiceV1 *journal)
 {
@@ -48,6 +49,39 @@ static int CheckStore(const LaiueJournalServiceV1 *journal)
     LaiueModuleHostDestroy(owner);
     return result;
 }
+
+#if defined(LAIUE_TASK_QUEUE_SERVICE_NAME)
+static uint32_t RunStore(void *context)
+{
+    const LaiueJournalServiceV1 *const *journal = context;
+    return (uint32_t)CheckStore(*journal);
+}
+
+static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueTaskQueueServiceV1 *api = LaiueModuleOpenServiceV1(
+        "task", LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
+        sizeof(*api), &owner, &diagnostic);
+    if (!api)
+        return 39;
+    LaiueTaskQueue *queue = api->create(1u, 2u);
+    uint64_t ticket;
+    uint32_t result = 40u;
+    if (queue && api->submit(queue, RunStore, &journal, &ticket) == LAIUE_TASK_QUEUE_OK)
+    {
+        api->stop(queue);
+        const double deadline = LaiueApplicationMonotonicSeconds() + 10.0;
+        while (api->take(queue, ticket, &result) == LAIUE_TASK_QUEUE_PENDING &&
+               LaiueApplicationMonotonicSeconds() < deadline)
+            LaiueApplicationSleepMilliseconds(1u);
+    }
+    api->destroy(queue);
+    LaiueModuleHostDestroy(owner);
+    return (int)result;
+}
+#endif
 #endif
 
 static int CheckServices(void)
@@ -77,7 +111,11 @@ static int CheckServices(void)
     }
 #if defined(LAIUE_CONSUMER_HAS_KV)
     if (result == 0)
+#if defined(LAIUE_TASK_QUEUE_SERVICE_NAME)
+        result = CheckQueuedStore(journal);
+#else
         result = CheckStore(journal);
+#endif
 #endif
     LaiueModuleHostDestroy(owner);
     if (result != 0)

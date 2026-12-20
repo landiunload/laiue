@@ -1,11 +1,12 @@
 #pragma once
 
-/* Standalone jobs provider contract. The pool remains opaque and all work is
- * submitted in batches through a borrowed executor table. */
+/* The synchronous executor and the optional background queue have
+ * independent service tables. Loading the module starts no threads. */
 
 #include "api.h"
 #include "mod/module_api.h"
 #include "task/task_pool.h"
+#include "task/task_queue.h"
 
 #include <stdint.h>
 
@@ -14,8 +15,7 @@
 
 typedef LaiueTaskPool *(*LaiueTaskCreatePoolFn)(uint32_t threadCount);
 typedef void (*LaiueTaskDestroyPoolFn)(LaiueTaskPool *pool);
-typedef uint32_t (*LaiueTaskGetExecutorFn)(
-    LaiueTaskPool *pool, LaiueTaskExecutor *outExecutor);
+typedef uint32_t (*LaiueTaskGetExecutorFn)(LaiueTaskPool *pool, LaiueTaskExecutor *outExecutor);
 typedef uint32_t (*LaiueTaskLogicalProcessorCountFn)(void);
 
 typedef struct LaiueTaskServiceV1
@@ -28,5 +28,20 @@ typedef struct LaiueTaskServiceV1
     LaiueTaskLogicalProcessorCountFn logicalProcessorCount;
     uintptr_t reserved[8];
 } LaiueTaskServiceV1;
+
+#define LAIUE_TASK_QUEUE_SERVICE_NAME "laiue.jobs.queue"
+#define LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1 1u
+
+typedef struct LaiueTaskQueueServiceV1
+{
+    uint32_t structSize;
+    uint32_t abiVersion;
+    LaiueTaskQueue *(*create)(uint32_t workers, uint32_t capacity);
+    uint32_t (*submit)(LaiueTaskQueue *, LaiueTaskFunction, void *, uint64_t *);
+    uint32_t (*take)(LaiueTaskQueue *, uint64_t, uint32_t *);
+    uint32_t (*cancel)(LaiueTaskQueue *, uint64_t);
+    void (*stop)(LaiueTaskQueue *);
+    void (*destroy)(LaiueTaskQueue *);
+} LaiueTaskQueueServiceV1;
 
 LAIUE_TASK_API const LaiueModuleApiV1 *LaiueTaskGetStaticModuleApiV1(void);
