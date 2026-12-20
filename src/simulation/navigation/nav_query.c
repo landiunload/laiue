@@ -39,6 +39,7 @@ static void SiftUp(LaiueNavQuery *query, uint32_t index, NavHeapEntry entry)
 /* Окно целых оценок f. Списки внутри каждого значения упорядочены
  * как в куче. Индексы с единицы переживают перемещение массива. */
 #define NAV_BUCKET_COUNT 512u
+#define NAV_BUCKET_SCAN_LIMIT 32u
 
 struct NavBuckets
 {
@@ -60,7 +61,7 @@ static bool BucketPush(LaiueNavQuery *query, NavHeapEntry entry)
         NavHeapEntry *current = &query->heap[*link - 1u];
         if (HeapLess(&entry, current))
             break;
-        if (++steps == 32u)
+        if (++steps == NAV_BUCKET_SCAN_LIMIT)
             return false;
         link = &current->next;
     }
@@ -91,12 +92,22 @@ static void RestoreHeap(LaiueNavQuery *query)
  * При отказе исходная куча остаётся корректной. */
 static bool StartBuckets(LaiueNavQuery *query)
 {
+    /* При большом разбросе или множестве одинаковых оценок оставляем
+     * исходную кучу, не выделяя память и не строя длинный список. */
+    const uint64_t minimum = query->heap[0].f;
+    uint32_t ties = 0u;
+    for (uint32_t i = 0u; i < query->heapCount; ++i)
+    {
+        const uint64_t offset = query->heap[i].f - minimum;
+        if (offset >= NAV_BUCKET_COUNT || (offset == 0u && ++ties == NAV_BUCKET_SCAN_LIMIT))
+            return false;
+    }
     if (query->buckets == NULL)
         query->buckets = PlatformAllocate(sizeof(*query->buckets), false);
     if (query->buckets == NULL)
         return false;
     memset(query->buckets, 0, sizeof(*query->buckets));
-    query->buckets->minimum = query->heap[0].f;
+    query->buckets->minimum = minimum;
     for (uint32_t i = 0u; i < query->heapCount; ++i)
         if (!BucketPush(query, query->heap[i]))
             return false;
@@ -156,8 +167,17 @@ NavHeapEntry NavFrontierPop(LaiueNavQuery *query)
     if (query->useBuckets)
     {
         NavBuckets *buckets = query->buckets;
+        /* На узкой дороге между соседними оценками могут оставаться
+         * сотни пустых групп. Ограничиваем поиск так же, как вставку. */
+        const uint64_t previous = buckets->minimum;
         while (buckets->heads[buckets->minimum % NAV_BUCKET_COUNT] == 0u)
-            ++buckets->minimum;
+        {
+            if (++buckets->minimum - previous == NAV_BUCKET_SCAN_LIMIT)
+            {
+                RestoreHeap(query);
+                return NavHeapPop(query);
+            }
+        }
         uint32_t *head = &buckets->heads[buckets->minimum % NAV_BUCKET_COUNT];
         const uint32_t slot = *head;
         NavHeapEntry *entry = &query->heap[slot - 1u];
@@ -185,8 +205,8 @@ NavHeapEntry NavHeapPop(LaiueNavQuery *query)
         if (left >= count)
             break;
         uint32_t child = left;
-        if (left + 1u < count && HeapLess(&query->heap[left + 1u], &query->heap[left]))
-            child = left + 1u;
+        if (left + 1u < count)
+            child += (uint32_t)HeapLess(&query->heap[left + 1u], &query->heap[left]);
         query->heap[index] = query->heap[child];
         index = child;
     }

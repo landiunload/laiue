@@ -99,12 +99,26 @@ static void CheckBucketOrder(void)
         while (fast->heapCount != 0u)
             ComparePop(fast, plain);
     }
+    // A broad junction can lead into a sparse, high-cost corridor.
+    CheckFrontier(NavQueryReset(fast, 1024u) && NavQueryReset(plain, 1024u));
+    for (uint32_t i = 0u; i < 130u; ++i)
+    {
+        const uint64_t f = i < 128u ? i : 380u + i;
+        CheckFrontier(NavFrontierPush(fast, f, i, i) && NavHeapPush(plain, f, i, i));
+    }
+    for (uint32_t i = 0u; i < 128u; ++i)
+        ComparePop(fast, plain);
+    CheckFrontier(fast->useBuckets);
+    ComparePop(fast, plain);
+    CheckFrontier(!fast->useBuckets);
+    ComparePop(fast, plain);
+
     // If conversion fails partway through, the old heap must remain usable.
     CheckFrontier(NavQueryReset(fast, 1024u) && NavQueryReset(plain, 1024u));
     for (uint32_t i = 0u; i < 129u; ++i)
     {
-        const uint64_t f = i == 127u ? 512u : i;
-        CheckFrontier(NavFrontierPush(fast, f, i, i) && NavHeapPush(plain, f, i, i));
+        const uint64_t f = i < 64u ? i : 200u;
+        CheckFrontier(NavFrontierPush(fast, f, 0u, i) && NavHeapPush(plain, f, 0u, i));
     }
     CheckFrontier(!fast->useBuckets);
     while (fast->heapCount != 0u)
