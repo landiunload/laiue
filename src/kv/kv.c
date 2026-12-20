@@ -79,13 +79,15 @@ static Lookup Find(const LaiueKv *store, LaiueKvSlice key)
     {
         const uint32_t mid = begin + (end - begin) / 2u;
         const Entry *entry = store->index[mid];
-        const int cmp = Compare(Key(entry), key);
+        /* Fixed-width keys need no length tie-breaker. */
+        const int cmp = entry->keySize == key.size ? memcmp(entry + 1, key.data, key.size)
+                                                   : Compare(Key(entry), key);
+        if (!cmp)
+            return (Lookup){mid, entry};
         if (cmp < 0)
             begin = mid + 1u;
-        else if (cmp > 0)
-            end = mid;
         else
-            return (Lookup){mid, entry};
+            end = mid;
     }
     return (Lookup){begin, NULL};
 }
