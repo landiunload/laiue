@@ -649,6 +649,53 @@ static void ExpectCapacityAndTeardown(void)
            "teardown follows dependencies and then load order");
 }
 
+static void ProbeDuringCreate(RuntimeModule *module)
+{
+    Expect(module->host->queryService(module->host->context, counterName, 1u, 1u, NULL, NULL) ==
+               &module->table,
+           "a starting module can see its own publication");
+    observer.obtained = ObserverProbe(counterName);
+}
+
+static void ExpectPartialIsolation(void)
+{
+    static const LaiueModuleBinaryV1 profile[] = {
+        {NULL, LAIUE_MODULE_BINARY_STATIC, &observerApi},
+        {NULL, LAIUE_MODULE_BINARY_STATIC | LAIUE_MODULE_BINARY_OPTIONAL, &providerApi},
+    };
+    LaiueModuleDiagnostic diagnostic;
+    provider.onCreate = ProbeDuringCreate;
+    provider.failStart = true;
+    observer.obtained = &provider.table;
+    Expect(LaiueModuleHostLoadProfile(host, profile, 2u, LAIUE_MODULE_PROFILE_ALLOW_PARTIAL, NULL,
+                                      &diagnostic) == LAIUE_MODULE_PARTIAL &&
+               LaiueModuleHostIsLoaded(host, "example.runtime.observer"),
+           "the observer survives an optional start failure");
+    Expect(observer.obtained == NULL, "a surviving module never obtains a failed publication");
+    provider.onCreate = NULL;
+    provider.failStart = false;
+    LaiueModuleHostUnloadAll(host);
+}
+
+static void ExpectLateCycle(void)
+{
+    Expect(LoadOne(&observerApi, NULL) == LAIUE_MODULE_OK &&
+               LoadOne(&solo2Api, NULL) == LAIUE_MODULE_OK &&
+               LoadOne(&providerApi, NULL) == LAIUE_MODULE_OK,
+           "load two future peers before their shared provider");
+    Expect(ObserverProbe(solo2.publishes) == &solo2.table &&
+               solo2.host->queryService(solo2.host->context, observerName, 1u, 1u, NULL, NULL) ==
+                   &observer.table &&
+               ObserverProbe(counterName) == &provider.table,
+           "late queries form a cycle with a separate provider");
+    eventCount = 0u;
+    Expect(LaiueModuleHostUnloadV1(host, "example.runtime.provider", LAIUE_MODULE_UNLOAD_DEPENDENTS,
+                                   NULL) == LAIUE_MODULE_OK &&
+               EventAt(&solo2, EVENT_STOP) < EventAt(&observer, EVENT_STOP) &&
+               EventAt(&observer, EVENT_STOP) < EventAt(&provider, EVENT_STOP),
+           "break the cycle newest first without stopping its provider early");
+}
+
 LAIUE_TEST_ENTRY(ModuleHostRuntimeTestEntryPoint)
 {
     LaiueModuleHostConfigV1 config;
@@ -664,6 +711,8 @@ LAIUE_TEST_ENTRY(ModuleHostRuntimeTestEntryPoint)
     ExpectHostServices();
     ExpectProfiles();
     ExpectCapacityAndTeardown();
+    ExpectPartialIsolation();
+    ExpectLateCycle();
 
     LaiueModuleHostDestroy(host);
     LAIUE_TEST_SUCCESS();

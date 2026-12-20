@@ -247,7 +247,12 @@ static bool ServiceVisible(const LaiueModuleHost *host, const ModuleService *ser
                            const LoadedModule *consumer)
 {
     if (service->pending)
-        return consumer != NULL && consumer->pending;
+    {
+        /* A peer can call back into a started consumer before its own start
+         * succeeds. An optional failure would leave that consumer dangling. */
+        const LoadedModule *owner = &host->modules[service->owner];
+        return consumer != NULL && consumer->pending && (owner == consumer || owner->started);
+    }
     if (service->owner < LAIUE_MODULE_HOST_MAX_MODULES && host->modules[service->owner].unloading)
         return consumer != NULL && consumer->unloading;
     return true;
@@ -593,10 +598,37 @@ static uint64_t UnwindKey(const LoadedModule *module)
     return module->created ? UINT64_MAX - 1u : UINT64_MAX;
 }
 
-/* Orders members so that every module leaves before the modules whose tables
- * it holds, newest first among those that are free to go. A cycle of users,
- * possible only through tables obtained after start, falls back to the
- * newest member. The caller holds the lock. */
+/* Late queries can form cycles. Break ties only within cycles that have
+ * no outside users. Otherwise the newest module might be their provider.
+ * Compute reachability on the remaining graph only on this slow path. */
+static uint32_t CycleVictim(const LaiueModuleHost *host, const uint64_t *users, uint64_t members)
+{
+    uint64_t reachable[LAIUE_MODULE_HOST_MAX_MODULES];
+    for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
+        reachable[slot] = users[slot] & members;
+    for (uint32_t via = 0u; via < LAIUE_MODULE_HOST_MAX_MODULES; ++via)
+        for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
+            if ((reachable[slot] & SlotBit(via)) != 0u)
+                reachable[slot] |= reachable[via];
+
+    uint32_t best = LAIUE_MODULE_HOST_MAX_MODULES;
+    for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
+    {
+        if ((members & SlotBit(slot)) == 0u)
+            continue;
+        bool outside = false;
+        for (uint32_t user = 0u; user < LAIUE_MODULE_HOST_MAX_MODULES; ++user)
+            if ((reachable[slot] & SlotBit(user)) != 0u && (reachable[user] & SlotBit(slot)) == 0u)
+                outside = true;
+        if (!outside && (best == LAIUE_MODULE_HOST_MAX_MODULES ||
+                         UnwindKey(&host->modules[slot]) > UnwindKey(&host->modules[best])))
+            best = slot;
+    }
+    return best;
+}
+
+/* Users leave before providers, newest first among those free to go.
+ * The caller holds the lock. */
 static uint32_t UnwindOrder(const LaiueModuleHost *host, uint64_t members,
                             uint32_t order[LAIUE_MODULE_HOST_MAX_MODULES])
 {
@@ -606,19 +638,17 @@ static uint32_t UnwindOrder(const LaiueModuleHost *host, uint64_t members,
     while (members != 0u)
     {
         uint32_t best = LAIUE_MODULE_HOST_MAX_MODULES;
-        uint32_t newest = LAIUE_MODULE_HOST_MAX_MODULES;
         for (uint32_t slot = 0u; slot < LAIUE_MODULE_HOST_MAX_MODULES; ++slot)
         {
             if ((members & SlotBit(slot)) == 0u)
                 continue;
             const uint64_t key = UnwindKey(&host->modules[slot]);
-            if (newest == LAIUE_MODULE_HOST_MAX_MODULES || key > UnwindKey(&host->modules[newest]))
-                newest = slot;
             if ((users[slot] & members & ~SlotBit(slot)) == 0u &&
                 (best == LAIUE_MODULE_HOST_MAX_MODULES || key > UnwindKey(&host->modules[best])))
                 best = slot;
         }
-        const uint32_t next = best != LAIUE_MODULE_HOST_MAX_MODULES ? best : newest;
+        const uint32_t next =
+            best != LAIUE_MODULE_HOST_MAX_MODULES ? best : CycleVictim(host, users, members);
         order[count++] = next;
         members &= ~SlotBit(next);
     }
