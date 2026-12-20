@@ -247,16 +247,14 @@ static void ForgetService(LaiueModuleHost *host, uint32_t service)
 static bool ServiceVisible(const LaiueModuleHost *host, const ModuleService *service,
                            const LoadedModule *consumer)
 {
+    if (service->owner == LAIUE_MODULE_HOST_MAX_MODULES)
+        return true;
+    const LoadedModule *owner = &host->modules[service->owner];
+    /* A peer can call back into a started consumer before its own start
+     * succeeds. An optional failure would leave that consumer dangling. */
     if (service->pending)
-    {
-        /* A peer can call back into a started consumer before its own start
-         * succeeds. An optional failure would leave that consumer dangling. */
-        const LoadedModule *owner = &host->modules[service->owner];
         return consumer != NULL && consumer->pending && (owner == consumer || owner->started);
-    }
-    if (service->owner < LAIUE_MODULE_HOST_MAX_MODULES && host->modules[service->owner].unloading)
-        return consumer != NULL && consumer->unloading;
-    return true;
+    return !owner->unloading || (consumer != NULL && consumer->unloading);
 }
 
 static uint32_t FindService(const LaiueModuleHost *host, const char *name, ServiceKey key,
@@ -280,46 +278,40 @@ static const void *QueryFor(LaiueModuleHost *host, LoadedModule *consumer, const
                             uint32_t minimumVersion, uint32_t minimumSize, uint32_t *outVersion,
                             uint32_t *outSize, bool record)
 {
-    if (outVersion != NULL)
-        *outVersion = 0u;
-    if (outSize != NULL)
-        *outSize = 0u;
-    ServiceKey key;
-    if (host == NULL || !ServiceName(name, &key))
-        return NULL;
     const void *result = NULL;
     uint32_t version = 0u;
     uint32_t size = 0u;
-    bool noted = true;
-    PlatformRwLockAcquireShared(&host->lock);
-    uint32_t index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
-    if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
+    ServiceKey key;
+    if (host != NULL && ServiceName(name, &key))
     {
-        result = host->services[index].table;
-        version = host->services[index].version;
-        size = host->services[index].tableSize;
-        noted = !record || consumer == NULL || UsesService(consumer, index);
-    }
-    PlatformRwLockReleaseShared(&host->lock);
-    if (!noted)
-    {
-        /* First use by this module. Look again under the exclusive lock, so
-         * the service cannot go away between the lookup and the note. */
-        result = NULL;
-        PlatformRwLockAcquireExclusive(&host->lock);
-        index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
+        PlatformRwLockAcquireShared(&host->lock);
+        uint32_t index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
+        const bool firstUse = index < LAIUE_MODULE_HOST_MAX_SERVICES && record &&
+                              consumer != NULL && !UsesService(consumer, index);
+        if (firstUse)
+        {
+            /* The service may change while upgrading the lock. Only return
+             * metadata from the same lookup that records the dependency. */
+            PlatformRwLockReleaseShared(&host->lock);
+            PlatformRwLockAcquireExclusive(&host->lock);
+            index = FindService(host, name, key, minimumVersion, minimumSize, consumer);
+            if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
+                consumer->usedServices[index / 32u] |= UINT32_C(1) << (index % 32u);
+        }
         if (index < LAIUE_MODULE_HOST_MAX_SERVICES)
         {
             result = host->services[index].table;
             version = host->services[index].version;
             size = host->services[index].tableSize;
-            consumer->usedServices[index / 32u] |= UINT32_C(1) << (index % 32u);
         }
-        PlatformRwLockReleaseExclusive(&host->lock);
+        if (firstUse)
+            PlatformRwLockReleaseExclusive(&host->lock);
+        else
+            PlatformRwLockReleaseShared(&host->lock);
     }
-    if (result != NULL && outVersion != NULL)
+    if (outVersion != NULL)
         *outVersion = version;
-    if (result != NULL && outSize != NULL)
+    if (outSize != NULL)
         *outSize = size;
     return result;
 }

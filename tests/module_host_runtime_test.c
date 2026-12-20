@@ -410,6 +410,9 @@ static void ExpectServiceRegistry(void)
                                            &size) == &replacement &&
                version == 2u && size == sizeof(replacement),
            "a reused slot exposes only the new registration");
+    Expect(!LaiueModuleHostQueryService(host, NULL, 1u, 1u, &version, &size) && version == 0u &&
+               size == 0u,
+           "invalid requests clear both metadata outputs");
     for (uint32_t i = 0u; i < LAIUE_MODULE_HOST_MAX_SERVICES; ++i)
     {
         const char *name = i < 3u ? collisions[i] : names[i];
