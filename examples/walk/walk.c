@@ -1071,7 +1071,7 @@ static bool RunWalkExample(bool headless, bool scenarioEnabled, bool smokeEnable
         const LaiueWindowServiceV1 *windowService =
             (const LaiueWindowServiceV1 *)LaiueModuleHostQueryService(
                 host, LAIUE_WINDOW_SERVICE_NAME, LAIUE_WINDOW_SERVICE_ABI_VERSION_1,
-                sizeof(LaiueWindowServiceV1), NULL, &windowServiceSize);
+                LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE, NULL, &windowServiceSize);
         const LaiueInputServiceV1 *inputService =
             (const LaiueInputServiceV1 *)LaiueModuleHostQueryService(
                 host, LAIUE_INPUT_SERVICE_NAME, LAIUE_INPUT_SERVICE_ABI_VERSION_1,
@@ -1090,8 +1090,8 @@ static bool RunWalkExample(bool headless, bool scenarioEnabled, bool smokeEnable
             host, LAIUE_UI_SERVICE_NAME, LAIUE_UI_SERVICE_ABI_VERSION_1,
             LAIUE_UI_SERVICE_V1_LEGACY_SIZE, NULL, &uiServiceSize);
         if (windowService != NULL &&
-            (windowServiceSize < sizeof(*windowService) ||
-             windowService->structSize < sizeof(*windowService) ||
+            (windowServiceSize < LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE ||
+             windowService->structSize < LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE ||
              windowService->abiVersion != LAIUE_WINDOW_SERVICE_ABI_VERSION_1 ||
              windowService->create == NULL || windowService->destroy == NULL ||
              windowService->getNativeHandle == NULL || windowService->getClientSize == NULL ||
@@ -1277,7 +1277,8 @@ static bool RunWalkExample(bool headless, bool scenarioEnabled, bool smokeEnable
                                             input != NULL && !scenarioEnabled && !smokeEnabled);
                 PlatformWriteConsoleUtf8(
                     "laiue walk: walk mode (WASD, Shift, Space, V view, mouse break/place, Esc)\n");
-                windowService->runLoop(window, WalkWindowFrame, &state);
+                LaiueWindowRunGuardedV1(windowService, windowServiceSize, window, WalkWindowFrame,
+                                        &state, 4000u);
                 success = success && !state.failed;
                 if (scenarioEnabled && state.scenarioTick != WALK_SCENARIO_TOTAL_TICKS)
                     success = false;

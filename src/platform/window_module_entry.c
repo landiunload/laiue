@@ -2,6 +2,7 @@
 
 #include "mod/module_api.h"
 #include "platform/system.h"
+#include "platform/frame_guard.h"
 
 typedef struct LaiueWindowModuleState
 {
@@ -34,6 +35,9 @@ static const LaiueWindowServiceV1 service = {
     .deferNextFrame = WindowDeferNextFrame,
     .wakeFrame = WindowWakeFrame,
     .consumeRedraw = WindowConsumeRedraw,
+#if !defined(__ANDROID__)
+    .runGuardedLoop = WindowRunGuardedLoop,
+#endif
 };
 
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)

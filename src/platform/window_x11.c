@@ -1,5 +1,6 @@
 #include "platform/window.h"
 
+#include "platform/frame_guard.h"
 #include "platform/keysym.h"
 #include "platform/system.h"
 
@@ -24,6 +25,7 @@
 struct Window
 {
     Display *display;
+    bool threaded;
     X11Window handle;
     Atom protocolsAtom;
     Atom closeAtom;
@@ -168,6 +170,8 @@ Window *WindowCreate(const WindowConfiguration *configuration)
 {
     if (configuration == NULL || configuration->width <= 0 || configuration->height <= 0)
         return NULL;
+    /* Recovery uses its own display connection on another thread. */
+    const bool threaded = XInitThreads() != 0;
     Display *display = XOpenDisplay(NULL);
     if (display == NULL)
         return NULL;
@@ -179,6 +183,7 @@ Window *WindowCreate(const WindowConfiguration *configuration)
         return NULL;
     }
     window->display = display;
+    window->threaded = threaded;
     window->clientWidth = configuration->width;
     window->clientHeight = configuration->height;
     window->handle = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0,
@@ -512,4 +517,82 @@ void WindowRequestClose(Window *window)
 {
     if (window != NULL)
         window->closeRequested = true;
+}
+
+static void DrawRecovery(Display *display, X11Window dialog)
+{
+    const int screen = DefaultScreen(display);
+    GC gc = DefaultGC(display, screen);
+    static const char message[] = "The current frame has stopped responding.";
+    static const char warning[] = "Force quitting will lose unsaved changes.";
+    XDrawString(display, dialog, gc, 20, 32, message, (int)sizeof(message) - 1);
+    XDrawString(display, dialog, gc, 20, 55, warning, (int)sizeof(warning) - 1);
+    XDrawRectangle(display, dialog, gc, 44, 80, 120, 34);
+    XDrawRectangle(display, dialog, gc, 196, 80, 120, 34);
+    XDrawString(display, dialog, gc, 74, 101, "Wait (Esc)", 10);
+    XDrawString(display, dialog, gc, 226, 101, "Force quit", 10);
+}
+
+static bool RecoveryPrompt(const volatile uint32_t *active, uint32_t frame)
+{
+    Display *display = XOpenDisplay(NULL);
+    if (!display)
+        return false;
+    const int screen = DefaultScreen(display);
+    X11Window dialog = XCreateSimpleWindow(
+        display, RootWindow(display, screen), (DisplayWidth(display, screen) - 360) / 2,
+        (DisplayHeight(display, screen) - 140) / 2, 360u, 140u, 1u, BlackPixel(display, screen),
+        WhitePixel(display, screen));
+    XStoreName(display, dialog, "Laiue - frame stalled");
+    Atom closeAtom = XInternAtom(display, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(display, dialog, &closeAtom, 1);
+    XSelectInput(display, dialog,
+                 ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask);
+    XMapRaised(display, dialog);
+    bool pressed = false;
+    bool quit = false;
+    while (PlatformAtomicLoadU32Acquire(active) == frame)
+    {
+        if (!XPending(display))
+        {
+            struct pollfd descriptor = {ConnectionNumber(display), POLLIN, 0};
+            (void)poll(&descriptor, 1, 50);
+            continue;
+        }
+        XEvent event;
+        XNextEvent(display, &event);
+        if (event.type == Expose)
+            DrawRecovery(display, dialog);
+        if ((event.type == ClientMessage && (Atom)event.xclient.data.l[0] == closeAtom) ||
+            (event.type == KeyPress && XLookupKeysym(&event.xkey, 0) == XK_Escape))
+            break;
+        if ((event.type == ButtonPress || event.type == ButtonRelease) &&
+            event.xbutton.button == Button1)
+        {
+            const int x = event.xbutton.x;
+            const bool row = event.xbutton.y >= 80 && event.xbutton.y <= 114;
+            const bool overQuit = row && x >= 196 && x <= 316;
+            if (event.type == ButtonPress)
+                pressed = overQuit;
+            else if ((pressed && overQuit) || (row && x >= 44 && x <= 164))
+            {
+                quit = pressed && overQuit;
+                break;
+            }
+        }
+    }
+    XDestroyWindow(display, dialog);
+    XCloseDisplay(display);
+    return quit;
+}
+
+static void ForceQuit(void)
+{
+    _exit(1);
+}
+
+void WindowRunGuardedLoop(Window *window, FrameCallback frame, void *context, uint32_t timeoutMs)
+{
+    FrameGuardRun(window, frame, context, window != NULL && window->threaded ? timeoutMs : 0u,
+                  WindowRunLoop, RecoveryPrompt, ForceQuit);
 }

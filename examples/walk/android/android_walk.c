@@ -13,6 +13,7 @@
 #include "walk_runtime.h"
 #include "../walk_math.h"
 #include "touch_controls.h"
+#include "rescue.h"
 #include "../walk_visuals.h"
 #include "../walk_scenario.h"
 #include "media/image.h"
@@ -1775,6 +1776,8 @@ void android_main(struct android_app *app)
         }
     }
 
+    volatile uint32_t *active = state.scenarioEnabled ? NULL : AndroidRescueFrame(app->activity);
+    uint32_t serial = 0u;
     while (app->destroyRequested == 0)
     {
         if (state.scenarioCaptureWaiting &&
@@ -1804,7 +1807,17 @@ void android_main(struct android_app *app)
                 break;
         }
         if (state.running && state.windowReady && !AndroidSceneHeld(&state))
+        {
+            if (active != NULL)
+            {
+                if (++serial == 0u)
+                    serial = 1u;
+                PlatformAtomicStoreU32Release(active, serial);
+            }
             AndroidStep(&state);
+            if (active != NULL)
+                PlatformAtomicStoreU32Release(active, 0u);
+        }
     }
 
     AndroidDestroyDevice(&state);

@@ -182,7 +182,11 @@ LAIUE_TEST_ENTRY(WindowFramesTestEntryPoint)
     }
 
     run.stageStart = PlatformMonotonicSeconds();
-    windows->runLoop(run.window, Frame, &run);
+    Expect(size >= LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE &&
+               windows->structSize >= LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE &&
+               windows->runGuardedLoop != NULL,
+           "the desktop window service can monitor a stalled frame");
+    LaiueWindowRunGuardedV1(windows, size, run.window, Frame, &run, 4000u);
     Expect(run.stage == STAGE_DONE, "the loop ends after the close request");
     (void)windows->consumeRedraw(run.window);
     Expect(!windows->consumeRedraw(run.window), "a redraw request is reported once");

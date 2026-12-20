@@ -49,6 +49,7 @@ typedef struct Demo
     uint8_t *pixels, *reference;
 #if defined(LAIUE_ANIMATION_DEMO_WINDOW)
     const LaiueWindowServiceV1 *windowService;
+    uint32_t windowBytes;
     Window *window;
 #endif
 } Demo;
@@ -536,7 +537,8 @@ static uint32_t Run(void)
     if (!cpu && !offscreen)
     {
         demo.windowService = LaiueModuleHostQueryService(host, LAIUE_WINDOW_SERVICE_NAME, 1u,
-                                                         sizeof(LaiueWindowServiceV1), NULL, NULL);
+                                                         LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE, NULL,
+                                                         &demo.windowBytes);
         const WindowConfiguration window = {
             .title = L"LAIUE Animation", .width = WIDTH, .height = HEIGHT};
         if (demo.windowService != NULL)
@@ -631,7 +633,8 @@ static uint32_t Run(void)
         }
         demo.startTime = PlatformMonotonicSeconds();
         PlatformInstallTerminationHandler();
-        demo.windowService->runLoop(demo.window, WindowFrame, &demo);
+        LaiueWindowRunGuardedV1(demo.windowService, demo.windowBytes, demo.window, WindowFrame,
+                                &demo, 4000u);
         PlatformRemoveTerminationHandler();
         success = !demo.failed && (demo.frameLimit == 0u || demo.frames == demo.frameLimit);
         if (success)

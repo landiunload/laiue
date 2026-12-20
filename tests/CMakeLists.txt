@@ -128,6 +128,9 @@ if(LAIUE_PLATFORM_POSIX OR LAIUE_PLATFORM_EXTERNAL)
 endif()
 laiue_add_harness(laiue_platform_threading_test PlatformThreadingTestEntryPoint
     platform_threading_test.c TEST laiue.platform.threading)
+laiue_add_harness(laiue_frame_guard_test FrameGuardTestEntryPoint frame_guard_test.c
+    LIBRARIES laiue::platform_support TEST laiue.platform.frame_guard TIMEOUT 30)
+target_sources(laiue_frame_guard_test PRIVATE "${laiue_src}/platform/frame_guard.c")
 # Reads the options of an open socket from the system, so it knows the built-in
 # backends only: an external adapter keeps its own socket behind the handle.
 if(NOT LAIUE_PLATFORM_EXTERNAL)
