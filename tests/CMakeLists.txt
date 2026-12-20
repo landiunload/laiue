@@ -178,6 +178,8 @@ if(TARGET laiue_kv)
     laiue_add_harness(laiue_task_queue_kv_test TaskQueueKvTestEntry task_queue_kv_test.c
         LIBRARIES laiue::task laiue::kv laiue::journal laiue::platform_support
         TEST laiue.task.queue_kv TIMEOUT 60)
+    laiue_add_harness(laiue_kv_snapshot_test KvSnapshotTestEntry kv_snapshot_test.c
+        LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.snapshot TIMEOUT 60)
     laiue_add_harness(laiue_kv_test KvTestEntry kv_test.c
         LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.transactions TIMEOUT 60)
     laiue_add_harness(laiue_kv_recovery_test KvRecoveryTestEntry kv_recovery_test.c

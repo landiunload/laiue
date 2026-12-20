@@ -396,6 +396,27 @@ static bool Replay(void *context, uint64_t sequence, const void *data, uint32_t 
     return store->fault == LAIUE_JOURNAL_OK;
 }
 
+uint32_t LaiueKvCapture(LaiueKv *store, uint64_t expectedCommit, LaiueJournalSnapshot **out)
+{
+    if (!out)
+        return LAIUE_JOURNAL_INVALID;
+    *out = NULL;
+    if (!store)
+        return LAIUE_JOURNAL_INVALID;
+    if (store->fault)
+        return store->fault;
+    if (store->visiting)
+        return LAIUE_JOURNAL_BUSY;
+    if (expectedCommit != store->sequence)
+        return LAIUE_JOURNAL_CONFLICT;
+    const LaiueJournalServiceV1 *provider = store->provider;
+    if (provider->structSize < sizeof(*provider) || !provider->capture || !provider->copySnapshot ||
+        !provider->releaseSnapshot)
+        return LAIUE_JOURNAL_UNSUPPORTED;
+    /* Journal record 1 is the KV format marker. */
+    return provider->capture(store->log, store->sequence + 1u, out);
+}
+
 void LaiueKvClose(LaiueKv *store)
 {
     if (!store || store->visiting)
@@ -414,7 +435,7 @@ static uint32_t Start(const LaiueJournalServiceV1 *provider, const char *path, u
     if (!out)
         return LAIUE_JOURNAL_INVALID;
     *out = NULL;
-    if (!provider || provider->structSize < sizeof(*provider) ||
+    if (!provider || provider->structSize < LAIUE_JOURNAL_SERVICE_V1_BASE_SIZE ||
         provider->abiVersion != LAIUE_JOURNAL_SERVICE_ABI_VERSION_1 || !provider->create ||
         !provider->open || !provider->append || !provider->sequence || !provider->replay ||
         !provider->close || !path || !*path)

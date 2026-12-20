@@ -195,6 +195,30 @@ static void MeasurePrefix(LaiueKv *store, uint32_t count)
         scan.checksum);
 }
 
+static void MeasureSnapshot(const LaiueJournalServiceV1 *provider, LaiueKv *store, uint32_t count,
+                            uint64_t expected, uint64_t checksum)
+{
+    char backup[sizeof(path)];
+    memcpy(backup, path, sizeof(path));
+    backup[0] = 's';
+    LaiueJournalSnapshot *snapshot = NULL;
+    uint64_t start = PlatformMonotonicNanoseconds();
+    Require(LaiueKvCapture(store, expected, &snapshot) == LAIUE_JOURNAL_OK, "capture");
+    const uint64_t capture = PlatformMonotonicNanoseconds() - start;
+    start = PlatformMonotonicNanoseconds();
+    Require(provider->copySnapshot(snapshot, backup, NULL, NULL) == LAIUE_JOURNAL_OK, "copy");
+    const uint64_t copy = PlatformMonotonicNanoseconds() - start;
+    provider->releaseSnapshot(snapshot);
+
+    LaiueKv *restored = NULL;
+    Require(LaiueKvOpen(provider, backup, expected, &restored) == LAIUE_JOURNAL_OK, "restore");
+    Require(VerifyStore(restored, count, expected) == checksum, "snapshot checksum");
+    LaiueKvClose(restored);
+    Require(PlatformFileDeleteUtf8(backup), "snapshot cleanup");
+    Row("capture", count, 1u, count, capture, checksum);
+    Row("copy", count, 1u, count, copy, checksum);
+}
+
 static void Measure(uint32_t count)
 {
     Prepare(count);
@@ -229,6 +253,7 @@ static void Measure(uint32_t count)
     MeasureGet(store, count, true);
     MeasureGet(store, count, false);
     MeasurePrefix(store, count);
+    MeasureSnapshot(provider, store, count, commits + 1u, checksum);
     LaiueKvClose(store);
 
     store = NULL;

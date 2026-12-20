@@ -10,6 +10,7 @@ static const LaiueKvServiceV1 service = {
     .get = LaiueKvGet,
     .visit = LaiueKvVisit,
     .commit = LaiueKvCommit,
+    .capture = LaiueKvCapture,
 };
 
 typedef struct KvModuleState

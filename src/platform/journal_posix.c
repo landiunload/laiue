@@ -208,3 +208,41 @@ void PlatformJournalClose(PlatformJournalFile *file)
         file->directory = 0u;
     }
 }
+
+bool PlatformJournalRetain(PlatformJournalFile *file, PlatformJournalFile *reader)
+{
+    /* pread does not share a cursor. The duplicate also retains flock. */
+    int fd;
+    do
+    {
+        fd = fcntl((int)(file->stream.opaque[0] - 1u), F_DUPFD_CLOEXEC, 0);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0)
+        return false;
+    reader->stream.opaque[0] = (uintptr_t)fd + 1u;
+    return true;
+}
+
+uint32_t PlatformJournalPublish(const char *temporary, const char *path)
+{
+    const char *name = NULL;
+    const int parent = OpenParent(path, &name);
+    if (parent < 0)
+        return PLATFORM_JOURNAL_ERROR;
+    /* linkat creates exclusively even if another publisher wins a race. */
+    uint32_t status;
+    if (linkat(AT_FDCWD, temporary, parent, name, 0) != 0)
+        status = errno == EEXIST ? PLATFORM_JOURNAL_EXISTS : PLATFORM_JOURNAL_ERROR;
+    else
+    {
+        const int removed = unlink(temporary);
+        int result;
+        do
+        {
+            result = fsync(parent);
+        } while (result < 0 && errno == EINTR);
+        status = removed == 0 && result == 0 ? PLATFORM_JOURNAL_OK : PLATFORM_JOURNAL_UNCERTAIN;
+    }
+    close(parent);
+    return status;
+}

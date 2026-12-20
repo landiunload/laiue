@@ -6,6 +6,8 @@
 #include <stdint.h>
 
 typedef struct LaiueJournal LaiueJournal;
+typedef struct LaiueJournalSnapshot LaiueJournalSnapshot;
+typedef bool (*LaiueJournalContinue)(void *context);
 typedef bool (*LaiueJournalVisitor)(void *context, uint64_t sequence, const void *bytes,
                                     uint32_t size);
 
@@ -21,6 +23,7 @@ typedef bool (*LaiueJournalVisitor)(void *context, uint64_t sequence, const void
 #define LAIUE_JOURNAL_UNCERTAIN 9u
 #define LAIUE_JOURNAL_STOPPED 10u
 #define LAIUE_JOURNAL_OUT_OF_MEMORY 11u
+#define LAIUE_JOURNAL_UNSUPPORTED 12u
 #define LAIUE_JOURNAL_MAX_RECORD_BYTES (64u * 1024u * 1024u)
 
 /* UTF-8 paths, local regular files in a stable directory. Single owner
@@ -44,3 +47,18 @@ LAIUE_JOURNAL_API uint32_t LaiueJournalAppend(LaiueJournal *journal, uint64_t ex
  * the reconstructed state only if replay succeeds completely. */
 LAIUE_JOURNAL_API uint32_t LaiueJournalReplay(LaiueJournal *journal, LaiueJournalVisitor visitor,
                                               void *context);
+
+/* Capture on the journal owner. The snapshot pins the file, not the journal
+ * object. Transfer to one worker and keep the provider loaded until release.
+ * New appends and closing the original are allowed. Reopening for writing may
+ * have to wait until the last snapshot has been released. */
+LAIUE_JOURNAL_API uint32_t LaiueJournalCapture(LaiueJournal *journal, uint64_t expectedSequence,
+                                               LaiueJournalSnapshot **out);
+/* Synchronous, repeatable, one copy at a time. Use a new name in a trusted
+ * stable directory. Optional keepGoing runs on this thread between records
+ * and before publication. False stops without publishing. Do not release or
+ * reuse the snapshot in the callback. UNCERTAIN means check the destination. */
+LAIUE_JOURNAL_API uint32_t LaiueJournalCopySnapshot(LaiueJournalSnapshot *snapshot,
+                                                    const char *path,
+                                                    LaiueJournalContinue keepGoing, void *context);
+LAIUE_JOURNAL_API void LaiueJournalReleaseSnapshot(LaiueJournalSnapshot *snapshot);

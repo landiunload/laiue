@@ -16,6 +16,7 @@
     } while (0)
 
 static char path[] = "kv_recovery_00000000000000000000000000000000";
+static char backup[] = "kv_recovery_copy_00000000000000000000000000000000";
 static const LaiueJournalServiceV1 *journal;
 static unsigned attempts;
 static bool persist;
@@ -74,6 +75,8 @@ static void LoseAcknowledgement(bool written)
     LaiueKv *store = NULL;
     CHECK(LaiueKvOpen(&fault, path, 1u, &store) == LAIUE_JOURNAL_OK && store);
     CheckState(store, 1u);
+    LaiueJournalSnapshot *before = NULL, *after = NULL;
+    CHECK(LaiueKvCapture(store, 1u, &before) == LAIUE_JOURNAL_OK && before);
     CHECK(LaiueKvCommit(store, 1u, changes, 2u) == LAIUE_JOURNAL_UNCERTAIN);
 
     /* No reads, visitor callbacks or blind retries on the old handle. */
@@ -82,9 +85,19 @@ static void LoseAcknowledgement(bool written)
     unsigned seen = 0u;
     CHECK(LaiueKvGet(store, first.key, &value, &version) == LAIUE_JOURNAL_UNCERTAIN);
     CHECK(LaiueKvVisit(store, (LaiueKvSlice){0}, Visit, &seen) == LAIUE_JOURNAL_UNCERTAIN);
+    CHECK(LaiueKvCapture(store, 1u, &after) == LAIUE_JOURNAL_UNCERTAIN && !after);
     CHECK(LaiueKvCommit(store, 1u, changes, 2u) == LAIUE_JOURNAL_UNCERTAIN);
     CHECK(!seen && attempts == 1u && LaiueKvSequence(store) == 1u);
     LaiueKvClose(store);
+
+    /* A capture taken before the lost acknowledgement is still usable,
+     * even if the uncertain transaction reached the source journal. */
+    CHECK(journal->copySnapshot(before, backup, NULL, NULL) == LAIUE_JOURNAL_OK);
+    journal->releaseSnapshot(before);
+    CHECK(LaiueKvOpen(journal, backup, 1u, &store) == LAIUE_JOURNAL_OK && store);
+    CheckState(store, 1u);
+    LaiueKvClose(store);
+    CHECK(PlatformFileDeleteUtf8(backup));
 
     const uint64_t recovered = written ? 2u : 1u;
     Reject(recovered + 1u, LAIUE_JOURNAL_CONFLICT);
@@ -145,7 +158,11 @@ LAIUE_TEST_ENTRY(KvRecoveryTestEntry)
     uint8_t random[32];
     CHECK(PlatformRandomBytes(random, sizeof(random)));
     for (size_t i = 0u; i < sizeof(random); ++i)
-        path[sizeof(path) - 2u - i] = "0123456789abcdef"[random[i] & 15u];
+    {
+        const char digit = "0123456789abcdef"[random[i] & 15u];
+        path[sizeof(path) - 2u - i] = digit;
+        backup[sizeof(backup) - 2u - i] = digit;
+    }
     journal = LaiueJournalGetStaticServiceV1();
     LaiueKv *store = NULL;
     CHECK(journal && LaiueKvCreate(journal, path, &store) == LAIUE_JOURNAL_OK && store);
