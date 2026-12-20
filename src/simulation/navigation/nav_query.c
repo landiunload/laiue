@@ -36,7 +36,85 @@ static void SiftUp(LaiueNavQuery *query, uint32_t index, NavHeapEntry entry)
     query->heap[index] = entry;
 }
 
-bool NavHeapPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node)
+/* Окно целых оценок f. Списки внутри каждого значения упорядочены
+ * как в куче. Индексы с единицы переживают перемещение массива. */
+#define NAV_BUCKET_COUNT 512u
+#define NAV_BUCKET_SCAN_LIMIT 32u
+
+struct NavBuckets
+{
+    uint64_t minimum;
+    uint32_t freeHead;
+    uint32_t used;
+    uint32_t heads[NAV_BUCKET_COUNT];
+};
+
+static bool BucketPush(LaiueNavQuery *query, NavHeapEntry entry)
+{
+    NavBuckets *buckets = query->buckets;
+    if (entry.f < buckets->minimum || entry.f - buckets->minimum >= NAV_BUCKET_COUNT)
+        return false;
+    uint32_t *link = &buckets->heads[entry.f % NAV_BUCKET_COUNT];
+    uint32_t steps = 0u;
+    while (*link != 0u)
+    {
+        NavHeapEntry *current = &query->heap[*link - 1u];
+        if (HeapLess(&entry, current))
+            break;
+        if (++steps == NAV_BUCKET_SCAN_LIMIT)
+            return false;
+        link = &current->next;
+    }
+    uint32_t slot = buckets->freeHead;
+    if (slot != 0u)
+        buckets->freeHead = query->heap[slot - 1u].next;
+    else
+        slot = ++buckets->used;
+    entry.next = *link;
+    *link = slot;
+    query->heap[slot - 1u] = entry;
+    return true;
+}
+
+/* Широкий разброс цен или много равных оценок. Возвращаемся к куче
+ * до конца поиска, уплотняя живые записи в том же массиве. */
+static void RestoreHeap(LaiueNavQuery *query)
+{
+    query->useBuckets = false;
+    query->heapCount = 0u;
+    for (uint32_t i = 0u; i < query->buckets->used; ++i)
+        if (query->heap[i].node != NAV_NONE)
+            SiftUp(query, query->heapCount++, query->heap[i]);
+}
+
+/* До 128 записей обычная куча дешевле. При переходе BucketPush
+ * переписывает каждую запись на том же месте, меняя лишь связь next.
+ * При отказе исходная куча остаётся корректной. */
+static bool StartBuckets(LaiueNavQuery *query)
+{
+    /* При большом разбросе или множестве одинаковых оценок оставляем
+     * исходную кучу, не выделяя память и не строя длинный список. */
+    const uint64_t minimum = query->heap[0].f;
+    uint32_t ties = 0u;
+    for (uint32_t i = 0u; i < query->heapCount; ++i)
+    {
+        const uint64_t offset = query->heap[i].f - minimum;
+        if (offset >= NAV_BUCKET_COUNT || (offset == 0u && ++ties == NAV_BUCKET_SCAN_LIMIT))
+            return false;
+    }
+    if (query->buckets == NULL)
+        query->buckets = PlatformAllocate(sizeof(*query->buckets), false);
+    if (query->buckets == NULL)
+        return false;
+    memset(query->buckets, 0, sizeof(*query->buckets));
+    query->buckets->minimum = minimum;
+    for (uint32_t i = 0u; i < query->heapCount; ++i)
+        if (!BucketPush(query, query->heap[i]))
+            return false;
+    return true;
+}
+
+static bool ReserveEntry(LaiueNavQuery *query)
 {
     if (query->heapCount == query->heapCapacity)
     {
@@ -50,9 +128,69 @@ bool NavHeapPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node)
         query->heap = grown;
         query->heapCapacity = capacity;
     }
-    NavHeapEntry entry = {f, g, node};
+    return true;
+}
+
+bool NavHeapPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node)
+{
+    if (!ReserveEntry(query))
+        return false;
+    const NavHeapEntry entry = {f, g, node, 0u};
     SiftUp(query, query->heapCount++, entry);
     return true;
+}
+
+bool NavFrontierPush(LaiueNavQuery *query, uint64_t f, uint64_t g, uint32_t node)
+{
+    if (query->heapCount == 128u && query->tryBuckets)
+    {
+        query->tryBuckets = false;
+        query->useBuckets = StartBuckets(query);
+    }
+    if (query->useBuckets)
+    {
+        if (!ReserveEntry(query))
+            return false;
+        const NavHeapEntry entry = {f, g, node, 0u};
+        if (BucketPush(query, entry))
+        {
+            ++query->heapCount;
+            return true;
+        }
+        RestoreHeap(query);
+    }
+    return NavHeapPush(query, f, g, node);
+}
+
+NavHeapEntry NavFrontierPop(LaiueNavQuery *query)
+{
+    if (query->useBuckets)
+    {
+        NavBuckets *buckets = query->buckets;
+        /* На узкой дороге между соседними оценками могут оставаться
+         * сотни пустых групп. Ограничиваем поиск так же, как вставку. */
+        const uint64_t previous = buckets->minimum;
+        while (buckets->heads[buckets->minimum % NAV_BUCKET_COUNT] == 0u)
+        {
+            if (++buckets->minimum - previous == NAV_BUCKET_SCAN_LIMIT)
+            {
+                RestoreHeap(query);
+                return NavHeapPop(query);
+            }
+        }
+        uint32_t *head = &buckets->heads[buckets->minimum % NAV_BUCKET_COUNT];
+        const uint32_t slot = *head;
+        NavHeapEntry *entry = &query->heap[slot - 1u];
+        const NavHeapEntry top = *entry;
+        *head = top.next;
+        entry->node = NAV_NONE;
+        entry->next = buckets->freeHead;
+        buckets->freeHead = slot;
+        if (--query->heapCount == 0u)
+            query->useBuckets = false;
+        return top;
+    }
+    return NavHeapPop(query);
 }
 
 NavHeapEntry NavHeapPop(LaiueNavQuery *query)
@@ -67,8 +205,8 @@ NavHeapEntry NavHeapPop(LaiueNavQuery *query)
         if (left >= count)
             break;
         uint32_t child = left;
-        if (left + 1u < count && HeapLess(&query->heap[left + 1u], &query->heap[left]))
-            child = left + 1u;
+        if (left + 1u < count)
+            child += (uint32_t)HeapLess(&query->heap[left + 1u], &query->heap[left]);
         query->heap[index] = query->heap[child];
         index = child;
     }
@@ -104,6 +242,8 @@ bool NavQueryReset(LaiueNavQuery *query, uint32_t nodeCount)
         query->currentStamp = 2u;
     }
     query->heapCount = 0u;
+    query->tryBuckets = query->kind == NAV_SEARCH_GRAPH;
+    query->useBuckets = false;
     query->expansions = 0u;
     query->foundCost = 0u;
     query->failure = LAIUE_NAV_OK;
@@ -169,6 +309,7 @@ void LaiueNavQueryDestroy(LaiueNavQuery *query)
     if (query == NULL)
         return;
     PlatformFree(query->nodes);
+    PlatformFree(query->buckets);
     PlatformFree(query->heap);
     PlatformFree(query);
 }

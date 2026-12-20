@@ -11,7 +11,14 @@ MSVC/clang-cl на Windows, GCC/Clang на Linux либо AppleClang на macOS.
 Матрица и зависимости описаны в
 [docs/portability.md](portability.md).
 
+В Developer PowerShell перед конфигурацией MSVC установите UTF-8.
+При несовпадении кодировки вывода `/showIncludes` с сохранённым префиксом
+Ninja может пропустить изменения заголовков. Если `ninja -t deps` показывает
+ноль зависимостей у файла с локальными заголовками, пересоздайте конфигурацию
+с `cmake --fresh --preset windows-msvc` и пересоберите проект.
+
 ```powershell
+chcp.com 65001 | Out-Null
 cmake --preset windows-msvc
 cmake --build --preset windows-msvc-debug --parallel
 ctest --preset windows-msvc-debug --parallel
@@ -22,6 +29,12 @@ ctest --preset windows-msvc-release --parallel
 pwsh -NoProfile -File tools/check_architecture.ps1
 git diff --check
 ```
+
+Для оптимизаций сравнивайте одинаковые сборки и проверяйте результат
+на нескольких нагрузках. Включайте короткие и длинные задачи, обычные
+и неблагоприятные входы, один и несколько потоков, когда это применимо.
+Показывайте медиану, разброс и расход памяти по сценариям отдельно.
+Разбирайте замедления до слияния, даже если в среднем стало быстрее.
 
 Для `clang-cl` используйте `windows-clang` из x64 VS Developer shell. Linux
 core проверяется реальной Linux-сборкой:

@@ -270,6 +270,110 @@ static void TestTimeSlicing(LaiueNavQuery *query)
     Expect(LaiueNavGraphPrepare(city.graph) == LAIUE_NAV_OK, "prepare again");
 }
 
+static void TestLiveSearch(LaiueNavQuery *query)
+{
+    LaiueNavGraph *graph = NULL;
+    Expect(LaiueNavGraphCreate(NULL, &graph) == LAIUE_NAV_OK, "live graph");
+    const LaiueNavPosition positions[] = {{2, 2, 0}, {2, 2, 0}, {3, 3, 0}, {0, 0, 0}};
+    LaiueNavNode nodes[4];
+    for (uint32_t i = 0u; i < 4u; ++i)
+        Expect(LaiueNavGraphAddNode(graph, &positions[i], 0u, &nodes[i]) == LAIUE_NAV_OK,
+               "live node");
+    const uint32_t from[] = {0u, 0u, 2u, 1u};
+    const uint32_t to[] = {1u, 2u, 1u, 3u};
+    const uint32_t costs[] = {13u, 6u, 6u, 12u};
+    LaiueNavEdge edges[4], path[4];
+    for (uint32_t i = 0u; i < 4u; ++i)
+    {
+        const LaiueNavEdgeDesc desc = {sizeof(desc), costs[i], MODE_WALK, 0u};
+        Expect(LaiueNavGraphAddEdge(graph, nodes[from[i]], nodes[to[i]], &desc, &edges[i]) ==
+                   LAIUE_NAV_OK,
+               "live edge");
+    }
+    Expect(LaiueNavGraphPrepare(graph) == LAIUE_NAV_OK, "prepare live graph");
+    LaiueNavPathRequest request = {.structSize = sizeof(request),
+                                   .start = nodes[0],
+                                   .goal = nodes[3],
+                                   .modes = MODE_WALK,
+                                   .heuristicNumerator = 4u,
+                                   .heuristicDenominator = 1u,
+                                   .maxCost = 24u};
+    LaiueNavPathResult result = EmptyResult();
+    // Rounded estimates 8 and 16 close node 1 before node 2 can improve it.
+    LaiueNavFindPath(graph, query, &request, path, 4u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_FOUND && result.cost == 24u && result.count == 3u &&
+               path[0] == edges[1] && path[1] == edges[2],
+           "an admissible but inconsistent estimate can reopen a node");
+
+    request.heuristicNumerator = 0u;
+    request.maxCost = 0u;
+    request.maxExpansions = 1u;
+    LaiueNavFindPath(graph, query, &request, path, 4u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_IN_PROGRESS, "search started");
+    const uint64_t revision = LaiueNavGraphRevision(graph);
+    Expect(LaiueNavGraphSetEdgeCost(graph, edges[0], costs[0]) == LAIUE_NAV_OK &&
+               LaiueNavGraphSetEdgeModes(graph, edges[1], MODE_WALK) == LAIUE_NAV_OK &&
+               LaiueNavGraphSetNodePosition(graph, nodes[0], &positions[0]) == LAIUE_NAV_OK &&
+               LaiueNavGraphRevision(graph) == revision,
+           "same values preserve revision");
+    LaiueNavQueryContinue(query, 1u, &result);
+    Expect(result.expansions == 2u, "identical updates do not restart a sliced search");
+    Expect(LaiueNavGraphSetEdgeCost(graph, edges[0], 1u) == LAIUE_NAV_OK, "lower cost");
+    LaiueNavQueryContinue(query, 1u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_IN_PROGRESS && result.expansions == 1u,
+           "restart respects the step budget");
+    LaiueNavQueryContinue(query, 0u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_FOUND && result.cost == 13u && result.count == 2u,
+           "cost change applies to already expanded nodes");
+    Expect(LaiueNavGraphSetEdgeModes(graph, edges[0], MODE_CAR) == LAIUE_NAV_OK, "close road");
+    LaiueNavQueryGetPath(query, path, 4u, &result);
+    Expect(result.status == LAIUE_NAV_STALE, "completed route rejects changed modes");
+    LaiueNavQueryContinue(query, 0u, &result);
+    Expect(result.status == LAIUE_NAV_STALE, "completed query rejects changed modes");
+
+    // A coordinate delta of 2^31 drops the estimate to zero at node 1.
+    const uint32_t limit = UINT32_C(1) << 31u;
+    const LaiueNavPosition distant = {limit, 0, 0}, nearLimit = {limit - 1u, 0, 0};
+    Expect(LaiueNavGraphSetNodePosition(graph, nodes[0], &distant) == LAIUE_NAV_OK &&
+               LaiueNavGraphSetNodePosition(graph, nodes[1], &distant) == LAIUE_NAV_OK &&
+               LaiueNavGraphSetNodePosition(graph, nodes[2], &nearLimit) == LAIUE_NAV_OK,
+           "far coordinates");
+    const uint32_t farCosts[] = {4u, 1u, 1u, limit};
+    for (uint32_t i = 0u; i < 4u; ++i)
+        Expect(LaiueNavGraphSetEdgeCost(graph, edges[i], farCosts[i]) == LAIUE_NAV_OK, "far cost");
+    request.maxExpansions = 0u;
+    request.maxCost = limit + 2u;
+    request.heuristicNumerator = 1u;
+    request.modes = MODE_WALK | MODE_CAR;
+    LaiueNavFindPath(graph, query, &request, path, 4u, &result);
+    Expect(result.pathStatus == LAIUE_NAV_PATH_FOUND && result.cost == limit + 2u &&
+               result.count == 3u && path[0] == edges[1],
+           "reopen at heuristic cutoff");
+
+    request.goal = 0u;
+    Expect(LaiueNavQueryBegin(query, graph, &request) == LAIUE_NAV_NOT_FOUND, "missing goal");
+    LaiueNavQueryContinue(query, 0u, &result);
+    Expect(result.status == LAIUE_NAV_NOT_FOUND && result.expansions == 0u,
+           "failed begin does not inherit expansions");
+    Expect(LaiueNavGraphRemoveNode(graph, nodes[1]) == LAIUE_NAV_OK &&
+               LaiueNavGraphRemoveNode(graph, nodes[2]) == LAIUE_NAV_OK,
+           "free two slots");
+    LaiueNavNode a, b;
+    Expect(LaiueNavGraphAddNode(graph, &distant, 0u, &a) == LAIUE_NAV_OK &&
+               LaiueNavGraphAddNode(graph, &distant, 0u, &b) == LAIUE_NAV_OK &&
+               (uint32_t)a == (uint32_t)nodes[2] && (uint32_t)b == (uint32_t)nodes[1] &&
+               a != nodes[2] && b != nodes[1],
+           "reuse in reverse order with new generations");
+    const LaiueNavEdgeDesc loop = {sizeof(loop), 1u, MODE_WALK, 0u};
+    LaiueNavEdge fresh;
+    Expect(LaiueNavGraphAddEdge(graph, a, a, &loop, &fresh) == LAIUE_NAV_OK &&
+               (uint32_t)fresh == (uint32_t)edges[1] && fresh != edges[1] &&
+               LaiueNavGraphRemoveNode(graph, a) == LAIUE_NAV_OK &&
+               LaiueNavGraphEdgeCount(graph) == 0u,
+           "reuse and unlink self-loop once");
+    LaiueNavGraphDestroy(graph);
+}
+
 static void TestEdits(LaiueNavQuery *query)
 {
     const uint32_t start = 5u * SIDE + 5u;
@@ -664,6 +768,7 @@ LAIUE_TEST_ENTRY(NavigationTestEntryPoint)
     TestTimeSlicing(queries[0]);
     TestSmallBatches(queries, &executor);
     TestBatch(queries, &executor);
+    TestLiveSearch(queries[0]);
     TestEdits(queries[0]);
     TestGrid(queries[1]);
     TestGridCoordinateLimits(queries[1]);

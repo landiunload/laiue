@@ -73,6 +73,90 @@ static void Fail(const char *message)
     LaiueTestRuntimeExit(1);
 }
 
+/* Односторонняя развязка с fan выходами. Последние lanes выходов
+ * продолжаются независимыми дорогами. Цель лежит в конце последней
+ * дороги или изолирована. Все цены и ожидаемый путь известны заранее. */
+typedef struct RoadCase
+{
+    const char *label;
+    uint32_t fan;
+    uint32_t lanes;
+    uint32_t depth;
+    uint32_t spacing;
+    uint32_t step;
+    bool isolated;
+} RoadCase;
+
+static void MeasureRoad(const RoadCase *road)
+{
+    const uint32_t reachable = 1u + road->fan + (road->depth - 1u) * road->lanes;
+    const LaiueNavGraphDesc desc = {sizeof(desc), reachable + 1u, reachable};
+    LaiueNavGraph *graph = NULL;
+    LaiueNavQuery *query = NULL;
+    if (LaiueNavGraphCreate(&desc, &graph) != LAIUE_NAV_OK ||
+        LaiueNavQueryCreate(&query) != LAIUE_NAV_OK)
+        Fail(road->label);
+    const LaiueNavPosition point = {0, 0, 0};
+    for (uint32_t i = 0u; i <= reachable; ++i)
+        if (LaiueNavGraphAddNode(graph, &point, 0u, &nodes[i]) != LAIUE_NAV_OK)
+            Fail(road->label);
+    LaiueNavEdge *expected = pathStorage[0];
+    for (uint32_t i = 1u; i < reachable; ++i)
+    {
+        const uint32_t from = i <= road->fan ? 0u : i - road->lanes;
+        const uint32_t cost = from == 0u ? 1u + (i - 1u) * road->spacing : road->step;
+        const LaiueNavEdgeDesc edge = {sizeof(edge), cost, 1u, 0u};
+        LaiueNavEdge handle;
+        if (LaiueNavGraphAddEdge(graph, nodes[from], nodes[i], &edge, &handle) != LAIUE_NAV_OK)
+            Fail(road->label);
+        if (i >= road->fan && (i - road->fan) % road->lanes == 0u)
+            expected[(i - road->fan) / road->lanes] = handle;
+    }
+    if (LaiueNavGraphPrepare(graph) != LAIUE_NAV_OK)
+        Fail(road->label);
+    const LaiueNavPathRequest request = {.structSize = sizeof(request),
+                                         .start = nodes[0],
+                                         .goal = nodes[road->isolated ? reachable : reachable - 1u],
+                                         .modes = 1u};
+    const uint64_t cost =
+        1u + (uint64_t)(road->fan - 1u) * road->spacing + (uint64_t)(road->depth - 1u) * road->step;
+    LaiueNavPathResult result = {.structSize = sizeof(result)};
+    LaiueNavEdge *path = pathStorage[1];
+    const uint32_t repeats = 64u;
+    double best = 1e30;
+    for (uint32_t sample = 0u; sample < SAMPLES; ++sample)
+    {
+        const double begin = PlatformMonotonicSeconds();
+        for (uint32_t n = 0u; n < repeats; ++n)
+            LaiueNavFindPath(graph, query, &request, path, road->depth, &result);
+        const double elapsed = PlatformMonotonicSeconds() - begin;
+        best = elapsed < best ? elapsed : best;
+        if (result.status != LAIUE_NAV_OK || result.expansions != reachable ||
+            (road->isolated ? result.pathStatus != LAIUE_NAV_PATH_NO_PATH
+                            : result.pathStatus != LAIUE_NAV_PATH_FOUND || result.cost != cost ||
+                                  result.count != road->depth ||
+                                  memcmp(path, expected, road->depth * sizeof(*path)) != 0))
+            Fail(road->label);
+    }
+    Report(road->label, best, repeats, "queries");
+    LaiueNavQueryDestroy(query);
+    LaiueNavGraphDestroy(graph);
+}
+
+static void MeasureRoads(void)
+{
+    static const RoadCase cases[] = {
+        {"road narrow", 1u, 1u, 4096u, 0u, 511u, false},
+        {"road narrow after junction", 256u, 2u, 2048u, 1u, 511u, false},
+        {"road wide", 256u, 256u, 16u, 1u, 256u, false},
+        {"road equal costs", 256u, 256u, 16u, 0u, 1u, false},
+        {"road wide cost spread", 256u, 256u, 16u, 1000000u, 1000000u, false},
+        {"road unreachable", 256u, 256u, 16u, 1u, 256u, true},
+    };
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        MeasureRoad(&cases[i]);
+}
+
 static LaiueNavGraph *BuildGraph(void)
 {
     LaiueNavGraphDesc desc = {sizeof(desc), SIDE * SIDE, SIDE * SIDE * 4u};
@@ -286,5 +370,6 @@ LAIUE_TEST_ENTRY(NavigationBenchmarkEntryPoint)
         LaiueNavQueryDestroy(queries[index]);
     LaiueTaskPoolDestroy(pool);
     LaiueNavGraphDestroy(graph);
+    MeasureRoads();
     LAIUE_TEST_SUCCESS();
 }
