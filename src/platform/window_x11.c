@@ -596,3 +596,9 @@ void WindowRunGuardedLoop(Window *window, FrameCallback frame, void *context, ui
     FrameGuardRun(window, frame, context, window != NULL && window->threaded ? timeoutMs : 0u,
                   WindowRunLoop, RecoveryPrompt, ForceQuit);
 }
+
+void WindowRunGuardedTask(Window *window, FrameCallback task, void *context, uint32_t timeoutMs)
+{
+    FrameGuardRun(window, task, context, window != NULL && window->threaded ? timeoutMs : 0u, NULL,
+                  RecoveryPrompt, ForceQuit);
+}

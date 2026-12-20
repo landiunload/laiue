@@ -53,9 +53,18 @@ static uint32_t Monitor(void *context)
     }
 }
 
+static void RunOnce(Window *window, FrameCallback task, void *context)
+{
+    (void)window;
+    if (task != NULL)
+        task(context);
+}
+
 void FrameGuardRun(Window *window, FrameCallback frame, void *context, uint32_t timeoutMs,
                    FrameLoop loop, FramePrompt prompt, void (*forceQuit)(void))
 {
+    if (loop == NULL)
+        loop = RunOnce;
     FrameGuard guard = {.frame = frame,
                         .context = context,
                         .timeoutMs = timeoutMs,

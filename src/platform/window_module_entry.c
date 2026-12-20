@@ -37,6 +37,7 @@ static const LaiueWindowServiceV1 service = {
     .consumeRedraw = WindowConsumeRedraw,
 #if !defined(__ANDROID__)
     .runGuardedLoop = WindowRunGuardedLoop,
+    .runGuardedTask = WindowRunGuardedTask,
 #endif
 };
 

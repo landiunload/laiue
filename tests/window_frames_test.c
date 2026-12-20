@@ -138,6 +138,11 @@ static void Frame(void *context)
     }
 }
 
+static void Cleanup(void *data)
+{
+    ++*(unsigned *)data;
+}
+
 LAIUE_TEST_ENTRY(WindowFramesTestEntryPoint)
 {
     static wchar_t directory[LAIUE_PLATFORM_PATH_CAPACITY];
@@ -190,6 +195,10 @@ LAIUE_TEST_ENTRY(WindowFramesTestEntryPoint)
     Expect(run.stage == STAGE_DONE, "the loop ends after the close request");
     (void)windows->consumeRedraw(run.window);
     Expect(!windows->consumeRedraw(run.window), "a redraw request is reported once");
+    Expect(LaiueWindowHasGuardedTaskV1(windows, size), "the desktop service can guard shutdown");
+    unsigned cleanups = 0u;
+    LaiueWindowRunGuardedTaskV1(windows, size, run.window, Cleanup, &cleanups, 4000u);
+    Expect(cleanups == 1u, "cleanup ran exactly once after the close request");
     windows->destroy(run.window);
     LaiueModuleHostDestroy(host);
     LaiueTestRuntimeWrite("Window frames passed\n");

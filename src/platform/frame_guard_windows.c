@@ -100,3 +100,8 @@ void WindowRunGuardedLoop(Window *window, FrameCallback frame, void *context, ui
 {
     FrameGuardRun(window, frame, context, timeoutMs, WindowRunLoop, Prompt, ForceQuit);
 }
+
+void WindowRunGuardedTask(Window *window, FrameCallback task, void *context, uint32_t timeoutMs)
+{
+    FrameGuardRun(window, task, context, timeoutMs, NULL, Prompt, ForceQuit);
+}

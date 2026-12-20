@@ -86,6 +86,25 @@ static void Unexpected(Window *window, FrameCallback frame, void *data, uint32_t
     Expect(false);
 }
 
+static bool TaskPrompt(const volatile uint32_t *active, uint32_t frame)
+{
+    Expect(frame == 1u && PlatformAtomicLoadU32Acquire(active) == frame);
+    PlatformAtomicStoreU32Release(&step, 5u);
+    return false;
+}
+
+static void GuardTask(Window *window, FrameCallback task, void *data, uint32_t timeoutMs)
+{
+    Expect(timeoutMs == 20u);
+    FrameGuardRun(window, task, data, timeoutMs, NULL, TaskPrompt, Quit);
+}
+
+static void Finish(void *context)
+{
+    Await(5u);
+    ++*(unsigned *)context;
+}
+
 LAIUE_TEST_ENTRY(FrameGuardTestEntryPoint)
 {
     unsigned index = 0u;
@@ -104,5 +123,25 @@ LAIUE_TEST_ENTRY(FrameGuardTestEntryPoint)
     service.runGuardedLoop = NULL;
     LaiueWindowRunGuardedV1(&service, full, NULL, Stall, &calls, 10u);
     Expect(calls == 4u);
+
+    /* A blocked cleanup can finish in response to its own prompt, even
+     * when the native window and its event loop are already gone. */
+    unsigned cleanups = 0u;
+    const uint32_t taskSize = LAIUE_WINDOW_SERVICE_V1_TASK_SIZE;
+    service.structSize = taskSize;
+    service.runGuardedTask = GuardTask;
+    LaiueWindowRunGuardedTaskV1(&service, taskSize, NULL, Finish, &cleanups, 20u);
+    Expect(cleanups == 1u && quits == 1u);
+    FrameGuardRun(NULL, Finish, &cleanups, 0u, NULL, TaskPrompt, Quit);
+    Expect(cleanups == 2u);
+
+    service.structSize = full;
+    LaiueWindowRunGuardedTaskV1(&service, taskSize, NULL, Finish, &cleanups, 10u);
+    service.structSize = taskSize;
+    LaiueWindowRunGuardedTaskV1(&service, full, NULL, Finish, &cleanups, 10u);
+    LaiueWindowRunGuardedTaskV1(&service, taskSize, NULL, Finish, &cleanups, 0u);
+    service.runGuardedTask = NULL;
+    LaiueWindowRunGuardedTaskV1(&service, taskSize, NULL, Finish, &cleanups, 10u);
+    Expect(cleanups == 6u);
     LAIUE_TEST_SUCCESS();
 }
