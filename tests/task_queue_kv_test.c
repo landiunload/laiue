@@ -26,10 +26,10 @@ typedef struct Writer
     LaiueKv *store;
 } Writer;
 
-static void WaitFor(uint32_t stage)
+static void WaitForRelease(void)
 {
     const uint64_t deadline = PlatformMonotonicMilliseconds() + 10000u;
-    while (PlatformAtomicLoadU32Acquire(&gate) != stage)
+    while (PlatformAtomicLoadU32Acquire(&gate) != 2u)
     {
         CHECK(PlatformMonotonicMilliseconds() < deadline);
         PlatformSleepMilliseconds(1u);
@@ -43,7 +43,7 @@ static uint32_t SlowAppend(LaiueJournal *log, uint64_t previous, const void *byt
     if (previous == 2u)
     {
         PlatformAtomicStoreU32Release(&gate, 1u);
-        WaitFor(2u);
+        WaitForRelease();
     }
     return journal->append(log, previous, bytes, size);
 }
@@ -70,20 +70,6 @@ static uint32_t StaleEdit(void *context)
     return result;
 }
 
-static uint32_t Finish(LaiueTaskQueue *queue, uint64_t ticket)
-{
-    const uint64_t deadline = PlatformMonotonicMilliseconds() + 10000u;
-    uint32_t result = UINT32_MAX;
-    for (;;)
-    {
-        const uint32_t status = LaiueTaskQueueTake(queue, ticket, &result);
-        if (status == LAIUE_TASK_QUEUE_OK)
-            return result;
-        CHECK(status == LAIUE_TASK_QUEUE_PENDING && PlatformMonotonicMilliseconds() < deadline);
-        PlatformSleepMilliseconds(1u);
-    }
-}
-
 LAIUE_TEST_ENTRY(TaskQueueKvTestEntry)
 {
     uint8_t random[32];
@@ -98,7 +84,10 @@ LAIUE_TEST_ENTRY(TaskQueueKvTestEntry)
     CHECK(queue);
     uint64_t save, edit;
     CHECK(LaiueTaskQueueSubmit(queue, Save, &writer, &save) == LAIUE_TASK_QUEUE_OK);
-    WaitFor(1u);
+    /* Getting to the gate includes durable writes. CTest bounds this
+     * phase. Only the non-blocking operations below have a local budget. */
+    while (PlatformAtomicLoadU32Acquire(&gate) != 1u)
+        PlatformSleepMilliseconds(1u);
 
     /* Only the worker touches the live store. The UI can keep polling,
      * submit a second job and request a drain even during a slow write. */
@@ -110,8 +99,11 @@ LAIUE_TEST_ENTRY(TaskQueueKvTestEntry)
     LaiueTaskQueueStop(queue);
     CHECK(LaiueTaskQueueTake(queue, save, &result) == LAIUE_TASK_QUEUE_PENDING);
     PlatformAtomicStoreU32Release(&gate, 2u);
-    CHECK(Finish(queue, save) == LAIUE_JOURNAL_OK);
-    CHECK(Finish(queue, edit) == LAIUE_JOURNAL_CONFLICT);
+    LaiueTaskQueueJoin(queue);
+    CHECK(LaiueTaskQueueTake(queue, save, &result) == LAIUE_TASK_QUEUE_OK &&
+          result == LAIUE_JOURNAL_OK);
+    CHECK(LaiueTaskQueueTake(queue, edit, &result) == LAIUE_TASK_QUEUE_OK &&
+          result == LAIUE_JOURNAL_CONFLICT);
     LaiueTaskQueueDestroy(queue);
 
     LaiueKv *reopened = NULL;

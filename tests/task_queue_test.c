@@ -81,6 +81,7 @@ static void Arguments(void)
     CHECK(LaiueTaskQueueSubmit(NULL, Constant, NULL, &ticket) == LAIUE_TASK_QUEUE_INVALID);
     CHECK(LaiueTaskQueueTake(NULL, 1u, &result) == LAIUE_TASK_QUEUE_INVALID);
     CHECK(LaiueTaskQueueCancel(NULL, 1u) == LAIUE_TASK_QUEUE_INVALID);
+    LaiueTaskQueueJoin(NULL);
     LaiueTaskQueueDestroy(NULL);
 
     LaiueTaskQueue *queue = LaiueTaskQueueCreate(1u, 1u);
@@ -210,6 +211,31 @@ static void IndependentWorkers(void)
     CHECK(done == 2u);
 }
 
+static void Join(void)
+{
+    LaiueTaskQueue *queue = LaiueTaskQueueCreateWithCompletions(1u, 3u);
+    CHECK(queue);
+    Gate gate = {0};
+    const uint64_t running = Submit(queue, Park, &gate);
+    Await(&gate.entered, 1u);
+    const uint64_t ready = Submit(queue, Constant, NULL);
+    const uint64_t cancelled = Submit(queue, Constant, NULL);
+    CHECK(LaiueTaskQueueCancel(queue, cancelled) == LAIUE_TASK_QUEUE_OK);
+    PlatformAtomicStoreU32Release(&gate.release, 1u);
+    LaiueTaskQueueJoin(queue);
+    LaiueTaskQueueJoin(queue);
+    uint64_t ticket = 0u;
+    uint32_t result = 123u;
+    CHECK(LaiueTaskQueueSubmit(queue, Constant, NULL, &ticket) == LAIUE_TASK_QUEUE_STOPPED);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_CANCELLED &&
+          ticket == cancelled && result == 123u);
+    CHECK(LaiueTaskQueueTake(queue, ready, &result) == LAIUE_TASK_QUEUE_OK && result == UINT32_MAX);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_OK &&
+          ticket == running && result == 0u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_STOPPED);
+    LaiueTaskQueueDestroy(queue);
+}
+
 static void CompletionOrder(void)
 {
     CHECK(!LaiueTaskQueueCreateWithCompletions(0u, 1u));
@@ -281,6 +307,7 @@ LAIUE_TEST_ENTRY(TaskQueueTestEntry)
     SingleConsumer(false);
     SingleConsumer(true);
     IndependentWorkers();
+    Join();
     CompletionOrder();
     LAIUE_TEST_SUCCESS();
 }
