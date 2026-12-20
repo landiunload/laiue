@@ -99,7 +99,7 @@ static uint64_t Measure(bool background, uint32_t ticks, uint32_t rounds, bool s
             total = PlatformMonotonicNanoseconds() - start;
             Require(!failed && !changed);
         }
-        Require(!delayNextStep && game.tick == (round + 1u) * ticks);
+        Require(!delayNextStep && game.tick == ((uint64_t)round + 1u) * ticks);
         checksum = CheckPose(&game, checksum);
         if (round == 0u)
             continue; /* Warm up the worker and both physics paths. */
