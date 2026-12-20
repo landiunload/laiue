@@ -46,8 +46,6 @@ static INT_PTR CALLBACK RecoveryProc(HWND dialog, UINT message, WPARAM wParam, L
             EndDialog(dialog, IDCANCEL);
             return TRUE;
         }
-        /* The game thread may be stalled with mouse look still enabled. */
-        ClipCursor(NULL);
         SetForegroundWindow(dialog);
         return TRUE;
     }
@@ -86,6 +84,17 @@ static bool Prompt(const volatile uint32_t *active, uint32_t frame)
                    .dwExtendedStyle = WS_EX_TOPMOST,
                    .cx = 235,
                    .cy = 81}};
+    /* Check before the dialog takes focus. A stalled background app must
+     * not release the mouse of the app the user switched to. */
+    DWORD process = 0u;
+    BOOL interactive = FALSE;
+    HWND foreground = GetForegroundWindow();
+    if (foreground && GetWindowThreadProcessId(foreground, &process) &&
+        process == GetCurrentProcessId() &&
+        GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, &interactive,
+                                  sizeof(interactive), NULL) &&
+        interactive)
+        ClipCursor(NULL);
     RecoveryDialog watch = {active, frame};
     return DialogBoxIndirectParamW(GetModuleHandleW(NULL), &layout.dialog, NULL, RecoveryProc,
                                    (LPARAM)&watch) == IDABORT;

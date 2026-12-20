@@ -118,6 +118,11 @@ endif()
 laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.transitions)
 
 # Platform.
+if(WIN32 AND TARGET laiue_window)
+    laiue_add_harness(laiue_window_cursor_test WindowCursorTestEntryPoint window_cursor_test.c
+        STATIC LIBRARIES laiue::platform_support user32 gdi32 dwmapi
+        TEST laiue.platform.window_cursor TIMEOUT 20)
+endif()
 laiue_add_harness(laiue_platform_crypto_test PlatformCryptoTestEntry platform_crypto_test.c
     TEST laiue.platform.crypto)
 laiue_add_harness(laiue_platform_file_test PlatformFileTestEntryPoint platform_file_test.c
