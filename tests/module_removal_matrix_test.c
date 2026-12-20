@@ -313,6 +313,7 @@ LAIUE_TEST_ENTRY(ModuleRemovalMatrixTestEntryPoint)
         L"mesh_world",    L"mesh_world_render",
         L"animation",     L"persist",
         L"navigation",    L"net",
+        L"journal",       L"http",
     };
     for (uint32_t index = 0u; index < sizeof(names) / sizeof(names[0]); ++index)
         (void)ProbeModule(names[index]);

@@ -162,6 +162,20 @@ laiue_add_harness(laiue_task_pool_test TaskPoolTestEntryPoint task_pool_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.pool TIMEOUT 20)
 
 # Persist.
+if(TARGET laiue_http)
+    laiue_add_harness(laiue_http_test HttpTestEntryPoint http_test.c
+        LIBRARIES laiue_http laiue::platform_support TEST laiue.http.loopback TIMEOUT 30)
+endif()
+
+if(TARGET laiue_journal)
+    laiue_add_harness(laiue_journal_test JournalTestEntryPoint journal_test.c
+        LIBRARIES laiue::journal laiue::platform_support TEST laiue.journal.roundtrip TIMEOUT 90)
+    laiue_add_harness(laiue_journal_process_test JournalProcessEntryPoint journal_process.c
+        LIBRARIES laiue::journal laiue::platform_support TEST laiue.journal.process TIMEOUT 45)
+    laiue_add_harness(laiue_journal_fault_test JournalFaultTestEntryPoint journal_fault_test.c
+        STATIC LIBRARIES laiue::platform_support TEST laiue.journal.recovery TIMEOUT 30)
+endif()
+
 laiue_add_harness(laiue_persist_test PersistTestEntryPoint persist_test.c
     LIBRARIES laiue::persist laiue::task laiue::platform_support
     TEST laiue.persist.roundtrip TIMEOUT 120)

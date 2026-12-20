@@ -40,6 +40,7 @@ else()
     if(LAIUE_PLATFORM_WINDOWS)
         set(laiue_platform_system_sources
             system_windows.c
+            journal_windows.c
             worker_windows.c
             socket_windows.c
             efficiency_windows.c
@@ -47,6 +48,7 @@ else()
     else()
         set(laiue_platform_system_sources
             system_posix.c
+            journal_posix.c
             worker_posix.c
             socket_posix.c
             sha256.c
@@ -64,6 +66,7 @@ else()
     # become part of the public module ABI.
     add_library(laiue_platform_support STATIC
         ${laiue_platform_system_sources}
+        http_io.c http_io.h journal_io.h
         socket.h
         system.h)
     target_link_libraries(laiue_platform_support
