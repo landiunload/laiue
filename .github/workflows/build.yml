@@ -342,6 +342,15 @@ jobs:
         run: >
           cmake --build --preset linux-clang-release
           --target laiue_engine_bundle
+      - name: Verify the installed authentication service with libargon2
+        if: matrix.preset == 'linux-clang'
+        run: |
+          sudo apt-get install -y --no-install-recommends libargon2-dev
+          cmake -S tests/auth_provider -B build/auth-provider -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_PREFIX_PATH="$PWD/build/linux-clang/bundles/engine/Release"
+          cmake --build build/auth-provider
+          ctest --test-dir build/auth-provider --output-on-failure --no-tests=error
       - name: Upload Linux engine SDK
         if: matrix.preset == 'linux-clang'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
