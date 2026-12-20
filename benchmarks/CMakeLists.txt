@@ -5,6 +5,11 @@ set(laiue_src "${PROJECT_SOURCE_DIR}/src")
 laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
     application_benchmark.c LIBRARIES laiue_numeric laiue::platform_support)
 
+if(TARGET laiue_kv)
+    laiue_add_harness(laiue_kv_benchmark KvBenchmarkEntry kv_benchmark.c
+        LIBRARIES laiue::kv laiue::journal laiue::platform_support)
+endif()
+
 if(TARGET laiue_journal)
     laiue_add_harness(laiue_journal_benchmark JournalBenchmarkEntryPoint journal_benchmark.c
         LIBRARIES laiue::journal laiue::platform_support)

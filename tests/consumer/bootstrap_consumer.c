@@ -13,6 +13,43 @@
 #include "journal/journal_service.h"
 #include <stdio.h>
 
+#if defined(LAIUE_CONSUMER_HAS_KV)
+#include "kv/kv_service.h"
+
+static int CheckStore(const LaiueJournalServiceV1 *journal)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueKvServiceV1 *kv =
+        LaiueModuleOpenServiceV1("kv", LAIUE_KV_SERVICE_NAME, LAIUE_KV_SERVICE_ABI_VERSION_1,
+                                 sizeof(*kv), &owner, &diagnostic);
+    if (!kv)
+        return 36;
+    const char *path = "consumer.kv";
+    LaiueKv *store = NULL;
+    int result = 37;
+    if (kv->create(journal, path, &store) == LAIUE_JOURNAL_OK)
+    {
+        const LaiueKvMutation insert = {LAIUE_KV_INSERT, {"key", 3u}, {"value", 5u}, 0u};
+        const uint32_t written = kv->commit(store, 0u, &insert, 1u);
+        kv->close(store);
+        if (written == LAIUE_JOURNAL_OK && kv->open(journal, path, 1u, &store) == LAIUE_JOURNAL_OK)
+        {
+            LaiueKvSlice value;
+            uint64_t version;
+            if (kv->get(store, insert.key, &value, &version) == LAIUE_JOURNAL_OK && version == 1u &&
+                value.size == 5u && memcmp(value.data, "value", 5u) == 0)
+                result = 0;
+            kv->close(store);
+        }
+        if (remove(path) != 0)
+            result = 38;
+    }
+    LaiueModuleHostDestroy(owner);
+    return result;
+}
+#endif
+
 static int CheckServices(void)
 {
     LaiueModuleHost *owner = NULL;
@@ -38,6 +75,10 @@ static int CheckServices(void)
         if (remove(path) != 0)
             result = 32;
     }
+#if defined(LAIUE_CONSUMER_HAS_KV)
+    if (result == 0)
+        result = CheckStore(journal);
+#endif
     LaiueModuleHostDestroy(owner);
     if (result != 0)
         return result;
