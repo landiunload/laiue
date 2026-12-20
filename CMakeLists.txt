@@ -137,6 +137,8 @@ endif()
 add_library(laiue_bootstrap STATIC
     src/modding/mod/application.c
     src/modding/mod/application.h
+    src/modding/mod/worker.c
+    src/modding/mod/worker.h
     src/modding/mod/module_api.h
     src/modding/mod/module_artifact.c
     src/modding/mod/module_manifest.c
@@ -289,7 +291,7 @@ laiue_install_headers(laiue_content content
     assets/content/content_catalog.h assets/content/content_format.h
     assets/content/content_service.h)
 laiue_install_headers(laiue_mod mod
-    modding/mod/application.h
+    modding/mod/application.h modding/mod/worker.h
     modding/mod/mod.h modding/mod/mod_api.h modding/mod/mod_host.h
     modding/mod/mod_manifest.h modding/mod/mod_types.h modding/mod/module_api.h
     modding/mod/module_service.h modding/mod/module_manifest.h

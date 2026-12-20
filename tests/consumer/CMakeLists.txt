@@ -19,6 +19,12 @@ add_executable(laiue_bootstrap_consumer bootstrap_consumer.c)
 target_compile_features(laiue_bootstrap_consumer PRIVATE c_std_17)
 laiue_use_modules(laiue_bootstrap_consumer numeric)
 
+add_executable(laiue_worker_consumer worker_consumer.c)
+target_compile_features(laiue_worker_consumer PRIVATE c_std_17)
+target_link_libraries(laiue_worker_consumer PRIVATE laiue::bootstrap)
+# Reuse the staged numeric provider in the same directory.
+add_dependencies(laiue_worker_consumer laiue_bootstrap_consumer)
+
 # Every installed header must compile on its own with the SDK include root, as
 # an application includes it. One generated source per header keeps a missing
 # include from hiding behind an earlier one.
