@@ -172,6 +172,13 @@ if(TARGET laiue_http)
         LIBRARIES laiue_http laiue::platform_support TEST laiue.http.loopback TIMEOUT 30)
 endif()
 
+if(TARGET laiue_kv)
+    laiue_add_harness(laiue_kv_test KvTestEntry kv_test.c
+        LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.transactions TIMEOUT 60)
+    laiue_add_harness(laiue_kv_recovery_test KvRecoveryTestEntry kv_recovery_test.c
+        LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.recovery TIMEOUT 60)
+endif()
+
 if(TARGET laiue_journal)
     laiue_add_harness(laiue_journal_test JournalTestEntryPoint journal_test.c
         LIBRARIES laiue::journal laiue::platform_support TEST laiue.journal.roundtrip TIMEOUT 90)
