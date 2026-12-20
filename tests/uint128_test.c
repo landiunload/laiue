@@ -1,5 +1,6 @@
 #include "numeric/decimal_service.h"
 #include "test_runtime.h"
+#include "uint128_reference.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -34,6 +35,66 @@ static void Reject(const char *text, uint32_t length)
            "invalid or overflowing input must leave both words unchanged");
 }
 
+static void CheckText(LaiueUInt128 value, const char *text)
+{
+    const uint32_t n = Length(text);
+    LaiueUInt128 parsed = {7u, 9u};
+    Expect(LaiueUInt128TryParse(text, n, &parsed) == 1u && Same(parsed, value),
+           "parse canonical digits");
+    char buffer[LAIUE_UINT128_TEXT_CAPACITY + 1u];
+    for (size_t k = 0u; k < sizeof(buffer); ++k)
+        buffer[k] = '#';
+    for (uint32_t capacity = 0u; capacity <= n; ++capacity)
+        Expect(LaiueUInt128Format(value, buffer, capacity) == 0u, "require space for NUL");
+    for (size_t k = 0u; k < sizeof(buffer); ++k)
+        Expect(buffer[k] == '#', "short buffers remain untouched");
+    Expect(LaiueUInt128Format(value, buffer, n + 1u) == n && buffer[n + 1u] == '#',
+           "exact capacity and returned digit count");
+    for (uint32_t k = 0u; k <= n; ++k)
+        Expect(buffer[k] == text[k], "canonical digits and terminator");
+}
+
+static void CheckDigitLengths(void)
+{
+    uint32_t seed = 42u;
+    for (uint32_t n = 1u; n < LAIUE_UINT128_TEXT_CAPACITY; ++n)
+    {
+        char text[LAIUE_UINT128_TEXT_CAPACITY];
+        for (uint32_t sample = 0u; sample < 16u; ++sample)
+        {
+            /* Powers of ten and sparse groups exercise zero padding. Restrict the leading digit
+             * of 39-digit samples so every generated value fits. */
+            for (uint32_t i = 0u; i < n; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                uint32_t digit = (seed >> 16u) % 10u;
+                if (!sample)
+                    digit = i == 0u ? 1u : 0u;
+                else if (sample == 1u)
+                    digit = i == 0u || (n - 1u - i) % 9u == 0u ? 1u : 0u;
+                else if (!i)
+                    digit = 1u + digit % (n == 39u ? 2u : 9u);
+                text[i] = (char)('0' + digit);
+            }
+            text[n] = '\0';
+            CheckText(ReferenceUInt128(text, n), text);
+        }
+        for (uint32_t i = 0u; i < n; ++i)
+        {
+            const char saved = text[i];
+            text[i] = '/';
+            Reject(text, n);
+            text[i] = ':';
+            Reject(text, n);
+            text[i] = '\0';
+            Reject(text, n);
+            text[i] = '\xFF';
+            Reject(text, n);
+            text[i] = saved;
+        }
+    }
+}
+
 LAIUE_TEST_ENTRY(UInt128TestEntry)
 {
     static const struct
@@ -54,26 +115,13 @@ LAIUE_TEST_ENTRY(UInt128TestEntry)
     for (size_t i = 0u; i < count; ++i)
     {
         const LaiueUInt128 value = cases[i].value;
-        const char *text = cases[i].text;
-        const uint32_t n = Length(text);
-        LaiueUInt128 parsed = {7u, 9u};
-        Expect(LaiueUInt128TryParse(text, n, &parsed) == 1u && Same(parsed, value),
-               "parse canonical boundary");
-        char buffer[41];
-        for (size_t k = 0u; k < sizeof(buffer); ++k)
-            buffer[k] = '#';
-        for (uint32_t capacity = 0u; capacity <= n; ++capacity)
-            Expect(LaiueUInt128Format(value, buffer, capacity) == 0u, "require space for NUL");
-        for (size_t k = 0u; k < sizeof(buffer); ++k)
-            Expect(buffer[k] == '#', "short buffers remain untouched");
-        Expect(LaiueUInt128Format(value, buffer, n + 1u) == n && buffer[n + 1u] == '#',
-               "exact capacity and returned digit count");
-        for (uint32_t k = 0u; k <= n; ++k)
-            Expect(buffer[k] == text[k], "canonical digits and terminator");
+        CheckText(value, cases[i].text);
         for (size_t j = 0u; j < count; ++j)
             Expect(LaiueUInt128Compare(value, cases[j].value) == (i > j) - (i < j),
                    "unsigned ordering across both words");
     }
+
+    CheckDigitLengths();
 
     static const char *const invalid[] = {"",
                                           "00",
