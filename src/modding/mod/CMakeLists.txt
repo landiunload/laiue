@@ -4,6 +4,7 @@ laiue_add_module(mod
         application.c
         application.h
         worker.c
+        module_worker.c
         worker.h
         mod.h
         mod_api.h

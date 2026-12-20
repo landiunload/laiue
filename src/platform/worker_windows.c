@@ -192,18 +192,22 @@ uint32_t PlatformWorkerRun(const wchar_t *executable, uint32_t timeoutMs,
     return status;
 }
 
+static uint32_t FinishWorker(PlatformWorkerSession *session)
+{
+    /* Idle workers can clean up. Active requests already consumed their deadline. */
+    const bool graceful = !session->active && SetEvent(session->stop);
+    const uint32_t status = WaitForWorker(session->process, graceful ? 500u : 0u);
+    CloseHandle(session->process);
+    session->process = NULL;
+    return status;
+}
+
 void PlatformWorkerClose(PlatformWorkerSession *session)
 {
     if (session == NULL)
         return;
     if (session->process != NULL)
-    {
-        /* Idle workers can clean up their state. A timed-out handler
-         * already consumed its deadline, so terminate it immediately. */
-        const bool graceful = !session->active && SetEvent(session->stop);
-        (void)WaitForWorker(session->process, graceful ? 500u : 0u);
-        CloseHandle(session->process);
-    }
+        (void)FinishWorker(session);
     HANDLE events[] = {session->request, session->reply, session->stop};
     CloseHandles(events, 3u);
     if (session->exchange != NULL)
@@ -250,7 +254,10 @@ uint32_t PlatformWorkerExchange(PlatformWorkerSession **session, const wchar_t *
             return PLATFORM_WORKER_IO_ERROR;
         return code == 0u ? PLATFORM_WORKER_PROTOCOL : PLATFORM_WORKER_FAILED;
     }
-    return wait == WAIT_TIMEOUT ? PLATFORM_WORKER_TIMEOUT : PLATFORM_WORKER_IO_ERROR;
+    /* Never permit timeout replay before the previous process is known dead. */
+    if (wait != WAIT_TIMEOUT || FinishWorker(worker) == PLATFORM_WORKER_IO_ERROR)
+        return PLATFORM_WORKER_IO_ERROR;
+    return PLATFORM_WORKER_TIMEOUT;
 }
 
 static HANDLE ParseWorkerHandle(const char *text)

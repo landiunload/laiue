@@ -53,6 +53,20 @@ typedef uint32_t (*LaiueWorkerHandlerV1)(void *context, uint32_t attempt, uint8_
 LAIUE_MOD_API int LaiueWorkerServeV1(int argc, char **argv, LaiueWorkerHandlerV1 handler,
                                      void *context);
 
+/* Worker-side adapter for a standalone service. The handler borrows the
+ * checked table for this call and follows LaiueWorkerHandlerV1 byte rules.
+ * The module and service names are trusted constants in the worker, never
+ * selected by packet contents. Open on first request, reuse until exit.
+ * Missing/incompatible services return OK with this reserved reply code
+ * and no bytes. A later request may try to open the service again. */
+#define LAIUE_WORKER_SERVICE_UNAVAILABLE UINT32_MAX
+typedef uint32_t (*LaiueWorkerServiceHandlerV1)(const void *service, uint32_t attempt,
+                                                uint8_t *bytes, uint32_t *size);
+LAIUE_MOD_API int LaiueWorkerServeServiceV1(int argc, char **argv, const char *moduleName,
+                                            const char *serviceName, uint32_t abiVersion,
+                                            uint32_t minimumSize,
+                                            LaiueWorkerServiceHandlerV1 handler);
+
 typedef struct LaiueWorkerPool LaiueWorkerPool;
 #define LAIUE_WORKER_MAX_PROCESSES 64u
 #define LAIUE_WORKER_MAX_CAPACITY 1024u

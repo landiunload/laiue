@@ -141,6 +141,7 @@ add_library(laiue_bootstrap STATIC
     src/modding/mod/application.c
     src/modding/mod/application.h
     src/modding/mod/worker.c
+    src/modding/mod/module_worker.c
     src/modding/mod/worker.h
     src/modding/mod/module_api.h
     src/modding/mod/module_artifact.c
