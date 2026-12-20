@@ -40,6 +40,7 @@ else()
     if(LAIUE_PLATFORM_WINDOWS)
         set(laiue_platform_system_sources
             system_windows.c
+            journal_windows.c
             worker_windows.c
             socket_windows.c
             efficiency_windows.c
@@ -47,12 +48,13 @@ else()
     else()
         set(laiue_platform_system_sources
             system_posix.c
+            journal_posix.c
             worker_posix.c
             socket_posix.c
             sha256.c
             sha256.h)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set_source_files_properties(worker_posix.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
+            set_source_files_properties(worker_posix.c http_io.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
         endif()
         find_package(Threads REQUIRED)
         if(APPLE)
@@ -64,6 +66,7 @@ else()
     # become part of the public module ABI.
     add_library(laiue_platform_support STATIC
         ${laiue_platform_system_sources}
+        http_io.c http_io.h journal_io.h
         socket.h
         system.h)
     target_link_libraries(laiue_platform_support

@@ -17,7 +17,12 @@ endif()
 # every technology is loaded by name at run time.
 add_executable(laiue_bootstrap_consumer bootstrap_consumer.c)
 target_compile_features(laiue_bootstrap_consumer PRIVATE c_std_17)
-laiue_use_modules(laiue_bootstrap_consumer numeric)
+if(TARGET laiue::journal AND TARGET laiue::http)
+    target_compile_definitions(laiue_bootstrap_consumer PRIVATE LAIUE_CONSUMER_HAS_SERVICES=1)
+    laiue_use_modules(laiue_bootstrap_consumer numeric journal http)
+else()
+    laiue_use_modules(laiue_bootstrap_consumer numeric)
+endif()
 
 add_executable(laiue_worker_consumer worker_consumer.c)
 target_compile_features(laiue_worker_consumer PRIVATE c_std_17)
