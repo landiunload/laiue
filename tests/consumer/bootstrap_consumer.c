@@ -5,6 +5,7 @@
 #include "numeric/numeric_service.h"
 
 #include <stdint.h>
+#include <string.h>
 #include <wchar.h>
 
 #if defined(LAIUE_CONSUMER_HAS_SERVICES)
@@ -172,6 +173,21 @@ int main(int argc, char **argv)
     if (!decimal || !decimal->tryParseI64 || !decimal->tryParseI64("1.23", 4u, 2u, &units) ||
         units != 123)
         result = 8;
+#if defined(LAIUE_UINT128_TEXT_CAPACITY)
+    const LaiueUInt128 one = {0u, 1u};
+    const LaiueUInt128 boundary = {1u, 0u};
+    LaiueUInt128 wide;
+    char text[LAIUE_UINT128_TEXT_CAPACITY];
+    if (result == 0 &&
+        (!decimal->tryParseU128 || !decimal->formatU128 || !decimal->tryAddU128 ||
+         !decimal->trySubU128 || !decimal->compareU128 ||
+         !decimal->tryParseU128("18446744073709551615", 20u, &wide) ||
+         !decimal->tryAddU128(wide, one, &wide) || decimal->compareU128(wide, boundary) != 0 ||
+         decimal->formatU128(wide, text, sizeof(text)) != 20u ||
+         strcmp(text, "18446744073709551616") != 0 || !decimal->trySubU128(wide, one, &wide) ||
+         wide.hi != 0u || wide.lo != UINT64_MAX))
+        result = 35;
+#endif
     LaiueModuleHostDestroy(host);
 #if defined(LAIUE_CONSUMER_HAS_SERVICES)
     if (result == 0)
