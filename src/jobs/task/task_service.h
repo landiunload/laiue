@@ -46,9 +46,17 @@ typedef struct LaiueTaskQueueServiceV1
     /* Optional V1 extension. Check structSize before accessing. */
     LaiueTaskQueue *(*createWithCompletions)(uint32_t, uint32_t);
     uint32_t (*takeNext)(LaiueTaskQueue *, uint64_t *, uint32_t *);
+    /* Optional owner-side shutdown after the completion extension. */
+    void (*join)(LaiueTaskQueue *);
 } LaiueTaskQueueServiceV1;
 
 #define LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE                                                      \
     ((uint32_t)offsetof(LaiueTaskQueueServiceV1, createWithCompletions))
+
+#define LAIUE_TASK_QUEUE_SERVICE_V1_COMPLETIONS_SIZE                                               \
+    ((uint32_t)offsetof(LaiueTaskQueueServiceV1, join))
+#define LAIUE_TASK_QUEUE_SERVICE_V1_JOIN_SIZE                                                      \
+    ((uint32_t)(offsetof(LaiueTaskQueueServiceV1, join) +                                          \
+                sizeof(((LaiueTaskQueueServiceV1 *)0)->join)))
 
 LAIUE_TASK_API const LaiueModuleApiV1 *LaiueTaskGetStaticModuleApiV1(void);

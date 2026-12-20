@@ -106,38 +106,60 @@ static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
         return 39;
     LaiueTaskQueue *(*create)(uint32_t, uint32_t) = api->create;
     uint32_t (*takeNext)(LaiueTaskQueue *, uint64_t *, uint32_t *) = NULL;
+    void (*join)(LaiueTaskQueue *) = NULL;
+#if defined(LAIUE_TASK_QUEUE_SERVICE_V1_JOIN_SIZE)
+    if (api->structSize >= LAIUE_TASK_QUEUE_SERVICE_V1_JOIN_SIZE)
+        join = api->join;
+    const uint32_t completionSize = LAIUE_TASK_QUEUE_SERVICE_V1_COMPLETIONS_SIZE;
+#elif defined(LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE)
+    const uint32_t completionSize = sizeof(*api);
+#endif
 #if defined(LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE)
-    if (api->structSize >= sizeof(*api) &&
-        LaiueModuleHostQueryService(owner, LAIUE_TASK_QUEUE_SERVICE_NAME,
-                                    LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1, sizeof(*api), NULL,
-                                    NULL) == api && api->createWithCompletions && api->takeNext)
+    if (api->structSize >= completionSize && api->createWithCompletions && api->takeNext)
     {
         create = api->createWithCompletions;
         takeNext = api->takeNext;
     }
 #endif
     LaiueTaskQueue *queue = create(1u, 2u);
-    uint64_t ticket, received = 0u;
+    uint64_t ticket = 0u, received = 0u;
     uint32_t result = 40u, value = 40u, unused = 0u;
-    if (queue && (!takeNext || takeNext(queue, &received, &unused) == LAIUE_TASK_QUEUE_PENDING) &&
-        api->submit(queue, RunStore, &journal, &ticket) == LAIUE_TASK_QUEUE_OK)
-    {
+    const char *stage = "create";
+    uint32_t status = LAIUE_TASK_QUEUE_INVALID;
+    if (!queue)
+        goto done;
+    stage = "initial takeNext";
+    if (takeNext && (status = takeNext(queue, &received, &unused)) != LAIUE_TASK_QUEUE_PENDING)
+        goto done;
+    stage = "submit";
+    status = api->submit(queue, RunStore, &journal, &ticket);
+    if (status != LAIUE_TASK_QUEUE_OK)
+        goto done;
+
+    /* Durable sync can outlast an arbitrary polling budget. The outer
+     * CTest watchdog bounds the entire process, including shutdown. */
+    if (join)
+        join(queue);
+    else
         api->stop(queue);
-        const double deadline = LaiueApplicationMonotonicSeconds() + 10.0;
-        uint32_t status;
-        do
-        {
-            status =
-                takeNext ? takeNext(queue, &received, &value) : api->take(queue, ticket, &value);
-            if (status != LAIUE_TASK_QUEUE_PENDING)
-                break;
-            LaiueApplicationSleepMilliseconds(1u);
-        } while (LaiueApplicationMonotonicSeconds() < deadline);
-        if (status == LAIUE_TASK_QUEUE_OK &&
-            (!takeNext || (received == ticket &&
-                           takeNext(queue, &received, &unused) == LAIUE_TASK_QUEUE_STOPPED)))
-            result = value;
+    stage = "collect";
+    for (;;)
+    {
+        status = takeNext ? takeNext(queue, &received, &value) : api->take(queue, ticket, &value);
+        if (join || status != LAIUE_TASK_QUEUE_PENDING)
+            break;
+        LaiueApplicationSleepMilliseconds(1u); /* Older providers only. */
     }
+    if (status != LAIUE_TASK_QUEUE_OK || (takeNext && received != ticket))
+        goto done;
+    stage = "drained";
+    if (takeNext && (status = takeNext(queue, &received, &unused)) != LAIUE_TASK_QUEUE_STOPPED)
+        goto done;
+    result = value;
+done:
+    if (result == 40u)
+        fprintf(stderr, "KV queue %s failed (status %u, ticket %llu, received %llu)\n", stage,
+                status, (unsigned long long)ticket, (unsigned long long)received);
     api->destroy(queue);
     LaiueModuleHostDestroy(owner);
     return (int)result;
@@ -330,12 +352,11 @@ int main(int argc, char **argv)
 #endif
 #if defined(LAIUE_DECIMAL_HAS_MULDIV_U64)
     uint64_t quotient = 0u;
-    if (result == 0 &&
-        (!decimal->tryMulDivFloorU64 ||
-         !decimal->tryMulDivFloorU64(UINT64_MAX, 3u, 5u, &quotient) ||
-         quotient != (UINT64_MAX / 5u) * 3u ||
-         decimal->tryMulDivFloorU64(UINT64_MAX, 2u, 1u, &quotient) ||
-         quotient != (UINT64_MAX / 5u) * 3u))
+    if (result == 0 && (!decimal->tryMulDivFloorU64 ||
+                        !decimal->tryMulDivFloorU64(UINT64_MAX, 3u, 5u, &quotient) ||
+                        quotient != (UINT64_MAX / 5u) * 3u ||
+                        decimal->tryMulDivFloorU64(UINT64_MAX, 2u, 1u, &quotient) ||
+                        quotient != (UINT64_MAX / 5u) * 3u))
         result = 41;
 #endif
     LaiueModuleHostDestroy(host);

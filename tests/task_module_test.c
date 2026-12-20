@@ -32,8 +32,8 @@ static void Expect(bool condition, const char *message)
     }
 }
 
-static bool Join(wchar_t output[LAIUE_PLATFORM_PATH_CAPACITY],
-                 const wchar_t *root, const wchar_t *name)
+static bool Join(wchar_t output[LAIUE_PLATFORM_PATH_CAPACITY], const wchar_t *root,
+                 const wchar_t *name)
 {
     uint32_t index = 0u;
     while (root[index] != L'\0' && index + 1u < LAIUE_PLATFORM_PATH_CAPACITY)
@@ -63,8 +63,7 @@ LAIUE_TEST_ENTRY(TaskModuleTestEntryPoint)
 
     Expect(PlatformExecutableDirectory(directory, LAIUE_PLATFORM_PATH_CAPACITY),
            "task test executable directory is available");
-    Expect(Join(providerPath, directory, TASK_PROVIDER_NAME),
-           "task provider path fits");
+    Expect(Join(providerPath, directory, TASK_PROVIDER_NAME), "task provider path fits");
 
     LaiueModuleHostConfigInitialize(&config);
     LaiueModuleHost *host = LaiueModuleHostCreate(&config, &diagnostic);
@@ -76,13 +75,12 @@ LAIUE_TEST_ENTRY(TaskModuleTestEntryPoint)
 
     uint32_t version = 0u;
     uint32_t size = 0u;
-    const LaiueTaskServiceV1 *tasks =
-        (const LaiueTaskServiceV1 *)LaiueModuleHostQueryService(
-            host, LAIUE_TASK_SERVICE_NAME, LAIUE_TASK_SERVICE_ABI_VERSION_1,
-            sizeof(LaiueTaskServiceV1), &version, &size);
-    Expect(tasks != NULL && version == LAIUE_TASK_SERVICE_ABI_VERSION_1 &&
-               size >= sizeof(*tasks) && tasks->createPool != NULL &&
-               tasks->getExecutor != NULL && tasks->destroyPool != NULL,
+    const LaiueTaskServiceV1 *tasks = (const LaiueTaskServiceV1 *)LaiueModuleHostQueryService(
+        host, LAIUE_TASK_SERVICE_NAME, LAIUE_TASK_SERVICE_ABI_VERSION_1, sizeof(LaiueTaskServiceV1),
+        &version, &size);
+    Expect(tasks != NULL && version == LAIUE_TASK_SERVICE_ABI_VERSION_1 && size >= sizeof(*tasks) &&
+               tasks->createPool != NULL && tasks->getExecutor != NULL &&
+               tasks->destroyPool != NULL,
            "task service table is published");
 
     LaiueTaskPool *pool = tasks->createPool(1u);
@@ -108,6 +106,14 @@ LAIUE_TEST_ENTRY(TaskModuleTestEntryPoint)
     Expect(queues->abiVersion == version && queues->structSize >= sizeof(*queues) &&
                queues->createWithCompletions && queues->takeNext != NULL,
            "the full queue table publishes completion-order retrieval");
+    _Static_assert(LAIUE_TASK_QUEUE_SERVICE_V1_COMPLETIONS_SIZE ==
+                       offsetof(LaiueTaskQueueServiceV1, takeNext) + sizeof(queues->takeNext),
+                   "Join follows the completion extension");
+    Expect(queues->structSize >= LAIUE_TASK_QUEUE_SERVICE_V1_JOIN_SIZE && queues->join &&
+               LaiueModuleHostQueryService(
+                   host, LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
+                   LAIUE_TASK_QUEUE_SERVICE_V1_COMPLETIONS_SIZE, NULL, NULL) == queues,
+           "the queue exposes join and preserves the completion prefix");
     const LaiueTaskQueueServiceV1 *base = LaiueModuleHostQueryService(
         host, LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
         LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE, &version, &size);
@@ -116,11 +122,10 @@ LAIUE_TEST_ENTRY(TaskModuleTestEntryPoint)
            "the original V1 queue table remains available");
 
     LaiueModuleHostUnloadAll(host);
-    Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_SERVICE_NAME, 1u, 1u,
-                                       NULL, NULL) == NULL,
+    Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_SERVICE_NAME, 1u, 1u, NULL, NULL) == NULL,
            "task service disappears after unload");
-    Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_QUEUE_SERVICE_NAME, 1u, 1u,
-                                       NULL, NULL) == NULL,
+    Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_QUEUE_SERVICE_NAME, 1u, 1u, NULL, NULL) ==
+               NULL,
            "task queue service disappears after unload");
     LaiueModuleHostDestroy(host);
     LAIUE_TEST_SUCCESS();

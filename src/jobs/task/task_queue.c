@@ -116,13 +116,21 @@ void LaiueTaskQueueStop(LaiueTaskQueue *queue)
     PlatformMutexUnlock(&queue->mutex);
 }
 
-void LaiueTaskQueueDestroy(LaiueTaskQueue *queue)
+void LaiueTaskQueueJoin(LaiueTaskQueue *queue)
 {
-    if (!queue)
+    if (!queue || !queue->started)
         return;
     LaiueTaskQueueStop(queue);
     for (uint32_t i = 0u; i < queue->started; ++i)
         PlatformThreadJoin(&Workers(queue)[i]);
+    queue->started = 0u;
+}
+
+void LaiueTaskQueueDestroy(LaiueTaskQueue *queue)
+{
+    if (!queue)
+        return;
+    LaiueTaskQueueJoin(queue);
     PlatformConditionVariableDestroy(&queue->work);
     PlatformMutexDestroy(&queue->mutex);
     PlatformFree(queue);

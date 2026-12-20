@@ -26,7 +26,7 @@ LAIUE_TASK_API LaiueTaskQueue *LaiueTaskQueueCreateWithCompletions(uint32_t work
 
 /* These calls may run concurrently. They never wait for a callback or for
  * free space. On success retain the callback, context and provider until
- * Take or TakeNext consumes the ticket or Destroy returns. Tickets are queue-local. */
+ * Take or TakeNext consumes the ticket or Join or Destroy returns. Tickets are queue-local. */
 LAIUE_TASK_API uint32_t LaiueTaskQueueSubmit(LaiueTaskQueue *queue, LaiueTaskFunction function,
                                              void *context, uint64_t *ticket);
 /* PENDING keeps the ticket. OK writes the callback's result and consumes
@@ -45,6 +45,11 @@ LAIUE_TASK_API uint32_t LaiueTaskQueueTakeNext(LaiueTaskQueue *queue, uint64_t *
 LAIUE_TASK_API uint32_t LaiueTaskQueueCancel(LaiueTaskQueue *queue, uint64_t ticket);
 /* Stop rejects new work and drains accepted jobs in the background. */
 LAIUE_TASK_API void LaiueTaskQueueStop(LaiueTaskQueue *queue);
+/* Owner only, never from a callback on this queue. Stop accepting work
+ * and wait for all workers, preserving results for Take and TakeNext.
+ * May block indefinitely. Repeated calls and NULL are harmless. Do not
+ * overlap Join with another Join or Destroy. */
+LAIUE_TASK_API void LaiueTaskQueueJoin(LaiueTaskQueue *queue);
 /* Exclusive owner only, never from a callback on this queue. Stops and
  * joins all workers, discarding unconsumed results. NULL is harmless. */
 LAIUE_TASK_API void LaiueTaskQueueDestroy(LaiueTaskQueue *queue);
