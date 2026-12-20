@@ -16,7 +16,7 @@ LaiueWorkerStatus LaiueServiceOpenV1(const LaiueServiceSpecV1 *spec, LaiueServic
     LaiueService *service = PlatformAllocate(sizeof(*service), true);
     if (!service)
         return LAIUE_WORKER_OUT_OF_MEMORY;
-    service->binding.spec = spec;
+    service->binding = MakeBinding(spec);
     *outService = service;
     return LAIUE_WORKER_OK;
 }

@@ -4,7 +4,7 @@
 
 /* Standalone SDK service. The adapter defines this constant in DIRECT builds
  * and in the child. In ISOLATED clients CMake supplies only the worker path.
- * Both the spec and its strings must outlive the service. */
+ * Open copies the binding. DIRECT borrows both names until close. */
 typedef struct LaiueServiceSpecV1
 {
     const char *moduleName;

@@ -11,7 +11,7 @@ int LaiueWorkerServeServiceV1(int argc, char **argv, const char *moduleName,
                                      .handle = handler};
     if (!ValidService(&spec))
         return LAIUE_WORKER_INVALID_ARGUMENT;
-    ServiceBinding worker = {.spec = &spec};
+    ServiceBinding worker = MakeBinding(&spec);
     const int status = LaiueWorkerServeV1(argc, argv, DispatchService, &worker);
     if (worker.owner)
         LaiueModuleHostDestroy(worker.owner);

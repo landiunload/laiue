@@ -7,7 +7,11 @@
 /* Identical lazy binding in a direct client and a worker process. */
 typedef struct ServiceBinding
 {
-    const LaiueServiceSpecV1 *spec;
+    const char *moduleName;
+    const char *serviceName;
+    uint32_t abiVersion;
+    uint32_t minimumSize;
+    LaiueWorkerServiceHandlerV1 handle;
     LaiueModuleHost *owner;
     const void *table;
 } ServiceBinding;
@@ -19,18 +23,26 @@ static inline bool ValidService(const LaiueServiceSpecV1 *spec)
            spec->minimumSize >= 2u * sizeof(uint32_t) && spec->handle;
 }
 
+static inline ServiceBinding MakeBinding(const LaiueServiceSpecV1 *spec)
+{
+    return (ServiceBinding){.moduleName = spec->moduleName,
+                            .serviceName = spec->serviceName,
+                            .abiVersion = spec->abiVersion,
+                            .minimumSize = spec->minimumSize,
+                            .handle = spec->handle};
+}
+
 static inline uint32_t DispatchService(void *context, uint32_t attempt, uint8_t *bytes,
                                        uint32_t *size)
 {
     ServiceBinding *binding = context;
-    const LaiueServiceSpecV1 *spec = binding->spec;
     if (!binding->table)
     {
         binding->table =
-            LaiueModuleOpenServiceV1(spec->moduleName, spec->serviceName, spec->abiVersion,
-                                     spec->minimumSize, &binding->owner, NULL);
+            LaiueModuleOpenServiceV1(binding->moduleName, binding->serviceName, binding->abiVersion,
+                                     binding->minimumSize, &binding->owner, NULL);
         if (!binding->table)
             return LAIUE_WORKER_SERVICE_UNAVAILABLE;
     }
-    return spec->handle(binding->table, attempt, bytes, size);
+    return binding->handle(binding->table, attempt, bytes, size);
 }
