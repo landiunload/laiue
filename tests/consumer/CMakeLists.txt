@@ -5,6 +5,16 @@ project(laiue_consumer LANGUAGES C)
 # configure accepts any compatible SDK.
 find_package(laiue ${LAIUE_EXPECTED_VERSION} CONFIG REQUIRED)
 
+# The controller must reject even indirect links to in-process providers.
+if(LAIUE_TEST_MIXED)
+    add_library(bridge INTERFACE)
+    target_link_libraries(bridge INTERFACE laiue::numeric)
+    add_executable(mixed profile_consumer.c)
+    laiue_service_profile(mixed ISOLATED)
+    target_link_libraries(mixed PRIVATE bridge)
+    return()
+endif()
+
 add_executable(laiue_consumer consumer.c)
 target_compile_features(laiue_consumer PRIVATE c_std_17)
 target_link_libraries(laiue_consumer PRIVATE laiue::engine)
@@ -55,6 +65,19 @@ foreach(version IN ITEMS 1 2)
     target_link_libraries(${worker} PRIVATE laiue::bootstrap)
     add_dependencies(${worker} laiue_fault)
     add_dependencies(laiue_worker_consumer ${worker})
+endforeach()
+
+# Compile the same application and adapters with both SDK profiles.
+add_library(laiue::fault ALIAS laiue_fault)
+foreach(mode IN ITEMS DIRECT ISOLATED)
+    set(app "profile_${mode}")
+    add_executable(${app} profile_consumer.c)
+    target_compile_features(${app} PRIVATE c_std_17)
+    set_target_properties(${app} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/${mode}>")
+    laiue_service_profile(${app} ${mode})
+    laiue_add_service(${app} amounts numeric numeric_adapter.c)
+    laiue_add_service(${app} counter fault counter_adapter.c)
 endforeach()
 
 # Every installed header must compile on its own with the SDK include root, as

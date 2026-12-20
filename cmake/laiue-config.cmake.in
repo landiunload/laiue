@@ -31,13 +31,24 @@ if(NOT TARGET laiue::bootstrap)
         set_target_properties(laiue::platform_support PROPERTIES
             IMPORTED_LOCATION "${_laiue_platform_archive}"
             INTERFACE_LINK_LIBRARIES "${_laiue_platform_links}")
-        add_library(laiue::bootstrap STATIC IMPORTED)
-        set_target_properties(laiue::bootstrap PROPERTIES
-            IMPORTED_LOCATION "${_laiue_bootstrap_archive}"
-            INTERFACE_INCLUDE_DIRECTORIES
-                "${PACKAGE_PREFIX_DIR}/include/laiue"
-            INTERFACE_COMPILE_DEFINITIONS LAIUE_STATIC=1
-            INTERFACE_LINK_LIBRARIES laiue::platform_support)
+        foreach(client IN ITEMS bootstrap isolated)
+            set(archive "${PACKAGE_PREFIX_DIR}/lib/@CMAKE_STATIC_LIBRARY_PREFIX@laiue_${client}@CMAKE_STATIC_LIBRARY_SUFFIX@")
+            if(NOT EXISTS "${archive}")
+                continue()
+            endif()
+            add_library(laiue::${client} STATIC IMPORTED)
+            set_target_properties(laiue::${client} PROPERTIES
+                IMPORTED_LOCATION "${archive}"
+                INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/laiue"
+                INTERFACE_COMPILE_DEFINITIONS LAIUE_STATIC=1
+                INTERFACE_LINK_LIBRARIES laiue::platform_support
+                COMPATIBLE_INTERFACE_STRING LAIUE_PROCESS_MODE)
+        endforeach()
+        set_property(TARGET laiue::bootstrap PROPERTY INTERFACE_LAIUE_PROCESS_MODE DIRECT)
+        if(TARGET laiue::isolated)
+            set_property(TARGET laiue::isolated PROPERTY INTERFACE_LAIUE_PROCESS_MODE ISOLATED)
+            set_property(TARGET laiue::isolated APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS LAIUE_ISOLATED=1)
+        endif()
     endif()
 endif()
 # Stage dynamic providers next to the executable or native adapter. Only
@@ -51,6 +62,9 @@ function(laiue_use_modules target)
         endif()
         # Refresh the provider even when the executable does not need relinking.
         set(stage "${target}_stage_laiue_${name}")
+        if(TARGET ${stage})
+            continue()
+        endif()
         add_custom_target(${stage}
             COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -58,6 +72,85 @@ function(laiue_use_modules target)
             VERBATIM)
         add_dependencies(${target} ${stage})
     endforeach()
+endfunction()
+
+# One choice for an entire application. A DIRECT client also remains free
+# to use typed tables. The ISOLATED archive contains no provider loader.
+function(laiue_service_profile target mode)
+    if(NOT "${mode}" MATCHES "^(DIRECT|ISOLATED)$")
+        message(FATAL_ERROR "Choose DIRECT or ISOLATED for ${target}")
+    endif()
+    get_target_property(kind ${target} TYPE)
+    if(NOT kind STREQUAL "EXECUTABLE")
+        message(FATAL_ERROR "Laiue service profiles require an executable target")
+    endif()
+    get_property(existing TARGET ${target} PROPERTY LAIUE_PROCESS_MODE)
+    if(existing AND NOT existing STREQUAL mode)
+        message(FATAL_ERROR "Conflicting Laiue service profiles for ${target}")
+    endif()
+    set_property(TARGET ${target} PROPERTY LAIUE_PROCESS_MODE "${mode}")
+    if(mode STREQUAL "ISOLATED" AND NOT TARGET laiue::isolated)
+        message(FATAL_ERROR "This Laiue SDK has no isolated client")
+    endif()
+    if(mode STREQUAL "DIRECT")
+        target_link_libraries(${target} PRIVATE laiue::bootstrap)
+    else()
+        target_link_libraries(${target} PRIVATE laiue::isolated)
+    endif()
+endfunction()
+
+# The adapter defines one const LaiueServiceSpecV1 named by the symbol.
+# In isolated builds it is compiled only into the dedicated child.
+function(laiue_add_service target symbol provider adapter)
+    get_property(mode TARGET ${target} PROPERTY LAIUE_PROCESS_MODE)
+    if(NOT "${symbol}" MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+        message(FATAL_ERROR "Expected a C service identifier, got ${symbol}")
+    endif()
+    if(mode STREQUAL "DIRECT")
+        target_sources(${target} PRIVATE "${adapter}")
+        laiue_use_modules(${target} ${provider})
+        return()
+    endif()
+    if(NOT mode STREQUAL "ISOLATED")
+        message(FATAL_ERROR "Call laiue_service_profile before laiue_add_service")
+    endif()
+    set(worker "${target}_worker_${symbol}")
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/laiue/${worker}")
+    file(CONFIGURE OUTPUT "${dir}/main.c" CONTENT [=[
+#include "mod/service.h"
+extern const LaiueServiceSpecV1 ${symbol};
+static const LaiueServiceSpecV1 *const binding_${symbol} = &${symbol};
+int main(int argc, char **argv)
+{
+    const LaiueServiceSpecV1 *s = binding_${symbol};
+    return LaiueWorkerServeServiceV1(argc, argv, s->moduleName, s->serviceName,
+                                     s->abiVersion, s->minimumSize, s->handle);
+}
+]=])
+    add_executable(${worker} "${dir}/main.c" "${adapter}")
+    target_compile_features(${worker} PRIVATE c_std_17)
+    target_link_libraries(${worker} PRIVATE laiue::bootstrap)
+    set_target_properties(${worker} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${dir}/$<CONFIG>")
+
+    # Stage only the assigned provider beside each worker. The parent
+    # receives a relative path, never a service table or an adapter.
+    set(relative "${target}.workers/${symbol}")
+    set(dest "$<TARGET_FILE_DIR:${target}>/${relative}")
+    get_target_property(kind laiue::${provider} TYPE)
+    if(NOT kind STREQUAL "SHARED_LIBRARY")
+        message(FATAL_ERROR "A shared provider is required for ${symbol}")
+    endif()
+    add_custom_target(${worker}_stage
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${dest}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:${worker}>" "$<TARGET_FILE:laiue::${provider}>" "${dest}"
+        DEPENDS ${worker} laiue::${provider}
+        VERBATIM)
+    add_dependencies(${target} ${worker}_stage)
+    set(binding "${dir}/binding-$<CONFIG>.c")
+    file(GENERATE OUTPUT "${binding}" CONTENT
+        "#include \"mod/service.h\"\nconst LaiueServiceSpecV1 ${symbol} = { .workerPath = L\"${relative}/$<TARGET_FILE_NAME:${worker}>\" };\n")
+    target_sources(${target} PRIVATE "${binding}")
 endfunction()
 
 check_required_components(laiue)

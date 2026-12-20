@@ -5,6 +5,8 @@ laiue_add_module(mod
         application.h
         worker.c
         module_worker.c
+        service_direct.c
+        service.h
         worker.h
         mod.h
         mod_api.h

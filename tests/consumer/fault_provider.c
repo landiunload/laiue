@@ -7,6 +7,7 @@
 #include <windows.h>
 #else
 #include <signal.h>
+#include <unistd.h>
 #endif
 
 static uint32_t counter;
@@ -23,6 +24,14 @@ static uint32_t Next(uint8_t command)
         raise(SIGKILL);
 #endif
         return 0u;
+    }
+    if (command == 'p')
+    {
+#if defined(_WIN32)
+        return GetCurrentProcessId();
+#else
+        return (uint32_t)getpid();
+#endif
     }
     return ++counter;
 }

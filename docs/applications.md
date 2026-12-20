@@ -165,6 +165,69 @@ LaiueWindowRunGuardedTaskV1(windows, windowBytes, window, JoinWorker, &state, 40
 скрытии, закрытии и вызове `setMouseLook(window, false)` окно освобождает
 курсор сразу. Для скрытых тестов отключайте режим управления камерой.
 
+## Режим приложения
+
+Установленный настольный SDK поддерживает два варианта сборки одного
+приложения. Выберите профиль на этапе конфигурации CMake.
+
+```cmake
+find_package(laiue CONFIG REQUIRED)
+set(APP_MODE DIRECT CACHE STRING "DIRECT or ISOLATED")
+add_executable(my_app main.c)
+target_compile_features(my_app PRIVATE c_std_17)
+laiue_service_profile(my_app ${APP_MODE})
+laiue_add_service(my_app amounts numeric numeric_adapter.c)
+```
+
+* `DIRECT` загружает поставщиков в приложение. Нет дочерних процессов и IPC.
+  Для частых мелких операций доступны прежние типизированные таблицы через
+  `laiue_use_modules` и `LaiueModuleOpenServiceV1`. Их код менять не нужно.
+* `ISOLATED` собирает отдельного исполнителя для каждого сервиса. В основном
+  приложении используется `laiue::isolated` без загрузчика модулей. CMake
+  отклоняет смешение с `laiue::bootstrap`, `laiue::engine` и поставщиками SDK.
+  Поставляйте каталог `my_app.workers` рядом с приложением. При отсутствии
+  исполнителя запрос завершится ошибкой, локального повтора нет.
+
+Пересоберите проект с `-DAPP_MODE=ISOLATED` в отдельном каталоге. В обоих
+вариантах [адаптер](../tests/consumer/numeric_adapter.c) определяет константу
+`const LaiueServiceSpecV1 amounts` с именем модуля, сервиса, версией ABI,
+минимальным размером таблицы и обработчиком. В клиенте код одинаков.
+
+```c
+#include "mod/service.h"
+#include <string.h>
+
+extern const LaiueServiceSpecV1 amounts;
+LaiueService *service = NULL;
+if (LaiueServiceOpenV1(&amounts, &service) != LAIUE_WORKER_OK)
+    return 1;
+LaiueWorkerResultV1 packet = {.size = 4u, .bytes = "1.23"};
+LaiueWorkerStatus status = LaiueServiceCallV1(service, &packet, 5000u);
+if (status == LAIUE_WORKER_OK && packet.code == 0u && packet.size == sizeof(int64_t)) {
+    int64_t units;
+    memcpy(&units, packet.bytes, sizeof(units));
+    /* use units */
+}
+LaiueServiceCloseV1(service);
+```
+
+Держите дескриптор между вызовами. Первый запрос открывает модуль. В
+изолированном режиме он также запускает процесс для этого дескриптора.
+После аварии, неверного ответа или тайм-аута следующий запрос начнёт
+новый процесс. Автоматического повтора операции нет. Вызов синхронный,
+один дескриптор обслуживает один запрос за раз. Независимые дескрипторы
+можно использовать параллельно с учётом потокобезопасности поставщика.
+В `DIRECT` тайм-аут не может прервать зависший код. Для фоновой очереди
+используйте [пул процессов](#пул-процессов).
+
+Граница изоляции охватывает все сервисы, подключённые этим способом.
+Нужны самостоятельные модули с байтовыми адаптерами до 4096 байт.
+Указатели, обратные вызовы и графические ресурсы других процессов
+не передаются. Старые приложения с прямой линковкой, нативные моды
+и сторонние загрузчики автоматически не переносятся. Исполнитель
+наследует права пользователя. Внешние адаптеры без поддержки
+процессов не предоставляют профиль `ISOLATED`.
+
 ## Отдельный процесс для задачи
 
 На Windows, Linux и macOS можно вынести вызов модуля в консольный процесс.

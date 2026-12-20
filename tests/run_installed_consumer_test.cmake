@@ -28,7 +28,6 @@ endif()
 set(configure_command
     "${CMAKE_COMMAND}"
     -S "${CONSUMER_SOURCE_DIR}"
-    -B "${consumer_binary}"
     -G "${ENGINE_GENERATOR}"
     "-DCMAKE_PREFIX_PATH=${prefix}"
     "-DLAIUE_EXPECTED_VERSION=${ENGINE_VERSION}")
@@ -51,7 +50,7 @@ if(DEFINED ENGINE_GENERATOR_TOOLSET
     list(APPEND configure_command -T "${ENGINE_GENERATOR_TOOLSET}")
 endif()
 execute_process(
-    COMMAND ${configure_command}
+    COMMAND ${configure_command} -B "${consumer_binary}"
     RESULT_VARIABLE configure_result
     OUTPUT_VARIABLE configure_output
     ERROR_VARIABLE configure_error)
@@ -77,6 +76,14 @@ if(ENGINE_MULTI_CONFIG)
 else()
     set(executable_directory "${consumer_binary}")
 endif()
+execute_process(
+    COMMAND ${configure_command} -B "${consumer_binary}-mixed" -DLAIUE_TEST_MIXED=ON
+    RESULT_VARIABLE mixed_result
+    OUTPUT_VARIABLE mixed_out ERROR_VARIABLE mixed_err)
+if(mixed_result EQUAL 0 OR NOT "${mixed_err}" MATCHES "LAIUE_PROCESS_MODE")
+    message(FATAL_ERROR "Mixed profile not rejected as expected:\n${mixed_out}${mixed_err}")
+endif()
+
 # Verify staging before the directly linked consumer receives the entire SDK.
 # A rebuild must restore a missing provider even if the executable is current.
 file(GLOB staged_numeric "${executable_directory}/*laiue_numeric.*")
@@ -93,6 +100,18 @@ if(HOST_WIN32)
 else()
     set(executable_suffix "")
 endif()
+file(GLOB leaked "${consumer_binary}/ISOLATED/*laiue_numeric.*"
+                 "${consumer_binary}/ISOLATED/*laiue_fault.*")
+if(leaked)
+    message(FATAL_ERROR "Isolated client received local providers: ${leaked}")
+endif()
+foreach(mode IN ITEMS DIRECT ISOLATED)
+    execute_process(
+        COMMAND "${consumer_binary}/${mode}/profile_${mode}${executable_suffix}"
+        WORKING_DIRECTORY "${TEST_ROOT}"
+        COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+
 if(EXISTS "${prefix}/include/laiue/ui/ui_service.h")
     execute_process(
         COMMAND "${consumer_binary}/ui-only/laiue_ui_consumer${executable_suffix}"
