@@ -29,6 +29,13 @@ typedef struct Pending
     Entry *next;
 } Pending;
 
+/* Short transactions avoid a heap round trip. Keep the scratch space
+ * within one KiB in both the live writer and the replay visitor. */
+enum
+{
+    LOCAL_BATCH = 16
+};
+
 struct LaiueKv
 {
     const LaiueJournalServiceV1 *provider;
@@ -168,6 +175,48 @@ static uint32_t Append(LaiueKv *store, const Pending *items, uint32_t count, uin
     return result;
 }
 
+/* The prefix is sorted and owns no entries yet. Shift directly for short
+ * prefixes or local swaps. For distant inserts use one bulk move. */
+static bool InsertChange(Pending *items, uint32_t i, const LaiueKvMutation *m)
+{
+    uint32_t j = i;
+    const uint32_t limit = i >= 28u ? i - 4u : 0u;
+    while (j > limit)
+    {
+        const int cmp = Compare(items[j - 1u].change.key, m->key);
+        if (cmp < 0)
+            break;
+        if (!cmp)
+            return false;
+        items[j].change = items[j - 1u].change;
+        --j;
+    }
+    if (j && j == limit)
+    {
+        /* Descending input inserts at the front every time. */
+        const int first = Compare(items[0].change.key, m->key);
+        if (!first)
+            return false;
+        uint32_t lo = first < 0 ? 1u : 0u, hi = first < 0 ? j : 0u;
+        while (lo < hi)
+        {
+            const uint32_t mid = lo + (hi - lo) / 2u;
+            const int cmp = Compare(items[mid].change.key, m->key);
+            if (!cmp)
+                return false;
+            if (cmp < 0)
+                lo = mid + 1u;
+            else
+                hi = mid;
+        }
+        memmove(items + lo + 1u, items + lo, (j - lo) * sizeof(*items));
+        j = lo;
+    }
+    if (j != i)
+        items[j].change = *m;
+    return true;
+}
+
 /* Validate all conditions against the same snapshot. Bounds on individual
  * spans and batch length keep all size and count arithmetic within uint32_t. */
 static uint32_t Prepare(LaiueKv *store, Pending *items, uint32_t count, uint32_t *keys,
@@ -186,14 +235,7 @@ static uint32_t Prepare(LaiueKv *store, Pending *items, uint32_t count, uint32_t
         *packetSize += CHANGE_BYTES + m.key.size + m.value.size;
         if (*packetSize > LAIUE_KV_MAX_PACKET)
             return LAIUE_JOURNAL_LIMIT;
-        uint32_t j = i;
-        while (j && Compare(items[j - 1u].change.key, m.key) > 0)
-        {
-            items[j] = items[j - 1u];
-            --j;
-        }
-        items[j].change = m;
-        if (j && Compare(items[j - 1u].change.key, m.key) == 0)
+        if (!InsertChange(items, i, &m))
             return LAIUE_JOURNAL_INVALID;
     }
     for (uint32_t i = 0u; i < count; ++i)
@@ -201,6 +243,7 @@ static uint32_t Prepare(LaiueKv *store, Pending *items, uint32_t count, uint32_t
         const LaiueKvMutation *m = &items[i].change;
         const uint32_t at = LowerBound(store, m->key);
         items[i].position = at;
+        items[i].next = NULL; /* Cleanup may visit every slot after a partial allocation. */
         const Entry *old = at < store->count ? store->index[at] : NULL;
         if (old && Compare(Key(old), m->key) != 0)
             old = NULL;
@@ -331,13 +374,15 @@ uint32_t LaiueKvCommit(LaiueKv *store, uint64_t expectedCommit, const LaiueKvMut
         return LAIUE_JOURNAL_CONFLICT;
     if (count > LAIUE_KV_MAX_BATCH)
         return LAIUE_JOURNAL_LIMIT;
-    Pending *items = PlatformAllocate(sizeof(*items) * count, true);
+    Pending local[LOCAL_BATCH];
+    Pending *items = count <= LOCAL_BATCH ? local : PlatformAllocate(sizeof(*items) * count, false);
     if (!items)
         return LAIUE_JOURNAL_OUT_OF_MEMORY;
     for (uint32_t i = 0u; i < count; ++i)
         items[i].change = changes[i];
     const uint32_t result = Apply(store, items, count, false);
-    PlatformFree(items);
+    if (items != local)
+        PlatformFree(items);
     return result;
 }
 
@@ -380,7 +425,8 @@ static bool Replay(void *context, uint64_t sequence, const void *data, uint32_t 
     const uint32_t count = (uint32_t)Read(data, 4u);
     if (!count || count > LAIUE_KV_MAX_BATCH)
         return false;
-    Pending *items = PlatformAllocate(sizeof(*items) * count, true);
+    Pending local[LOCAL_BATCH];
+    Pending *items = count <= LOCAL_BATCH ? local : PlatformAllocate(sizeof(*items) * count, false);
     if (!items)
     {
         store->fault = LAIUE_JOURNAL_OUT_OF_MEMORY;
@@ -392,7 +438,8 @@ static bool Replay(void *context, uint64_t sequence, const void *data, uint32_t 
         if (result == LAIUE_JOURNAL_OK || result == LAIUE_JOURNAL_OUT_OF_MEMORY)
             store->fault = result;
     }
-    PlatformFree(items);
+    if (items != local)
+        PlatformFree(items);
     return store->fault == LAIUE_JOURNAL_OK;
 }
 

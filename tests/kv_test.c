@@ -174,6 +174,15 @@ static void CheckInvalid(LaiueKv *store)
     CheckRows(store, empty, after, COUNT(after));
 }
 
+static void CheckBatch(LaiueKv *store)
+{
+    for (uint32_t i = 1u; i < LAIUE_KV_MAX_BATCH; ++i)
+    {
+        const uint8_t id[] = {(uint8_t)(i >> 8u), (uint8_t)i};
+        CheckGet(store, (Row){{id, sizeof(id)}, {id, sizeof(id)}, 4u});
+    }
+}
+
 static void Limits(LaiueKv *store)
 {
     static uint8_t key[LAIUE_KV_MAX_KEY + 1u], data[LAIUE_KV_MAX_VALUE + 1u];
@@ -199,12 +208,24 @@ static void Limits(LaiueKv *store)
         batch[i].value = item.value;
     CHECK(LaiueKvCommit(store, 3u, batch, packetItems) == LAIUE_JOURNAL_LIMIT);
     CHECK(LaiueKvSequence(store) == 3u);
-    for (uint32_t i = 0u; i < packetItems; ++i)
-        batch[i].value = empty;
+    /* Exercise both short shifts and distant insertions. A late duplicate
+     * must be rejected before publishing even the first mutation. */
     batch[0] = item;
+    for (uint32_t i = 1u; i < LAIUE_KV_MAX_BATCH; ++i)
+    {
+        batch[i].key.data = ids[LAIUE_KV_MAX_BATCH - i];
+        batch[i].value = batch[i].key;
+    }
+    const uint32_t last = LAIUE_KV_MAX_BATCH - 1u;
+    batch[last].key = batch[0].key;
+    CHECK(LaiueKvCommit(store, 3u, batch, LAIUE_KV_MAX_BATCH) == LAIUE_JOURNAL_INVALID);
+    batch[last].key = batch[last / 2u].key;
+    CHECK(LaiueKvCommit(store, 3u, batch, LAIUE_KV_MAX_BATCH) == LAIUE_JOURNAL_INVALID);
+    CHECK(LaiueKvSequence(store) == 3u);
+    batch[last].key = batch[last].value;
     CHECK(LaiueKvCommit(store, 3u, batch, LAIUE_KV_MAX_BATCH) == LAIUE_JOURNAL_OK);
     CheckGet(store, (Row){item.key, item.value, 4u});
-    CheckGet(store, (Row){batch[LAIUE_KV_MAX_BATCH - 1u].key, empty, 4u});
+    CheckBatch(store);
 }
 
 LAIUE_TEST_ENTRY(KvTestEntry)
@@ -242,6 +263,7 @@ LAIUE_TEST_ENTRY(KvTestEntry)
     LaiueKvClose(store);
     CHECK(LaiueKvOpen(provider, path, 4u, &store) == LAIUE_JOURNAL_OK);
     CheckGet(store, (Row){item.key, item.value, 3u});
+    CheckBatch(store);
     CheckRows(store, before[2].key, after + 2, 2u);
     LaiueKvClose(store);
     CHECK(PlatformFileDeleteUtf8(path));
