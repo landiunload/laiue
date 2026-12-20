@@ -108,7 +108,7 @@ endforeach()
 if(HOST_WIN32)
     file(COPY "${prefix}/bin/" DESTINATION "${executable_directory}")
 endif()
-foreach(consumer IN ITEMS laiue_consumer laiue_bootstrap_consumer)
+foreach(consumer IN ITEMS laiue_consumer laiue_bootstrap_consumer laiue_worker_consumer)
     execute_process(
         COMMAND "${executable_directory}/${consumer}${executable_suffix}"
         RESULT_VARIABLE run_result

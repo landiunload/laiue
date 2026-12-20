@@ -3,6 +3,8 @@ laiue_add_module(mod
     SOURCES
         application.c
         application.h
+        worker.c
+        worker.h
         mod.h
         mod_api.h
         mod_host.c

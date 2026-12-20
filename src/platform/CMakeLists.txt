@@ -2,6 +2,8 @@ if(LAIUE_PLATFORM_EXTERNAL)
     # A closed parent superbuild owns the adapter and SDK libraries. The
     # public engine only consumes the stable Platform* contract.
     add_library(laiue_platform_support INTERFACE)
+    # External adapters do not need a process API to keep using bootstrap.
+    target_compile_definitions(laiue_platform_support INTERFACE LAIUE_NO_PROCESS_WORKER=1)
     target_link_libraries(laiue_platform_support INTERFACE
         "${LAIUE_PLATFORM_ADAPTER_TARGET}")
 
@@ -38,15 +40,20 @@ else()
     if(LAIUE_PLATFORM_WINDOWS)
         set(laiue_platform_system_sources
             system_windows.c
+            worker_windows.c
             socket_windows.c
             efficiency_windows.c
             efficiency_windows.h)
     else()
         set(laiue_platform_system_sources
             system_posix.c
+            worker_posix.c
             socket_posix.c
             sha256.c
             sha256.h)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            set_source_files_properties(worker_posix.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
+        endif()
         find_package(Threads REQUIRED)
         if(APPLE)
             find_library(LAIUE_SECURITY_FRAMEWORK Security REQUIRED)
