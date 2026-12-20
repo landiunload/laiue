@@ -7,6 +7,54 @@
 #include <stdint.h>
 #include <wchar.h>
 
+#if defined(LAIUE_CONSUMER_HAS_SERVICES)
+#include "http/http_service.h"
+#include "journal/journal_service.h"
+#include <stdio.h>
+
+static int CheckServices(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueJournalServiceV1 *journal = LaiueModuleOpenServiceV1(
+        "journal", LAIUE_JOURNAL_SERVICE_NAME, LAIUE_JOURNAL_SERVICE_ABI_VERSION_1,
+        sizeof(*journal), &owner, &diagnostic);
+    if (!journal)
+        return 30;
+    const char *path = "consumer.journal";
+    LaiueJournal *log = NULL;
+    int result = 31;
+    if (journal->create(path, 64u, &log) == LAIUE_JOURNAL_OK)
+    {
+        const uint32_t written = journal->append(log, 0u, "sdk", 3u);
+        journal->close(log);
+        if (written == LAIUE_JOURNAL_OK && journal->open(path, 64u, 1u, &log) == LAIUE_JOURNAL_OK)
+        {
+            if (journal->sequence(log) == 1u)
+                result = 0;
+            journal->close(log);
+        }
+        if (remove(path) != 0)
+            result = 32;
+    }
+    LaiueModuleHostDestroy(owner);
+    if (result != 0)
+        return result;
+
+    const LaiueHttpServiceV1 *http =
+        LaiueModuleOpenServiceV1("http", LAIUE_HTTP_SERVICE_NAME, LAIUE_HTTP_SERVICE_ABI_VERSION_1,
+                                 sizeof(*http), &owner, &diagnostic);
+    if (!http)
+        return 33;
+    LaiueHttpServer *server = http->open(0u, 1024u, 1000u);
+    if (!server || !http->port(server) || !http->header || !http->replyTyped)
+        result = 34;
+    http->close(server);
+    LaiueModuleHostDestroy(owner);
+    return result;
+}
+#endif
+
 /* Exercises the installed SDK from an ordinary console application. */
 int main(int argc, char **argv)
 {
@@ -124,5 +172,9 @@ int main(int argc, char **argv)
         units != 123)
         result = 8;
     LaiueModuleHostDestroy(host);
+#if defined(LAIUE_CONSUMER_HAS_SERVICES)
+    if (result == 0)
+        result = CheckServices();
+#endif
     return result;
 }
