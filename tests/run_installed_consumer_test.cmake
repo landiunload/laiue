@@ -108,9 +108,11 @@ endforeach()
 if(HOST_WIN32)
     file(COPY "${prefix}/bin/" DESTINATION "${executable_directory}")
 endif()
+file(MAKE_DIRECTORY "${TEST_ROOT}/work")
 foreach(consumer IN ITEMS laiue_consumer laiue_bootstrap_consumer laiue_worker_consumer)
     execute_process(
         COMMAND "${executable_directory}/${consumer}${executable_suffix}"
+        WORKING_DIRECTORY "${TEST_ROOT}/work"
         RESULT_VARIABLE run_result
         OUTPUT_VARIABLE run_output
         ERROR_VARIABLE run_error)
