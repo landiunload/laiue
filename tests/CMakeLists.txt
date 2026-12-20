@@ -830,6 +830,10 @@ if(TARGET laiue_mesh_world_demo AND TARGET laiue_model AND TARGET laiue_content
 endif()
 
 # Walk example.
+laiue_add_harness(laiue_walk_simulation_test WalkSimulationTestEntryPoint
+    walk_simulation_test.c "${laiue_walk_example}/walk_simulation.c"
+    LIBRARIES laiue::platform_support INCLUDES "${laiue_walk_example}"
+    TEST laiue.example.walk_simulation TIMEOUT 30)
 laiue_add_harness(laiue_walk_runtime_test WalkRuntimeTestEntryPoint walk_runtime_test.c
     LIBRARIES laiue_walk_common INCLUDES "${laiue_src}" "${laiue_walk_example}"
     TEST laiue.example.walk_runtime)

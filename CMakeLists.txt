@@ -437,6 +437,7 @@ option(LAIUE_BUILD_ANDROID_WALK
 add_library(laiue_walk_common STATIC EXCLUDE_FROM_ALL
     examples/walk/walk_runtime.c examples/walk/walk_runtime.h
     examples/walk/walk_gameplay.c examples/walk/walk_gameplay.h
+    examples/walk/walk_simulation.c examples/walk/walk_simulation.h
     examples/walk/walk_humanoid.c examples/walk/walk_humanoid.h
     examples/walk/walk_physics.c examples/walk/walk_physics.h
     examples/walk/walk_visuals.c examples/walk/walk_visuals.h

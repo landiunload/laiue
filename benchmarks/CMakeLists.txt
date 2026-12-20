@@ -32,6 +32,9 @@ laiue_add_harness(laiue_broadphase_benchmark BroadphaseBenchmarkEntryPoint broad
 laiue_add_harness(laiue_compound_benchmark CompoundBenchmarkEntryPoint compound_benchmark.c
     "${laiue_src}/simulation/physics/compound_bvh.c" PRECISE_FP LIBRARIES laiue::physics)
 if(TARGET laiue_walk_common)
+    laiue_add_harness(laiue_walk_simulation_benchmark WalkSimulationBenchmarkEntryPoint
+        walk_simulation_benchmark.c LIBRARIES laiue_walk_common laiue_physics laiue_numeric
+        laiue::math_support laiue::platform_support INCLUDES "${PROJECT_SOURCE_DIR}/examples/walk")
     laiue_add_harness(laiue_ragdoll_benchmark RagdollBenchmarkEntryPoint ragdoll_benchmark.c
         LIBRARIES laiue_walk_common laiue_physics laiue_numeric laiue::math_support)
 endif()
