@@ -328,7 +328,8 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
         CheckReply(client, types[type], "; charset=utf-8\r\n", "{}", 2u, false);
     }
     api->close(server);
-    server = api->open(0, 0u, 50u);
+    const uint32_t timeout = 50u;
+    server = api->open(0, 0u, timeout);
     Expect(server != NULL, "timer server");
     client = Connect(server);
     Write(client, server, "G");
@@ -337,7 +338,10 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
     client = Connect(server);
     Write(client, server, GET "\r\n");
     (void)Await(server, LAIUE_HTTP_REQUEST);
-    PlatformSleepMilliseconds(60u);
+    /* Sleep may return before the coarse deadline clock advances enough. */
+    const uint64_t received = PlatformMonotonicMilliseconds();
+    while (PlatformMonotonicMilliseconds() - received < timeout)
+        PlatformSleepMilliseconds(1u);
     Expect(!api->reply(server, 200u, NULL, 0u), "expired response");
     (void)Await(server, LAIUE_HTTP_TIMEOUT);
     CLOSE_CLIENT(client);
