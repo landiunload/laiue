@@ -419,6 +419,11 @@ if(LAIUE_NATIVE_MODS_ENABLED)
     if(TARGET laiue_audio AND TARGET laiue_ui AND TARGET laiue_voxel_render AND
        TARGET laiue_window AND TARGET laiue_input AND laiue_shared_modules)
         set(laiue_optional_definitions)
+        set(laiue_optional_modules)
+        if(TARGET laiue_audio_pack)
+            list(APPEND laiue_optional_definitions LAIUE_TEST_HAS_AUDIO_PACK=1)
+            list(APPEND laiue_optional_modules laiue_audio_pack)
+        endif()
         if(LAIUE_RENDER_HAS_VULKAN_TARGET)
             list(APPEND laiue_optional_definitions LAIUE_TEST_HAS_VULKAN_RENDERER=1)
         endif()
@@ -427,7 +432,7 @@ if(LAIUE_NATIVE_MODS_ENABLED)
         endif()
         laiue_add_harness(laiue_optional_modules_test OptionalModulesTestEntryPoint
             optional_modules_test.c BOOTSTRAP DEFINITIONS ${laiue_optional_definitions}
-            DEPENDS laiue_audio laiue_audio_pack laiue_ui laiue_input laiue_window
+            DEPENDS laiue_audio ${laiue_optional_modules} laiue_ui laiue_input laiue_window
                 laiue_voxel_render laiue_scene_math laiue_scene laiue_world laiue_mesher
                 laiue_render laiue_numeric laiue_content
             TEST laiue.mod.optional_components)
@@ -436,16 +441,29 @@ if(LAIUE_NATIVE_MODS_ENABLED)
     # Every built module is removed, corrupted, and corrupted while pinned as a
     # provider; only its required-dependency closure may stop with it.
     if(laiue_shared_modules)
-        get_property(laiue_matrix_runtime_targets GLOBAL PROPERTY LAIUE_RUNTIME_TARGETS)
-        set(laiue_matrix_dependencies)
-        foreach(matrix_target IN LISTS laiue_matrix_runtime_targets
-                ITEMS laiue_graphics_d3d12 laiue_graphics_vulkan)
-            if(TARGET ${matrix_target})
-                list(APPEND laiue_matrix_dependencies ${matrix_target})
+        # Derive the matrix from this build so a new provider cannot silently
+        # escape testing, and stale DLLs are never mistaken for enabled ones.
+        set(matrix_core "")
+        set(matrix_graphics "")
+        set(matrix_diagnostics "")
+        foreach(target IN LISTS LAIUE_RUNTIME_TARGETS LAIUE_RUNTIME_DIAGNOSTICS_TARGETS)
+            get_target_property(name ${target} EXPORT_NAME)
+            if(target IN_LIST LAIUE_RUNTIME_DIAGNOSTICS_TARGETS)
+                string(APPEND matrix_diagnostics "L\"${name}\", ")
+            elseif(name MATCHES "^(render|graphics_d3d12|graphics_vulkan)$")
+                string(APPEND matrix_graphics "L\"${name}\", ")
+            elseif(NOT name STREQUAL "mod") # The module host itself.
+                string(APPEND matrix_core "L\"${name}\", ")
             endif()
         endforeach()
+        file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/removal_providers.h" CONTENT
+"static const wchar_t *const core[] = { @matrix_core@ };
+static const wchar_t *const diagnostics[] = { @matrix_diagnostics@ NULL };
+static const wchar_t *const graphics[] = { @matrix_graphics@ NULL };
+" @ONLY NEWLINE_STYLE LF)
         laiue_add_harness(laiue_module_removal_matrix_test ModuleRemovalMatrixTestEntryPoint
-            module_removal_matrix_test.c BOOTSTRAP DEPENDS ${laiue_matrix_dependencies}
+            module_removal_matrix_test.c BOOTSTRAP DEPENDS ${LAIUE_RUNTIME_TARGETS}
+            INCLUDES "${CMAKE_CURRENT_BINARY_DIR}"
             TEST laiue.mod.removal_matrix)
     endif()
 else()

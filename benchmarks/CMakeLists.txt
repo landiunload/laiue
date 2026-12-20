@@ -88,8 +88,10 @@ if(TARGET laiue_audio)
         audio_mixer_benchmark.c LIBRARIES laiue_audio)
     laiue_add_harness(laiue_audio_stream_benchmark AudioStreamBenchmarkEntryPoint
         audio_stream_benchmark.c LIBRARIES laiue_audio)
-    laiue_add_harness(laiue_audio_pack_benchmark AudioPackBenchmarkEntryPoint
-        audio_pack_benchmark.c LIBRARIES laiue_audio laiue_audio_pack laiue_mod laiue_content)
+    if(TARGET laiue_audio_pack)
+        laiue_add_harness(laiue_audio_pack_benchmark AudioPackBenchmarkEntryPoint
+            audio_pack_benchmark.c LIBRARIES laiue_audio laiue_audio_pack laiue_mod laiue_content)
+    endif()
 endif()
 
 # Graphics.

@@ -3,6 +3,8 @@
 `laiue_animation_demo` loads a three-joint model from `Demo.lop`, samples
 `wave.lk` from `Demo.lkp`, and renders its textured, deforming sleeve.
 Run it normally for a window. The model and clip use matching joint indices.
+With `LAIUE_BUILD_SEPARATE_GRAPHICS_PROVIDERS=OFF` the demo loads `render`
+for the graphics backends enabled in the build.
 
 Set `LAIUE_ANIMATION_DEMO_MODE=cpu` for sampling without graphics, or `capture`
 for five fixed GPU frames. `LAIUE_ANIMATION_CAPTURE_DIR` selects an existing

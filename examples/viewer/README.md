@@ -29,12 +29,12 @@ switches between fit and one to one, and two fingers pan and zoom.
 
 ## Modules
 
-The program asks for `window`, `input`, `ui` and one graphics provider: on
-Windows `graphics_d3d12` first, then `graphics_vulkan`, elsewhere
-`graphics_vulkan`. Each missing module turns off only its own technology.
-Without `laiue_graphics_d3d12.dll` Windows draws through Vulkan, and without
-the UI module the picture shows with no caption. With no graphics provider
-at all the program reports it and exits.
+The program asks for `window`, `input`, `ui` and one graphics provider.
+By default Windows tries `graphics_d3d12` first, then `graphics_vulkan`.
+Other systems use `graphics_vulkan`. With
+`LAIUE_BUILD_SEPARATE_GRAPHICS_PROVIDERS=OFF` the viewer loads `render`.
+Without the UI module the picture shows with no caption. With no graphics
+provider the program reports it and exits.
 
 ## Frames on demand
 
@@ -104,7 +104,7 @@ Arguments reach `main` through the intent:
 `adb shell am start -n dev.laiue.viewer/android.app.NativeActivity --es args --smoke`.
 The program's output goes to logcat under the package name.
 
-The whole build description is one call; see [CMakeLists.txt](CMakeLists.txt):
+The default provider list comes from [CMakeLists.txt](CMakeLists.txt).
 
 ```cmake
 laiue_add_program(laiue_viewer viewer.c

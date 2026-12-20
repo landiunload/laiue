@@ -95,7 +95,6 @@ LAIUE_TEST_ENTRY(OptionalModulesTestEntryPoint)
     static wchar_t directory[LAIUE_PLATFORM_PATH_CAPACITY];
     static wchar_t missingPath[LAIUE_PLATFORM_PATH_CAPACITY];
     static wchar_t audioPath[LAIUE_PLATFORM_PATH_CAPACITY];
-    static wchar_t audioPackPath[LAIUE_PLATFORM_PATH_CAPACITY];
     static wchar_t inputPath[LAIUE_PLATFORM_PATH_CAPACITY];
     static wchar_t contentPath[LAIUE_PLATFORM_PATH_CAPACITY];
     static wchar_t uiPath[LAIUE_PLATFORM_PATH_CAPACITY];
@@ -112,7 +111,6 @@ LAIUE_TEST_ENTRY(OptionalModulesTestEntryPoint)
     Expect(Join(missingPath, directory, L"laiue_optional_module_absent_9f3c.dll"),
            "missing path fits");
     Expect(Join(audioPath, directory, AUDIO_MODULE_NAME), "audio path fits");
-    Expect(Join(audioPackPath, directory, AUDIO_PACK_MODULE_NAME), "audio pack path fits");
     Expect(Join(inputPath, directory, INPUT_MODULE_NAME), "input path fits");
     Expect(Join(contentPath, directory, CONTENT_MODULE_NAME), "content path fits");
     Expect(Join(uiPath, directory, UI_MODULE_NAME), "UI path fits");
@@ -169,6 +167,9 @@ LAIUE_TEST_ENTRY(OptionalModulesTestEntryPoint)
     audioService->deviceDestroy(offscreenDevice);
     LaiueModuleHostUnloadAll(host);
 
+#if defined(LAIUE_TEST_HAS_AUDIO_PACK)
+    static wchar_t audioPackPath[LAIUE_PLATFORM_PATH_CAPACITY];
+    Expect(Join(audioPackPath, directory, AUDIO_PACK_MODULE_NAME), "audio pack path fits");
     /* A present pack provider must not silently degrade when its mixer
      * dependency is absent: the host rejects only that graph and remains
      * usable for unrelated technologies. */
@@ -205,6 +206,8 @@ LAIUE_TEST_ENTRY(OptionalModulesTestEntryPoint)
            "audio pack service is published after dependencies");
     LaiueModuleHostUnloadAll(host);
 
+#endif
+
     /* Window and input are platform providers, not a D3D12-only feature.
      * On Windows the same graph must load when the graphics backend is
      * explicitly Vulkan. */
@@ -239,11 +242,15 @@ LAIUE_TEST_ENTRY(OptionalModulesTestEntryPoint)
     LaiueModuleHostUnloadAll(host);
 
     LaiueModuleBinaryV1 uiOnly = {uiPath, 0u, NULL};
-    Expect(LaiueModuleHostLoad(host, &uiOnly, 1u, &diagnostic) ==
-               LAIUE_MODULE_DEPENDENCY_MISSING,
-           "UI without graphics reports missing dependency");
-    Expect(LaiueModuleHostLoadedCount(host) == 0u,
-           "failed UI graph rolls back completely");
+    Expect(LaiueModuleHostLoad(host, &uiOnly, 1u, &diagnostic) == LAIUE_MODULE_OK,
+           diagnostic.message);
+    Expect(LaiueModuleHostLoadedCount(host) == 1u &&
+               LaiueModuleHostQueryService(host, LAIUE_UI_SERVICE_NAME, 1u,
+                                           sizeof(LaiueUiServiceV1), NULL, NULL) != NULL &&
+               LaiueModuleHostQueryService(host, LAIUE_GRAPHICS_DEVICE_SERVICE_NAME,
+                                           0u, 0u, NULL, NULL) == NULL,
+           "UI loads independently of the graphics device");
+    LaiueModuleHostUnloadAll(host);
 
     /* Graphics owns a built-in texture/shader fallback and only uses the
      * content catalog when a pack is requested. Removing the asset DLL must

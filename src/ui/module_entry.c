@@ -1,6 +1,5 @@
 #include "ui/ui.h"
 #include "ui/ui_service.h"
-#include "graphics/graphics_device_service.h"
 #include "platform/system.h"
 
 #include <string.h>
@@ -11,7 +10,6 @@ _Static_assert(sizeof(LaiueUiQuadV1) == sizeof(LaiueGraphicsUiQuadV1),
 typedef struct UiModuleState
 {
     const LaiueModuleHostV1 *host;
-    const LaiueGraphicsDeviceServiceV1 *graphics;
     LaiueUiServiceV1 service;
 } UiModuleState;
 
@@ -215,7 +213,7 @@ static float TextWidthUtf8(const void *context, const char *text)
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)
 {
     if (host == NULL || outContext == NULL || host->publishService == NULL ||
-        host->unpublishService == NULL || host->queryService == NULL ||
+        host->unpublishService == NULL ||
         host->allocate == NULL || host->free == NULL)
         return 0u;
     UiModuleState *state = (UiModuleState *)host->allocate(host->context,
@@ -248,35 +246,17 @@ static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)
 static uint32_t ModuleStart(void *context)
 {
     UiModuleState *state = (UiModuleState *)context;
-    if (state == NULL || state->host == NULL || state->host->queryService == NULL)
+    if (state == NULL || state->host == NULL)
         return 0u;
-    state->graphics = NULL;
-    uint32_t version = 0u;
-    uint32_t size = 0u;
-    state->graphics = (const LaiueGraphicsDeviceServiceV1 *)state->host->queryService(
-        state->host->context, LAIUE_GRAPHICS_DEVICE_SERVICE_NAME,
-        LAIUE_GRAPHICS_DEVICE_SERVICE_ABI_VERSION_1,
-        LAIUE_GRAPHICS_DEVICE_SERVICE_V1_LEGACY_SIZE,
-        &version, &size);
-    if (state->graphics == NULL ||
-        version < LAIUE_GRAPHICS_DEVICE_SERVICE_ABI_VERSION_1 ||
-        size < LAIUE_GRAPHICS_DEVICE_SERVICE_V1_LEGACY_SIZE)
-    {
-        state->graphics = NULL;
-        return 0u;
-    }
     LaiueModuleServiceV1 published = {
         .name = LAIUE_UI_SERVICE_NAME,
         .version = LAIUE_UI_SERVICE_ABI_VERSION_1,
         .table = &state->service,
         .tableSize = sizeof(state->service),
     };
-    if (state->host->publishService(state->host->context, &published) != LAIUE_MODULE_OK)
-    {
-        state->graphics = NULL;
-        return 0u;
-    }
-    return 1u;
+    return state->host->publishService(state->host->context, &published) == LAIUE_MODULE_OK
+               ? 1u
+               : 0u;
 }
 
 static void ModuleStop(void *context)
@@ -284,8 +264,6 @@ static void ModuleStop(void *context)
     UiModuleState *state = (UiModuleState *)context;
     if (state != NULL && state->host != NULL && state->host->unpublishService != NULL)
         (void)state->host->unpublishService(state->host->context, LAIUE_UI_SERVICE_NAME);
-    if (state != NULL)
-        state->graphics = NULL;
 }
 
 static void ModuleDestroy(void *context)
@@ -295,7 +273,6 @@ static void ModuleDestroy(void *context)
     {
         const LaiueModuleHostV1 *host = state->host;
         state->host = NULL;
-        state->graphics = NULL;
         if (host != NULL && host->free != NULL)
             host->free(host->context, state);
         else
@@ -304,10 +281,6 @@ static void ModuleDestroy(void *context)
 }
 
 static const char *const provides[] = {LAIUE_UI_SERVICE_NAME};
-static const LaiueModuleRequirementV1 requiresServices[] = {
-    {LAIUE_GRAPHICS_DEVICE_SERVICE_NAME,
-     LAIUE_GRAPHICS_DEVICE_SERVICE_ABI_VERSION_1},
-};
 
 static const LaiueModuleApiV1 api = {
     .structSize = sizeof(LaiueModuleApiV1),
@@ -317,8 +290,6 @@ static const LaiueModuleApiV1 api = {
         .abiVersion = LAIUE_MODULE_ABI_VERSION_1,
         .id = "laiue.ui",
         .version = "1.0.0",
-        .requiresServices = requiresServices,
-        .requiresCount = sizeof(requiresServices) / sizeof(requiresServices[0]),
         .providesServices = provides,
         .providesCount = 1u,
     },

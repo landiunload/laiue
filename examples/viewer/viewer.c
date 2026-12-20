@@ -1543,12 +1543,16 @@ int main(int argumentCount, char **arguments)
     viewer.forward = true;
     const bool reading = viewer.files.count != 0u && StartReading(&viewer, firstIndex, false);
 
-    // Под Windows сначала D3D12, затем Vulkan; остальные системы — Vulkan.
     static const char *const providers[][2] = {
+#if defined(LAIUE_USE_RENDER_MODULE)
+        {"render", "laiue.graphics"},
+#else
+        // Под Windows сначала D3D12, затем Vulkan; остальные системы — Vulkan.
 #if defined(_WIN32)
         {"graphics_d3d12", "laiue.graphics.d3d12"},
 #endif
         {"graphics_vulkan", "laiue.graphics.vulkan"},
+#endif
     };
     bool opened = false;
     for (size_t index = 0u; !opened && index < sizeof(providers) / sizeof(providers[0]); ++index)
