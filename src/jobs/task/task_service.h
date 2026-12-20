@@ -8,6 +8,7 @@
 #include "task/task_pool.h"
 #include "task/task_queue.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define LAIUE_TASK_SERVICE_ABI_VERSION_1 1u
@@ -42,6 +43,12 @@ typedef struct LaiueTaskQueueServiceV1
     uint32_t (*cancel)(LaiueTaskQueue *, uint64_t);
     void (*stop)(LaiueTaskQueue *);
     void (*destroy)(LaiueTaskQueue *);
+    /* Optional V1 extension. Check structSize before accessing. */
+    LaiueTaskQueue *(*createWithCompletions)(uint32_t, uint32_t);
+    uint32_t (*takeNext)(LaiueTaskQueue *, uint64_t *, uint32_t *);
 } LaiueTaskQueueServiceV1;
+
+#define LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE                                                      \
+    ((uint32_t)offsetof(LaiueTaskQueueServiceV1, createWithCompletions))
 
 LAIUE_TASK_API const LaiueModuleApiV1 *LaiueTaskGetStaticModuleApiV1(void);

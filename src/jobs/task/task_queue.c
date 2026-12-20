@@ -22,33 +22,61 @@ typedef struct QueueJob
     JobState state;
 } QueueJob;
 
+typedef struct JobList
+{
+    QueueJob *head;
+    QueueJob *tail;
+} JobList;
+
 struct LaiueTaskQueue
 {
     PlatformMutex mutex;
     PlatformConditionVariable work;
-    PlatformThread *workers;
-    QueueJob *slots;
+    JobList ready;
     QueueJob *available;
-    QueueJob *head;
-    QueueJob *tail;
+    JobList pending;
     uint64_t sequence;
     uint32_t capacity;
     uint32_t started;
+    uint32_t outstanding;
     bool stopped;
+    bool completions;
 };
 
-/* A slot stays occupied while running and until its result is taken.
- * The mutex protects both lists and every transition between states. */
-static void Unlink(LaiueTaskQueue *queue, QueueJob *job)
+/* The queue, slots and worker handles share one allocation. */
+static QueueJob *Slots(LaiueTaskQueue *queue)
+{
+    return (QueueJob *)(queue + 1);
+}
+
+static PlatformThread *Workers(LaiueTaskQueue *queue)
+{
+    return (PlatformThread *)(Slots(queue) + queue->capacity);
+}
+
+/* A slot uses the same links for the pending and ready lists. Running jobs
+ * are on neither. The mutex protects every transition, never the callback. */
+static void Append(JobList *list, QueueJob *job)
+{
+    job->next = NULL;
+    job->previous = list->tail;
+    if (list->tail)
+        list->tail->next = job;
+    else
+        list->head = job;
+    list->tail = job;
+}
+
+static void Unlink(JobList *list, QueueJob *job)
 {
     if (job->previous)
         job->previous->next = job->next;
     else
-        queue->head = job->next;
+        list->head = job->next;
     if (job->next)
         job->next->previous = job->previous;
     else
-        queue->tail = job->previous;
+        list->tail = job->previous;
 }
 
 static uint32_t RunQueue(void *context)
@@ -57,12 +85,12 @@ static uint32_t RunQueue(void *context)
     PlatformMutexLock(&queue->mutex);
     for (;;)
     {
-        while (!queue->head && !queue->stopped)
+        while (!queue->pending.head && !queue->stopped)
             PlatformConditionVariableWait(&queue->work, &queue->mutex);
-        QueueJob *job = queue->head;
+        QueueJob *job = queue->pending.head;
         if (!job)
             break;
-        Unlink(queue, job);
+        Unlink(&queue->pending, job);
         job->state = RUNNING;
         PlatformMutexUnlock(&queue->mutex);
 
@@ -71,6 +99,8 @@ static uint32_t RunQueue(void *context)
         PlatformMutexLock(&queue->mutex);
         job->result = result;
         job->state = COMPLETED;
+        if (queue->completions)
+            Append(&queue->ready, job);
     }
     PlatformMutexUnlock(&queue->mutex);
     return 0u;
@@ -92,13 +122,13 @@ void LaiueTaskQueueDestroy(LaiueTaskQueue *queue)
         return;
     LaiueTaskQueueStop(queue);
     for (uint32_t i = 0u; i < queue->started; ++i)
-        PlatformThreadJoin(&queue->workers[i]);
+        PlatformThreadJoin(&Workers(queue)[i]);
     PlatformConditionVariableDestroy(&queue->work);
     PlatformMutexDestroy(&queue->mutex);
     PlatformFree(queue);
 }
 
-LaiueTaskQueue *LaiueTaskQueueCreate(uint32_t workers, uint32_t capacity)
+static LaiueTaskQueue *Create(uint32_t workers, uint32_t capacity, bool completions)
 {
     if (!workers || workers > LAIUE_TASK_QUEUE_MAX_WORKERS || workers > capacity ||
         capacity > LAIUE_TASK_QUEUE_MAX_CAPACITY)
@@ -120,17 +150,16 @@ LaiueTaskQueue *LaiueTaskQueueCreate(uint32_t workers, uint32_t capacity)
         PlatformFree(queue);
         return NULL;
     }
+    queue->completions = completions;
     queue->capacity = capacity;
-    queue->slots = (QueueJob *)(queue + 1);
-    queue->workers = (PlatformThread *)(queue->slots + capacity);
     for (uint32_t i = 0u; i < capacity; ++i)
     {
-        queue->slots[i].next = queue->available;
-        queue->available = &queue->slots[i];
+        Slots(queue)[i].next = queue->available;
+        queue->available = &Slots(queue)[i];
     }
     while (queue->started < workers)
     {
-        if (!PlatformThreadStart(&queue->workers[queue->started], RunQueue, queue))
+        if (!PlatformThreadStart(&Workers(queue)[queue->started], RunQueue, queue))
         {
             LaiueTaskQueueDestroy(queue);
             return NULL;
@@ -140,14 +169,24 @@ LaiueTaskQueue *LaiueTaskQueueCreate(uint32_t workers, uint32_t capacity)
     return queue;
 }
 
+LaiueTaskQueue *LaiueTaskQueueCreate(uint32_t workers, uint32_t capacity)
+{
+    return Create(workers, capacity, false);
+}
+
+LaiueTaskQueue *LaiueTaskQueueCreateWithCompletions(uint32_t workers, uint32_t capacity)
+{
+    return Create(workers, capacity, true);
+}
+
 /* Index in the low bits, monotonically increasing generation above it.
  * Retiring a queue at the generation limit prevents ticket reuse. */
-static QueueJob *Find(const LaiueTaskQueue *queue, uint64_t ticket)
+static QueueJob *Find(LaiueTaskQueue *queue, uint64_t ticket)
 {
     const uint32_t slot = (uint32_t)(ticket % LAIUE_TASK_QUEUE_MAX_CAPACITY);
-    if (!ticket || slot >= queue->capacity || queue->slots[slot].ticket != ticket)
+    if (!ticket || slot >= queue->capacity || Slots(queue)[slot].ticket != ticket)
         return NULL;
-    return &queue->slots[slot];
+    return &Slots(queue)[slot];
 }
 
 uint32_t LaiueTaskQueueSubmit(LaiueTaskQueue *queue, LaiueTaskFunction function, void *context,
@@ -166,21 +205,35 @@ uint32_t LaiueTaskQueueSubmit(LaiueTaskQueue *queue, LaiueTaskFunction function,
     {
         queue->available = job->next;
         const uint64_t id =
-            ++queue->sequence * LAIUE_TASK_QUEUE_MAX_CAPACITY + (uint32_t)(job - queue->slots);
-        *job = (QueueJob){.previous = queue->tail,
-                          .function = function,
-                          .context = context,
-                          .ticket = id,
-                          .state = QUEUED};
-        if (queue->tail)
-            queue->tail->next = job;
-        else
-            queue->head = job;
-        queue->tail = job;
+            ++queue->sequence * LAIUE_TASK_QUEUE_MAX_CAPACITY + (uint32_t)(job - Slots(queue));
+        job->function = function;
+        job->context = context;
+        job->ticket = id;
+        job->state = QUEUED;
+        Append(&queue->pending, job);
+        if (queue->completions)
+            ++queue->outstanding;
         *ticket = id;
         PlatformConditionVariableWakeOne(&queue->work);
     }
     PlatformMutexUnlock(&queue->mutex);
+    return status;
+}
+
+static uint32_t Consume(LaiueTaskQueue *queue, QueueJob *job, uint32_t *result)
+{
+    if (queue->completions)
+    {
+        Unlink(&queue->ready, job);
+        --queue->outstanding;
+    }
+    const uint32_t status =
+        job->state == CANCELLED ? LAIUE_TASK_QUEUE_CANCELLED : LAIUE_TASK_QUEUE_OK;
+    if (status == LAIUE_TASK_QUEUE_OK)
+        *result = job->result;
+    job->ticket = 0u;
+    job->next = queue->available;
+    queue->available = job;
     return status;
 }
 
@@ -192,18 +245,26 @@ uint32_t LaiueTaskQueueTake(LaiueTaskQueue *queue, uint64_t ticket, uint32_t *re
     QueueJob *job = Find(queue, ticket);
     uint32_t status = LAIUE_TASK_QUEUE_INVALID;
     if (job)
+        status = job->state == QUEUED || job->state == RUNNING ? LAIUE_TASK_QUEUE_PENDING
+                                                               : Consume(queue, job, result);
+    PlatformMutexUnlock(&queue->mutex);
+    return status;
+}
+
+uint32_t LaiueTaskQueueTakeNext(LaiueTaskQueue *queue, uint64_t *ticket, uint32_t *result)
+{
+    if (!queue || !queue->completions || !ticket || !result)
+        return LAIUE_TASK_QUEUE_INVALID;
+    PlatformMutexLock(&queue->mutex);
+    QueueJob *job = queue->ready.head;
+    uint32_t status = LAIUE_TASK_QUEUE_PENDING;
+    if (job)
     {
-        if (job->state == QUEUED || job->state == RUNNING)
-            status = LAIUE_TASK_QUEUE_PENDING;
-        else
-        {
-            status = job->state == CANCELLED ? LAIUE_TASK_QUEUE_CANCELLED : LAIUE_TASK_QUEUE_OK;
-            if (status == LAIUE_TASK_QUEUE_OK)
-                *result = job->result;
-            *job = (QueueJob){.next = queue->available};
-            queue->available = job;
-        }
+        *ticket = job->ticket;
+        status = Consume(queue, job, result);
     }
+    else if (queue->stopped && !queue->outstanding)
+        status = LAIUE_TASK_QUEUE_STOPPED;
     PlatformMutexUnlock(&queue->mutex);
     return status;
 }
@@ -217,8 +278,10 @@ uint32_t LaiueTaskQueueCancel(LaiueTaskQueue *queue, uint64_t ticket)
     uint32_t status = job ? LAIUE_TASK_QUEUE_BUSY : LAIUE_TASK_QUEUE_INVALID;
     if (job && job->state == QUEUED)
     {
-        Unlink(queue, job);
+        Unlink(&queue->pending, job);
         job->state = CANCELLED;
+        if (queue->completions)
+            Append(&queue->ready, job);
         status = LAIUE_TASK_QUEUE_OK;
     }
     PlatformMutexUnlock(&queue->mutex);
