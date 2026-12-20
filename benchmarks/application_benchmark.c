@@ -26,6 +26,22 @@ static void Report(const char *name, uint64_t start, uint64_t checksum)
     LaiueTestRuntimeWrite("\n");
 }
 
+static void MeasureMulDiv(uint64_t base, const char *name)
+{
+    uint64_t checksum = 0u;
+    const uint64_t start = PlatformMonotonicNanoseconds();
+    for (uint32_t i = 0u; i < 1000000u; ++i)
+    {
+        const uint64_t a = base + i;
+        uint64_t result;
+        if (!LaiueUInt64TryMulDivFloor(a, 997u, 1000u, &result) ||
+            result != (a / 1000u) * 997u + ((a % 1000u) * 997u) / 1000u)
+            LaiueTestRuntimeExit(5);
+        checksum += result;
+    }
+    Report(name, start, checksum);
+}
+
 static void ParseAmounts(void)
 {
     static const struct
@@ -68,6 +84,8 @@ static uint64_t Transitions(const LaiueFlowV1 *graph, bool validateEachStep)
 LAIUE_TEST_ENTRY(ApplicationBenchmarkEntryPoint)
 {
     ParseAmounts();
+    MeasureMulDiv(0u, "muldiv narrow 1000000: ");
+    MeasureMulDiv(UINT64_MAX - 999999u, "muldiv wide 1000000: ");
     enum
     {
         nodes = 512

@@ -31,6 +31,11 @@ LAIUE_NUMERIC_API uint32_t LaiueUInt128TryAdd(LaiueUInt128 a, LaiueUInt128 b, La
 LAIUE_NUMERIC_API uint32_t LaiueUInt128TrySub(LaiueUInt128 a, LaiueUInt128 b, LaiueUInt128 *out);
 LAIUE_NUMERIC_API int32_t LaiueUInt128Compare(LaiueUInt128 a, LaiueUInt128 b);
 
+/* Exact floor(a*b/divisor) with a full-width product. Return 0 for zero
+ * divisor, quotient overflow or NULL output. Failure preserves *out. */
+LAIUE_NUMERIC_API uint32_t LaiueUInt64TryMulDivFloor(uint64_t a, uint64_t b, uint64_t divisor,
+                                                     uint64_t *out);
+
 typedef struct LaiueDecimalServiceV1
 {
     uint32_t structSize;
@@ -42,4 +47,7 @@ typedef struct LaiueDecimalServiceV1
     uint32_t (*tryAddU128)(LaiueUInt128 a, LaiueUInt128 b, LaiueUInt128 *out);
     uint32_t (*trySubU128)(LaiueUInt128 a, LaiueUInt128 b, LaiueUInt128 *out);
     int32_t (*compareU128)(LaiueUInt128 a, LaiueUInt128 b);
+    uint32_t (*tryMulDivFloorU64)(uint64_t a, uint64_t b, uint64_t divisor, uint64_t *out);
 } LaiueDecimalServiceV1;
+
+#define LAIUE_DECIMAL_HAS_MULDIV_U64 1

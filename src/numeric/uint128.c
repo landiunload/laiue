@@ -1,4 +1,5 @@
 #include "numeric/decimal_service.h"
+#include "wide_arithmetic.h"
 
 #include <string.h>
 
@@ -90,4 +91,19 @@ uint32_t LaiueUInt128Format(LaiueUInt128 value, char *out, uint32_t capacity)
         return 0u;
     memcpy(out, buffer + start, bytes);
     return bytes - 1u;
+}
+
+uint32_t LaiueUInt64TryMulDivFloor(uint64_t a, uint64_t b, uint64_t divisor, uint64_t *out)
+{
+    if (!out)
+        return 0u;
+    uint64_t high;
+    const uint64_t low = Multiply64(a, b, &high);
+    /* a*b >= divisor * 2^64 iff high >= divisor. This also rejects zero
+     * before hardware division, which would otherwise trap. */
+    if (high >= divisor)
+        return 0u;
+    uint64_t remainder;
+    *out = high ? Divide128By64(high, low, divisor, &remainder) : low / divisor;
+    return 1u;
 }

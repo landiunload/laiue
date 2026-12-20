@@ -300,6 +300,16 @@ int main(int argc, char **argv)
          wide.hi != 0u || wide.lo != UINT64_MAX))
         result = 35;
 #endif
+#if defined(LAIUE_DECIMAL_HAS_MULDIV_U64)
+    uint64_t quotient = 0u;
+    if (result == 0 &&
+        (!decimal->tryMulDivFloorU64 ||
+         !decimal->tryMulDivFloorU64(UINT64_MAX, 3u, 5u, &quotient) ||
+         quotient != (UINT64_MAX / 5u) * 3u ||
+         decimal->tryMulDivFloorU64(UINT64_MAX, 2u, 1u, &quotient) ||
+         quotient != (UINT64_MAX / 5u) * 3u))
+        result = 41;
+#endif
     LaiueModuleHostDestroy(host);
 #if defined(LAIUE_CONSUMER_HAS_SERVICES)
     if (result == 0)

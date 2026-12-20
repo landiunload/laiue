@@ -12,6 +12,7 @@ laiue_add_module(numeric
         infinite_coord.h
         decimal.c
         uint128.c
+        wide_arithmetic.h
         decimal_service.h
         numeric_service.h
         module_entry.c
