@@ -8,7 +8,7 @@ set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedd
 set(CMAKE_MSVC_RUNTIME_CHECKS "")
 
 project(laiue
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Modular C17 engine for any application"
     LANGUAGES C)
 
