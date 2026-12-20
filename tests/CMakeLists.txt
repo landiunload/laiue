@@ -118,6 +118,11 @@ endif()
 laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.transitions)
 
 # Platform.
+if(WIN32 AND TARGET laiue_window)
+    laiue_add_harness(laiue_window_cursor_test WindowCursorTestEntryPoint window_cursor_test.c
+        STATIC LIBRARIES laiue::platform_support user32 gdi32 dwmapi
+        TEST laiue.platform.window_cursor TIMEOUT 20)
+endif()
 laiue_add_harness(laiue_platform_crypto_test PlatformCryptoTestEntry platform_crypto_test.c
     TEST laiue.platform.crypto)
 laiue_add_harness(laiue_platform_file_test PlatformFileTestEntryPoint platform_file_test.c
@@ -830,6 +835,10 @@ if(TARGET laiue_mesh_world_demo AND TARGET laiue_model AND TARGET laiue_content
 endif()
 
 # Walk example.
+laiue_add_harness(laiue_walk_simulation_test WalkSimulationTestEntryPoint
+    walk_simulation_test.c "${laiue_walk_example}/walk_simulation.c"
+    LIBRARIES laiue::platform_support INCLUDES "${laiue_walk_example}"
+    TEST laiue.example.walk_simulation TIMEOUT 30)
 laiue_add_harness(laiue_walk_runtime_test WalkRuntimeTestEntryPoint walk_runtime_test.c
     LIBRARIES laiue_walk_common INCLUDES "${laiue_src}" "${laiue_walk_example}"
     TEST laiue.example.walk_runtime)

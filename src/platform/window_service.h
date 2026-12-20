@@ -52,6 +52,9 @@ typedef struct LaiueWindowServiceV1
      * Force quit if one frame callback exceeds timeoutMs. Zero disables it. */
     void (*runGuardedLoop)(Window *window, FrameCallback onFrame, void *userData,
                            uint32_t timeoutMs);
+    /* Optional desktop tail. Runs task once on the caller, with the same
+     * recovery prompt. Valid after runLoop returns and before destroy. */
+    void (*runGuardedTask)(Window *window, FrameCallback task, void *data, uint32_t timeoutMs);
 } LaiueWindowServiceV1;
 
 /* The service before the text tail, with it, with the surface tail, with the
@@ -68,7 +71,9 @@ typedef struct LaiueWindowServiceV1
     ((uint32_t)offsetof(LaiueWindowServiceV1, deferNextFrame))
 #define LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE                                                        \
     ((uint32_t)offsetof(LaiueWindowServiceV1, runGuardedLoop))
-#define LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE ((uint32_t)sizeof(LaiueWindowServiceV1))
+#define LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE                                                         \
+    ((uint32_t)offsetof(LaiueWindowServiceV1, runGuardedTask))
+#define LAIUE_WINDOW_SERVICE_V1_TASK_SIZE ((uint32_t)sizeof(LaiueWindowServiceV1))
 
 /* Opt in explicitly. Older providers keep the original run loop. */
 static inline void LaiueWindowRunGuardedV1(const LaiueWindowServiceV1 *service,
@@ -81,6 +86,27 @@ static inline void LaiueWindowRunGuardedV1(const LaiueWindowServiceV1 *service,
         service->runGuardedLoop(window, frame, data, timeoutMs);
     else
         service->runLoop(window, frame, data);
+}
+
+static inline bool LaiueWindowHasGuardedTaskV1(const LaiueWindowServiceV1 *service,
+                                               uint32_t publishedSize)
+{
+    return service != NULL && publishedSize >= LAIUE_WINDOW_SERVICE_V1_TASK_SIZE &&
+           service->structSize >= LAIUE_WINDOW_SERVICE_V1_TASK_SIZE &&
+           service->runGuardedTask != NULL;
+}
+
+/* Cleanup still runs when monitoring is unavailable or disabled. */
+static inline void LaiueWindowRunGuardedTaskV1(const LaiueWindowServiceV1 *service,
+                                               uint32_t publishedSize, Window *window,
+                                               FrameCallback task, void *data, uint32_t timeoutMs)
+{
+    if (task == NULL)
+        return;
+    if (timeoutMs != 0u && LaiueWindowHasGuardedTaskV1(service, publishedSize))
+        service->runGuardedTask(window, task, data, timeoutMs);
+    else
+        task(data);
 }
 
 const LaiueModuleApiV1 *LaiueWindowGetStaticModuleApiV1(void);

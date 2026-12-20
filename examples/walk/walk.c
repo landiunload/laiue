@@ -7,6 +7,7 @@
 #include "world/world_service.h"
 #include "walk_runtime.h"
 #include "walk_gameplay.h"
+#include "walk_simulation.h"
 #include "walk_math.h"
 #if defined(LAIUE_WALK_WINDOWED)
 #include "walk_world.h"
@@ -43,10 +44,11 @@ typedef struct WalkWindowState
     const LaiueWindowServiceV1 *windowService;
     const LaiueInputServiceV1 *inputService;
     const LaiueGraphicsDeviceServiceV2 *graphicsService;
-    uint32_t graphicsServiceSize;
     const LaiueUiServiceV1 *uiService;
     const LaiueMesherServiceV1 *mesherService;
     WalkGameplay *game;
+    WalkSimulation *simulation;
+    double submittedAt;
     WalkGameplaySpatialSnapshot spatial;
     WalkGameplaySpatialSnapshot scenarioStartSpatial;
     Window *window;
@@ -54,28 +56,31 @@ typedef struct WalkWindowState
     LaiueGraphicsDeviceV2 *device;
     void *uiContext;
     const uint8_t *fontPixels;
-    uint32_t fontWidth;
-    uint32_t fontHeight;
-    bool cameraReady;
     WalkRagdollVisualScratch *ragdollVisualScratch;
     WalkVisualChunkSet chunkSet;
-    bool chunksReady;
     LaiueGraphicsHandle ragdollBuffer;
     LaiueGraphicsHandle texturedTerrainBuffers[WALK_VISUAL_TEXTURE_COUNT];
     LaiueGraphicsHandle terrainTextures[WALK_VISUAL_TEXTURE_COUNT];
     LaiueGraphicsHandle terrainSampler;
     LaiueGraphicsHandle farTerrainBuffer;
-    bool texturedTerrainReady;
     double lastTime;
     double accumulator;
-    bool failed;
-    bool smokeEnabled;
-    uint32_t smokeFrames;
-    bool scenarioEnabled;
-    WalkScenario scenario;
-    WalkScenarioInput scenarioInput;
     WalkScenarioMetrics *scenarioMetrics;
     WalkScenarioMetrics *scenarioGpuMetrics;
+    double scenarioJumpStartZ;
+    double scenarioHoldUntil;
+    double scenarioMaximumDisplacement;
+    uint64_t scenarioLastGpuFrame;
+    uint64_t scenarioPeakShadowBytes;
+    uint64_t scenarioPeakGeometryBytes;
+    uint32_t graphicsServiceSize;
+    uint32_t pulses;
+    float lookX, lookY;
+    uint32_t fontWidth;
+    uint32_t fontHeight;
+    uint32_t smokeFrames;
+    WalkScenario scenario;
+    WalkScenarioInput scenarioInput;
     uint32_t scenarioTick;
     uint32_t scenarioFrames;
     uint32_t scenarioDrawFrames;
@@ -84,18 +89,23 @@ typedef struct WalkWindowState
     uint32_t scenarioBreaks;
     uint32_t scenarioPlaces;
     uint32_t scenarioCheckpointPhase;
+    uint32_t scenarioRebases;
+    bool paused;
+    bool toggleFullscreen;
+    bool resetInput;
+    bool toggleView;
+    uint8_t material;
+    bool cameraReady;
+    bool chunksReady;
+    bool texturedTerrainReady;
+    bool failed;
+    bool smokeEnabled;
+    bool scenarioEnabled;
     bool scenarioCheckpointPending;
     bool scenarioBreakPending;
     bool scenarioPlacePending;
     bool scenarioAirborne;
     bool scenarioJumpStarted;
-    double scenarioJumpStartZ;
-    uint32_t scenarioRebases;
-    double scenarioHoldUntil;
-    double scenarioMaximumDisplacement;
-    uint64_t scenarioLastGpuFrame;
-    uint64_t scenarioPeakShadowBytes;
-    uint64_t scenarioPeakGeometryBytes;
 } WalkWindowState;
 
 static LaiueUiQuadV1 walkUiQuads[LAIUE_GRAPHICS_UI_MAX_QUADS];
@@ -480,103 +490,106 @@ static bool WalkMouseButtonDown(const WalkWindowState *state, InputMouseButton b
            state->inputService->isMouseButtonDown(state->input, button);
 }
 
-static void WalkWindowFrame(void *opaque)
+static void WalkClearInput(WalkWindowState *state)
 {
-    WalkWindowState *state = (WalkWindowState *)opaque;
-    const double frameStart =
-        state != NULL && state->scenarioEnabled ? PlatformMonotonicSeconds() : 0.0;
-    if (state != NULL && state->failed)
-    {
-        if (state->windowService != NULL && state->window != NULL &&
-            state->windowService->requestClose != NULL)
-            state->windowService->requestClose(state->window);
-        return;
-    }
-    if (state == NULL || state->game == NULL || state->window == NULL ||
-        state->windowService == NULL || (state->input != NULL && state->inputService == NULL) ||
-        state->graphicsService == NULL || state->device == NULL ||
-        !WalkDeviceFieldPresent(state->device, offsetof(LaiueGraphicsDeviceV2, beginFrame),
-                                sizeof(state->device->beginFrame)) ||
-        !WalkDeviceFieldPresent(state->device, offsetof(LaiueGraphicsDeviceV2, endFrame),
-                                sizeof(state->device->endFrame)) ||
-        state->device->beginFrame == NULL || state->device->endFrame == NULL)
-        return;
-    if (state->windowService->consumeFocusLoss != NULL &&
-        state->windowService->consumeFocusLoss(state->window) != 0)
+    state->resetInput = true;
+    state->toggleView = false;
+    state->pulses = 0u;
+    state->material = 0u;
+    state->lookX = state->lookY = 0.0f;
+    if (state->input != NULL && state->inputService->resetState != NULL)
+        state->inputService->resetState(state->input);
+}
+
+static void WalkPause(WalkWindowState *state, bool paused)
+{
+    state->paused = paused;
+    state->accumulator = 0.0;
+    WalkClearInput(state);
+    state->windowService->setMouseLook(state->window, !paused && state->input != NULL);
+}
+
+static void WalkFullscreen(WalkWindowState *state)
+{
+    if (state->windowService->setFullscreen && state->windowService->isFullscreen)
+        state->windowService->setFullscreen(state->window,
+                                            !state->windowService->isFullscreen(state->window));
+}
+
+/* Relative motion and edge events must survive an unfinished batch. Held
+ * movement is sampled only when the simulation accepts another input. */
+static void WalkCollectInput(WalkWindowState *state)
+{
+    if (WalkTakeKeyPress(state, INPUT_KEY_V))
+        state->toggleView = !state->toggleView;
+    static const InputKey materialKeys[WALK_VISUAL_TEXTURE_COUNT] = {
+        INPUT_KEY_1,
+        INPUT_KEY_2,
+        INPUT_KEY_3,
+    };
+    for (uint32_t index = 0u; index < WALK_VISUAL_TEXTURE_COUNT; ++index)
+        if (WalkTakeKeyPress(state, materialKeys[index]))
+            state->material = (uint8_t)(index + 1u);
+    int32_t mouseX = 0, mouseY = 0;
+    if (state->input != NULL && state->inputService->getMouseDelta != NULL)
+        state->inputService->getMouseDelta(state->input, &mouseX, &mouseY);
+    state->lookX += (float)mouseX * 0.0025f;
+    state->lookY -= (float)mouseY * 0.0025f;
+    if (WalkTakeKeyPress(state, INPUT_KEY_SPACE))
+        state->pulses |= WALK_GAMEPLAY_PULSE_JUMP;
+    if (WalkMouseButtonPressed(state, INPUT_MOUSE_BUTTON_LEFT))
+        state->pulses |= WALK_GAMEPLAY_PULSE_BREAK;
+    if (WalkMouseButtonPressed(state, INPUT_MOUSE_BUTTON_RIGHT))
+        state->pulses |= WALK_GAMEPLAY_PULSE_PLACE;
+}
+
+static bool WalkAcceptInput(WalkWindowState *state)
+{
+    const bool firstPerson = state->game->firstPerson != state->toggleView;
+    const uint8_t material = state->material ? state->material : state->game->selectedMaterial;
+    WalkGameplayInput input = {
+        .pulses = state->pulses,
+        .strafe = (double)((WalkKeyDown(state, INPUT_KEY_D) ? 1 : 0) -
+                           (WalkKeyDown(state, INPUT_KEY_A) ? 1 : 0)),
+        .forward = (double)((WalkKeyDown(state, INPUT_KEY_W) ? 1 : 0) -
+                            (WalkKeyDown(state, INPUT_KEY_S) ? 1 : 0)),
+        .sprint = WalkKeyDown(state, INPUT_KEY_SHIFT),
+        .jumpHeld = WalkKeyDown(state, INPUT_KEY_SPACE),
+    };
+    const bool ok = WalkGameplaySetView(state->game, firstPerson, material) == WALK_GAMEPLAY_OK &&
+                    WalkGameplayOrient(state->game, state->lookX, state->lookY,
+                                       WALK_GAMEPLAY_ORIENT_RELATIVE) == WALK_GAMEPLAY_OK &&
+                    WalkGameplaySubmitInput(state->game, &input) == WALK_GAMEPLAY_OK;
+    state->toggleView = false;
+    state->material = 0u;
+    state->pulses = 0u;
+    state->lookX = state->lookY = 0.0f;
+    return ok;
+}
+
+/* The window owns the game only between Poll and Start. All world reads,
+ * camera changes and GPU uploads finish before the next handoff. */
+static uint32_t WalkPrepareScene(WalkWindowState *state, bool providerFrameChanged)
+{
+    if (state->resetInput)
     {
         WalkGameplayResetInput(state->game);
-        state->accumulator = 0.0;
-        state->lastTime = PlatformMonotonicSeconds();
-        if (state->input != NULL && state->inputService->resetState != NULL)
-            state->inputService->resetState(state->input);
+        state->resetInput = false;
     }
-    if (state->windowService->consumeResize != NULL &&
-        state->windowService->consumeResize(state->window) != 0)
-    {
-        int32_t width = 0, height = 0;
-        state->windowService->getClientSize(state->window, &width, &height);
-        if (width > 0 && height > 0 &&
-            WalkServiceFieldPresent(state->graphicsServiceSize, state->graphicsService->structSize,
-                                    offsetof(LaiueGraphicsDeviceServiceV2, resize),
-                                    sizeof(state->graphicsService->resize)) &&
-            state->graphicsService->resize != NULL)
-            state->graphicsService->resize(state->device, width, height);
-    }
-    if (WalkTakeKeyPress(state, INPUT_KEY_ESCAPE))
-        state->windowService->requestClose(state->window);
-    const double now = PlatformMonotonicSeconds();
-    double elapsed = state->lastTime == 0.0 ? 0.0 : now - state->lastTime;
-    state->lastTime = now;
-    if (elapsed < 0.0)
-        elapsed = 0.0;
-    if (elapsed > 0.25)
-        elapsed = 0.25;
-    if (state->scenarioEnabled && now < state->scenarioHoldUntil)
-        elapsed = 0.0;
-    if (!state->scenarioEnabled)
-    {
-        bool firstPerson = state->game->firstPerson;
-        uint8_t material = state->game->selectedMaterial;
-        if (WalkTakeKeyPress(state, INPUT_KEY_V))
-            firstPerson = !firstPerson;
-        static const InputKey materialKeys[WALK_VISUAL_TEXTURE_COUNT] = {
-            INPUT_KEY_1,
-            INPUT_KEY_2,
-            INPUT_KEY_3,
-        };
-        for (uint32_t index = 0u; index < WALK_VISUAL_TEXTURE_COUNT; ++index)
-            if (WalkTakeKeyPress(state, materialKeys[index]))
-                material = (uint8_t)(index + 1u);
-        int32_t mouseX = 0, mouseY = 0;
-        if (state->input != NULL && state->inputService->getMouseDelta != NULL)
-            state->inputService->getMouseDelta(state->input, &mouseX, &mouseY);
-        if (WalkGameplaySetView(state->game, firstPerson, material) != WALK_GAMEPLAY_OK ||
-            WalkGameplayOrient(state->game, (float)mouseX * 0.0025f, -(float)mouseY * 0.0025f,
-                               WALK_GAMEPLAY_ORIENT_RELATIVE) != WALK_GAMEPLAY_OK)
-            state->failed = true;
-        WalkGameplayInput input = {
-            .strafe = (double)((WalkKeyDown(state, INPUT_KEY_D) ? 1 : 0) -
-                               (WalkKeyDown(state, INPUT_KEY_A) ? 1 : 0)),
-            .forward = (double)((WalkKeyDown(state, INPUT_KEY_W) ? 1 : 0) -
-                                (WalkKeyDown(state, INPUT_KEY_S) ? 1 : 0)),
-            .sprint = WalkKeyDown(state, INPUT_KEY_SHIFT),
-            .jumpHeld = WalkKeyDown(state, INPUT_KEY_SPACE),
-        };
-        if (WalkTakeKeyPress(state, INPUT_KEY_SPACE))
-            input.pulses |= WALK_GAMEPLAY_PULSE_JUMP;
-        if (WalkMouseButtonPressed(state, INPUT_MOUSE_BUTTON_LEFT))
-            input.pulses |= WALK_GAMEPLAY_PULSE_BREAK;
-        if (WalkMouseButtonPressed(state, INPUT_MOUSE_BUTTON_RIGHT))
-            input.pulses |= WALK_GAMEPLAY_PULSE_PLACE;
-        if (WalkGameplaySubmitInput(state->game, &input) != WALK_GAMEPLAY_OK)
-            state->failed = true;
-    }
-    state->accumulator += elapsed;
+    if (!state->scenarioEnabled && !state->paused && !WalkAcceptInput(state))
+        state->failed = true;
     const double fixedStep = 1.0 / (double)LAIUE_CHARACTER_TICK_HZ;
     uint32_t ticks = 0u;
-    bool providerFrameChanged = false;
-    while (!state->failed && state->game->actor != WALK_GAMEPLAY_ACTOR_STATIC &&
-           state->accumulator >= fixedStep && ticks < 8u)
+    if (state->simulation != NULL)
+    {
+        ticks = (uint32_t)(state->accumulator / fixedStep);
+        if (ticks > 8u)
+            ticks = 8u;
+        state->accumulator -= ticks * fixedStep;
+    }
+    while (!state->simulation && !state->failed &&
+           state->game->actor != WALK_GAMEPLAY_ACTOR_STATIC && state->accumulator >= fixedStep &&
+           ticks < 8u)
     {
         if (state->scenarioEnabled)
         {
@@ -692,6 +705,157 @@ static void WalkWindowFrame(void *opaque)
             &state->game->physicsContext, state->device, state->ragdollBuffer,
             &state->game->ragdoll, state->spatial.ragdollRenderOrigin, state->ragdollVisualScratch))
         state->failed = true;
+    if (!state->failed && ticks && state->simulation)
+    {
+        state->submittedAt = PlatformMonotonicSeconds();
+        state->failed = !WalkSimulationStart(state->simulation, ticks);
+    }
+    return ticks;
+}
+
+static void WalkStopSimulation(void *context)
+{
+    WalkWindowState *state = context;
+    WalkSimulationDestroy(state->simulation);
+    state->simulation = NULL;
+    state->failed |= !WalkCheckGameplayHealth(state);
+}
+
+/* These controls only depend on window/input state and the UI draw list.
+ * In particular, do not inspect gameplay even to choose a status label. */
+static void WalkMenu(WalkWindowState *state, int32_t width, int32_t height, bool stalled)
+{
+    const LaiueUiServiceV1 *ui = state->uiService;
+    void *context = state->uiContext;
+    int32_t mouseX = 0, mouseY = 0;
+    state->windowService->getCursorClientPosition(state->window, &mouseX, &mouseY);
+    const bool click = WalkMouseButtonPressed(state, INPUT_MOUSE_BUTTON_LEFT);
+    if (width <= 32)
+        return;
+    const float w = width < 360 ? (float)width : 360.0f;
+    const float x = ((float)width - w) * 0.5f;
+    const float y = height < 224 ? 0.0f : ((float)height - 224.0f) * 0.5f;
+    ui->rect(context, 0, 0, (float)width, (float)height, 0, 0x80000000u);
+    ui->rect(context, x, y, w, 224, 12, 0xFA221A16u);
+    ui->textUtf8(context, x + 20, y + 12, 0xFFFFFFFFu,
+                 stalled ? "Waiting for simulation" : "Paused");
+    static const char *const labels[] = {"Resume", "Fullscreen", "Exit"};
+    static const char *const keys[] = {"P", "F7", "Esc"};
+    for (unsigned i = 0u; i < 3u; ++i)
+    {
+        const float top = y + 56 + 52 * (float)i;
+        const bool disabled =
+            (i == 0u && stalled) || (i == 1u && (!state->windowService->setFullscreen ||
+                                                 !state->windowService->isFullscreen));
+        const bool hover = !disabled && (float)mouseX >= x + 16 && (float)mouseX < x + w - 16 &&
+                           (float)mouseY >= top && (float)mouseY < top + 42;
+        ui->rect(context, x + 16, top, w - 32, 42, 6, hover ? 0xFF935834u : 0xFF41332Bu);
+        ui->textUtf8(context, x + 30, top + 6, disabled ? 0xFF918880u : 0xFFFFFFFFu, labels[i]);
+        if (w >= 320)
+            ui->textUtf8(context, x + w - 68, top + 6, disabled ? 0xFF918880u : 0xFFE8D6B5u,
+                         keys[i]);
+        if (hover && click)
+        {
+            if (i == 0u)
+                WalkPause(state, false);
+            else if (i == 1u)
+                state->toggleFullscreen = true;
+            else
+                state->windowService->requestClose(state->window);
+        }
+    }
+}
+
+static void WalkWindowFrame(void *opaque)
+{
+    WalkWindowState *state = (WalkWindowState *)opaque;
+    const double frameStart =
+        state != NULL && state->scenarioEnabled ? PlatformMonotonicSeconds() : 0.0;
+    if (state != NULL && state->failed)
+    {
+        if (state->windowService != NULL && state->window != NULL &&
+            state->windowService->requestClose != NULL)
+            state->windowService->requestClose(state->window);
+        return;
+    }
+    if (state == NULL || state->game == NULL || state->window == NULL ||
+        state->windowService == NULL || (state->input != NULL && state->inputService == NULL) ||
+        state->graphicsService == NULL || state->device == NULL ||
+        !WalkDeviceFieldPresent(state->device, offsetof(LaiueGraphicsDeviceV2, beginFrame),
+                                sizeof(state->device->beginFrame)) ||
+        !WalkDeviceFieldPresent(state->device, offsetof(LaiueGraphicsDeviceV2, endFrame),
+                                sizeof(state->device->endFrame)) ||
+        state->device->beginFrame == NULL || state->device->endFrame == NULL)
+        return;
+    if (state->windowService->consumeFocusLoss != NULL &&
+        state->windowService->consumeFocusLoss(state->window) != 0)
+    {
+        WalkClearInput(state);
+        state->accumulator = 0.0;
+        state->lastTime = PlatformMonotonicSeconds();
+    }
+    const bool resized = state->windowService->consumeResize != NULL &&
+                         state->windowService->consumeResize(state->window) != 0;
+    if (resized)
+    {
+        int32_t width = 0, height = 0;
+        state->windowService->getClientSize(state->window, &width, &height);
+        if (width > 0 && height > 0 &&
+            WalkServiceFieldPresent(state->graphicsServiceSize, state->graphicsService->structSize,
+                                    offsetof(LaiueGraphicsDeviceServiceV2, resize),
+                                    sizeof(state->graphicsService->resize)) &&
+            state->graphicsService->resize != NULL)
+            state->graphicsService->resize(state->device, width, height);
+    }
+    if (WalkTakeKeyPress(state, INPUT_KEY_ESCAPE))
+    {
+        state->windowService->requestClose(state->window);
+        return;
+    }
+    const double now = PlatformMonotonicSeconds();
+    double elapsed = state->lastTime == 0.0 ? 0.0 : now - state->lastTime;
+    state->lastTime = now;
+    if (elapsed < 0.0)
+        elapsed = 0.0;
+    if (elapsed > 0.25)
+        elapsed = 0.25;
+    if (state->scenarioEnabled && now < state->scenarioHoldUntil)
+        elapsed = 0.0;
+    bool changed, failed;
+    const bool owned = WalkSimulationPoll(state->simulation, &changed, &failed);
+    state->failed |= failed;
+    const bool stalled = !owned && now - state->submittedAt >= 1.0;
+    if (!state->scenarioEnabled && !state->smokeEnabled)
+    {
+        if (WalkTakeKeyPress(state, INPUT_KEY_P) && !stalled && state->uiContext != NULL)
+            WalkPause(state, !state->paused);
+        else if (stalled && !state->paused && state->uiContext != NULL && state->input != NULL)
+            WalkPause(state, true);
+        if (WalkTakeKeyPress(state, INPUT_KEY_F7))
+            WalkFullscreen(state);
+    }
+    if (owned && state->submittedAt != 0.0 && now - state->submittedAt > 0.25)
+    {
+        /* Do not replay old jumps, edits or mouse motion on recovery. */
+        WalkClearInput(state);
+        state->accumulator = 0.0;
+        elapsed = 0.0;
+    }
+    else if (!state->paused && !state->scenarioEnabled)
+        WalkCollectInput(state);
+    if (!state->paused)
+    {
+        state->accumulator += elapsed;
+        if (state->accumulator > 0.25)
+            state->accumulator = 0.25;
+    }
+    uint32_t ticks = 0u;
+    if (owned && !state->failed &&
+        (!state->paused || state->resetInput || state->submittedAt != 0.0 || resized))
+    {
+        state->submittedAt = 0.0;
+        ticks = WalkPrepareScene(state, changed);
+    }
     if (state->failed)
     {
         state->windowService->requestClose(state->window);
@@ -758,24 +922,28 @@ static void WalkWindowFrame(void *opaque)
             if (uiFrameReady && state->uiService != NULL && state->uiService->rect != NULL &&
                 state->uiService->textUtf8 != NULL && state->uiService->copyDrawList != NULL)
             {
-                state->uiService->rect(state->uiContext, 16.0f, 16.0f, 370.0f, 150.0f, 8.0f,
-                                       0xF4221A16u);
-                state->uiService->textUtf8(state->uiContext, 32.0f, 32.0f, 0xFFFFFFFFu,
-                                           "LAIUE Walk");
-                state->uiService->textUtf8(
-                    state->uiContext, 32.0f, 58.0f, 0xFFE8ECF4u,
-                    "WASD move  Shift run  Space jump  V view  LMB break  RMB place");
-                state->uiService->textUtf8(state->uiContext, 32.0f, 84.0f, 0xFFB8C8FFu,
-                                           state->game->ragdollReady
-                                               ? "Ragdoll: deterministic physics"
-                                               : "Ragdoll: physics module unavailable");
-                state->uiService->textUtf8(state->uiContext, 32.0f, 108.0f, 0xFFB8C8FFu,
-                                           state->chunksReady && state->texturedTerrainReady
-                                               ? "Infinite voxel chunks: grass / dirt / stone"
-                                               : "Terrain textures: unavailable");
-                state->uiService->textUtf8(state->uiContext, 32.0f, 132.0f, 0xFFE8ECF4u,
-                                           state->game->firstPerson ? "View: first person"
-                                                                    : "View: third person");
+                if (state->paused)
+                    WalkMenu(state, width, height, stalled);
+                else
+                {
+                    const LaiueUiServiceV1 *ui = state->uiService;
+                    void *context = state->uiContext;
+                    ui->rect(context, 16, 16, 380, 148, 8, 0xF4221A16u);
+                    ui->textUtf8(context, 32, 24, 0xFFFFFFFFu,
+                                 state->spatial.firstPerson ? "First person     P pause"
+                                                            : "Third person     P pause");
+                    ui->textUtf8(context, 32, 50, 0xFFE8ECF4u,
+                                 "WASD move   Shift run   Space jump");
+                    ui->textUtf8(context, 32, 76, 0xFFE8ECF4u, "LMB break   RMB place   V view");
+                    ui->textUtf8(context, 32, 102, 0xFFB8C8FFu,
+                                 state->spatial.actor == WALK_GAMEPLAY_ACTOR_RAGDOLL
+                                     ? "Ragdoll enabled"
+                                     : "Ragdoll unavailable");
+                    ui->textUtf8(context, 32, 128, 0xFFB8C8FFu,
+                                 state->chunksReady && state->texturedTerrainReady
+                                     ? "Terrain loaded"
+                                     : "Terrain unavailable");
+                }
                 uint32_t quadCount = 0u;
                 if (state->uiService->copyDrawList(state->uiContext, walkUiQuads,
                                                    LAIUE_GRAPHICS_UI_MAX_QUADS, &quadCount) == 0u ||
@@ -799,7 +967,8 @@ static void WalkWindowFrame(void *opaque)
                 drawIndex += WalkVisualsBuildChunkDraws(
                     &state->chunkSet, state->spatial.renderOriginBlock, state->terrainTextures,
                     state->terrainSampler, &walkDraws[drawIndex]);
-                if (state->game->ragdollReady && !state->game->firstPerson)
+                if (state->spatial.actor == WALK_GAMEPLAY_ACTOR_RAGDOLL &&
+                    !state->spatial.firstPerson)
                 {
                     walkDraws[drawIndex] = (LaiueGraphicsDrawItemV2){
                         .structSize = sizeof(walkDraws[drawIndex]),
@@ -823,7 +992,7 @@ static void WalkWindowFrame(void *opaque)
             }
             else if (state->smokeEnabled)
             {
-                if (!state->cameraReady || WalkGameplayHealth(state->game) != WALK_GAMEPLAY_OK)
+                if (!state->cameraReady)
                     state->failed = true;
                 else
                     ++state->smokeFrames;
@@ -900,6 +1069,11 @@ static void WalkWindowFrame(void *opaque)
                 }
             }
         }
+    }
+    if (state->toggleFullscreen)
+    {
+        state->toggleFullscreen = false;
+        WalkFullscreen(state);
     }
     if (state->input != NULL && state->inputService->endFrame != NULL)
         state->inputService->endFrame(state->input);
@@ -1277,8 +1451,14 @@ static bool RunWalkExample(bool headless, bool scenarioEnabled, bool smokeEnable
                                             input != NULL && !scenarioEnabled && !smokeEnabled);
                 PlatformWriteConsoleUtf8(
                     "laiue walk: walk mode (WASD, Shift, Space, V view, mouse break/place, Esc)\n");
+                if (!scenarioEnabled && !state.failed && game.actor != WALK_GAMEPLAY_ACTOR_STATIC &&
+                    LaiueWindowHasGuardedTaskV1(windowService, windowServiceSize))
+                    state.simulation = WalkSimulationCreate(&game);
                 LaiueWindowRunGuardedV1(windowService, windowServiceSize, window, WalkWindowFrame,
                                         &state, 4000u);
+                if (state.simulation)
+                    LaiueWindowRunGuardedTaskV1(windowService, windowServiceSize, window,
+                                                WalkStopSimulation, &state, 4000u);
                 success = success && !state.failed;
                 if (scenarioEnabled && state.scenarioTick != WALK_SCENARIO_TOTAL_TICKS)
                     success = false;

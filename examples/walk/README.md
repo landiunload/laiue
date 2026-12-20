@@ -9,12 +9,29 @@ with pelvis, torso, head, upper/lower arms, thighs, shins, and feet. Rendering
 is camera-relative; mouse-look, WASD, sprint, and jump are
 enabled when the corresponding optional platform providers are present.
 
-If one gameplay frame stalls for about four seconds, Windows, X11 and
-Android offer **Wait** and **Force quit** independently of the renderer.
-Wait postpones the next prompt for 15 seconds. The prompt disappears on
-recovery. Force quit ends the process immediately and loses unsaved progress.
-Android uses the activity's UI looper while resumed, outside scripted capture.
-A blocked OS event loop or a stalled activity lifecycle can prevent the prompt.
+Interactive Walk hands up to eight fixed steps to one background thread.
+Input and rendering use the last published camera, pose and terrain until
+the batch finishes. No second batch can queue behind a stall. Presentation
+can trail simulation by one batch. Focus loss and stalls over 250 ms discard
+stale gameplay commands. Scripted captures and headless runs stay synchronous,
+as do sessions without worker support.
+
+On Windows and X11, **P** pauses or resumes, **F7** toggles fullscreen
+and **Esc** exits. After one second waiting for simulation, the desktop
+menu opens automatically when input and UI are available. Fullscreen and
+exit still work. Resume becomes available once the batch finishes. The menu
+stays paused until you resume. Closing the window waits for the worker
+before unloading any provider.
+
+Android keeps the touch overlay live. After surface loss during a stall
+the controls may appear alone until the next complete scene. Android uses
+the activity's UI looper for recovery during interactive play.
+
+After about four seconds inside a stalled desktop frame or shutdown, or a
+stalled Android frame or batch, the system prompt offers **Wait** and
+**Force quit**. Wait postpones the next prompt for 15 seconds. The prompt
+disappears on recovery. Force quit ends the process and loses unsaved
+progress. A blocked OS event loop or activity lifecycle can prevent the prompt.
 
 The character provider is optional. Without it the window and diagnostic
 surface remain available, but no character is advanced. If the voxel module

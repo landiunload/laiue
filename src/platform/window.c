@@ -16,7 +16,8 @@ struct Window
     bool resizePending;
     bool focusLossPending;
     bool mouseLookEnabled;
-    bool cursorHidden;
+    unsigned cursorHideCalls;
+    RECT cursorClip;
     bool focused;
     float wheelSteps;             // накопленные щелчки колеса до Consume
     // Набранный текст до Consume: кольцо кодовых точек и старшая половина
@@ -95,45 +96,69 @@ static bool ApplyPowerPolicyLocked(bool foreground)
     return PlatformPowerModeSet(mode);
 }
 
-// Ограничивает курсор клиентской областью окна (в экранных координатах).
-static void ApplyCursorClip(const Window* window)
+/* ClipCursor is shared across applications. A close or focus change can
+ * end the message pump without another frame. Release synchronously and
+ * never undo a different clip installed after ours. */
+static void ReleaseMouseLook(Window *window)
 {
-    RECT clientRect;
-    if (!GetClientRect(window->handle, &clientRect))
-    {
+    if (!window || !window->cursorHideCalls)
         return;
-    }
 
-    POINT topLeft     = { clientRect.left,  clientRect.top };
-    POINT bottomRight = { clientRect.right, clientRect.bottom };
-    ClientToScreen(window->handle, &topLeft);
-    ClientToScreen(window->handle, &bottomRight);
-
-    RECT screenRect = { topLeft.x, topLeft.y, bottomRight.x, bottomRight.y };
-    ClipCursor(&screenRect);
+    RECT current;
+    if (GetClipCursor(&current) && EqualRect(&current, &window->cursorClip))
+        ClipCursor(NULL);
+    do
+    {
+        ShowCursor(TRUE);
+    } while (--window->cursorHideCalls);
 }
 
-// Приводит видимость и захват курсора в соответствие с режимом mouse look.
-// Вызывается каждую итерацию цикла — реагирует и на потерю фокуса.
+static bool ApplyCursorClip(Window *window)
+{
+    HWND handle = window->handle;
+    BOOL interactive = FALSE;
+    if (!handle || handle != GetForegroundWindow() || handle != GetFocus() ||
+        !IsWindowVisible(handle) || IsIconic(handle) ||
+        !GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, &interactive,
+                                   sizeof(interactive), NULL) ||
+        !interactive)
+        return false;
+
+    RECT client;
+    if (!GetClientRect(handle, &client) || IsRectEmpty(&client))
+        return false;
+    POINT a = {client.left, client.top}, b = {client.right, client.bottom};
+    if (!ClientToScreen(handle, &a) || !ClientToScreen(handle, &b))
+        return false;
+    RECT rect = {a.x, a.y, b.x, b.y};
+    if (!ClipCursor(&rect))
+        return false;
+    /* Windows can trim a partially off-screen rectangle. */
+    window->cursorClip = rect;
+    GetClipCursor(&window->cursorClip);
+    return true;
+}
+
+static void RefreshCursorClip(Window *window)
+{
+    if (window && window->cursorHideCalls && !ApplyCursorClip(window))
+        ReleaseMouseLook(window);
+}
+
 static void UpdateMouseLookState(Window* window)
 {
-    bool shouldHideCursor = window->mouseLookEnabled && window->focused;
-    if (shouldHideCursor == window->cursorHidden)
+    if (!window->mouseLookEnabled || !window->focused || window->modalDepth)
     {
+        ReleaseMouseLook(window);
         return;
     }
-
-    window->cursorHidden = shouldHideCursor;
-
-    if (shouldHideCursor)
+    if (!window->cursorHideCalls && ApplyCursorClip(window))
     {
-        while (ShowCursor(FALSE) >= 0) {}
-        ApplyCursorClip(window);
-    }
-    else
-    {
-        while (ShowCursor(TRUE) < 0) {}
-        ClipCursor(NULL);
+        /* Balance exactly our calls, including a cursor hidden by the host. */
+        do
+        {
+            ++window->cursorHideCalls;
+        } while (ShowCursor(FALSE) >= 0);
     }
 }
 
@@ -255,6 +280,7 @@ static void EnterModalLoop(Window* window)
     window->modalDepth++;
     if (window->modalDepth == 1u)
     {
+        ReleaseMouseLook(window);
         window->focusLossPending = true;
     }
 }
@@ -309,13 +335,26 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
             return 0;
         }
 
+        case WM_KILLFOCUS:
+        case WM_CLOSE:
+            ReleaseMouseLook(window);
+            return DefWindowProcW(handle, message, wParam, lParam);
+
+        case WM_SHOWWINDOW:
+            if (!wParam)
+                ReleaseMouseLook(window);
+            return DefWindowProcW(handle, message, wParam, lParam);
+
         case WM_SIZE:
+            if (wParam == SIZE_MINIMIZED)
+                ReleaseMouseLook(window);
             // Свёрнутому окну рисовать некуда, и программа узнаёт об этом по размеру
             // 0x0. Цепочке кадров менять размер незачем: это не resize. Состояние
             // спрашивается у системы: когда окно показывает другой поток, сообщение
             // приходит с опозданием и описывает то, чего уже нет.
             if (window != NULL && IsIconic(handle))
             {
+                ReleaseMouseLook(window);
                 window->clientWidth  = 0;
                 window->clientHeight = 0;
             }
@@ -327,10 +366,7 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
                 window->clientHeight  = client.bottom;
                 window->resizePending = true;
 
-                if (window->cursorHidden)
-                {
-                    ApplyCursorClip(window);
-                }
+                RefreshCursorClip(window);
             }
             return 0;
 
@@ -375,10 +411,7 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
         case WM_MOVE:
             // Область захвата курсора задана в экранных координатах —
             // при перемещении окна её нужно пересчитать.
-            if (window != NULL && window->cursorHidden)
-            {
-                ApplyCursorClip(window);
-            }
+            RefreshCursorClip(window);
             return 0;
 
         case WM_INPUT:
@@ -389,6 +422,8 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
             return DefWindowProcW(handle, message, wParam, lParam);
 
         case WM_ACTIVATEAPP:
+            if (!wParam)
+                ReleaseMouseLook(window);
             // Фокус ушёл или вернулся: при WINDOW_POWER_AUTO процесс, окон
             // которого не видно, входит в режим эффективности, как по
             // переключателю диспетчера задач, и выходит из него вместе с фокусом.
@@ -408,6 +443,8 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
                     window->focusLossPending = true;
                 }
                 window->focused = nowFocused;
+                if (!nowFocused)
+                    ReleaseMouseLook(window);
             }
             return DefWindowProcW(handle, message, wParam, lParam);
 
@@ -529,6 +566,7 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
             return DefWindowProcW(handle, message, wParam, lParam);
 
         case WM_DESTROY:
+            ReleaseMouseLook(window);
             // WM_QUIT не постится: цикл каждого окна следит только
             // за своим окном, уничтожение одного не завершает остальные.
             // handle == NULL: CreateWindowExW ещё не вернулся и окно не
@@ -648,6 +686,7 @@ void WindowDestroy(Window* window)
 
     if (window->handle != NULL)
     {
+        ReleaseMouseLook(window);
         DestroyWindow(window->handle);
     }
     StopFrameClock(window);
@@ -830,6 +869,7 @@ void WindowRunLoop(Window* window, FrameCallback onFrame, void* userData)
             WaitForBackgroundFrame(window);
         }
     }
+    ReleaseMouseLook(window);
     window->frameCallback = NULL;
     window->frameUserData = NULL;
 }
@@ -857,6 +897,8 @@ bool WindowConsumeRedraw(Window* window)
 void WindowSetMouseLook(Window* window, bool enabled)
 {
     window->mouseLookEnabled = enabled;
+    if (!enabled)
+        ReleaseMouseLook(window);
 }
 
 bool WindowIsMouseLookEnabled(const Window* window)
@@ -942,10 +984,7 @@ void WindowSetFullscreen(Window* window, bool enabled)
         window->fullscreen = false;
     }
 
-    if (window->cursorHidden)
-    {
-        ApplyCursorClip(window);
-    }
+    RefreshCursorClip(window);
 }
 
 bool WindowIsFullscreen(const Window* window)
