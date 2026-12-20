@@ -275,6 +275,8 @@ laiue_add_harness(laiue_net_udp_none_test NetUdpNoneTestEntryPoint net_udp_none_
 # World and numeric.
 laiue_add_harness(laiue_decimal_test DecimalTestEntry decimal_test.c
     LIBRARIES laiue_numeric TEST laiue.numeric.decimal)
+laiue_add_harness(laiue_uint128_test UInt128TestEntry uint128_test.c
+    LIBRARIES laiue_numeric TEST laiue.numeric.uint128)
 laiue_add_harness(laiue_infinite_coord_test CoordTestEntryPoint infinite_coord_test.c
     LIBRARIES laiue_numeric TEST laiue.numeric.infinite_coord)
 laiue_add_harness(laiue_world_provider_test WorldProviderTestEntryPoint world_provider_test.c

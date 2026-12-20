@@ -135,6 +135,11 @@ static uint32_t ModuleStart(void *context)
         .structSize = sizeof(LaiueDecimalServiceV1),
         .abiVersion = LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
         .tryParseI64 = LaiueDecimalTryParseI64,
+        .tryParseU128 = LaiueUInt128TryParse,
+        .formatU128 = LaiueUInt128Format,
+        .tryAddU128 = LaiueUInt128TryAdd,
+        .trySubU128 = LaiueUInt128TrySub,
+        .compareU128 = LaiueUInt128Compare,
     };
     const LaiueModuleServiceV1 extension = {
         .name = LAIUE_DECIMAL_SERVICE_NAME,
