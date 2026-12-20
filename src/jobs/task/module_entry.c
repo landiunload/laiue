@@ -30,6 +30,8 @@ static const LaiueTaskQueueServiceV1 queueService = {
     .cancel = LaiueTaskQueueCancel,
     .stop = LaiueTaskQueueStop,
     .destroy = LaiueTaskQueueDestroy,
+    .createWithCompletions = LaiueTaskQueueCreateWithCompletions,
+    .takeNext = LaiueTaskQueueTakeNext,
 };
 
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)

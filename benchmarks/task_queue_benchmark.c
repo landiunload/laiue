@@ -67,9 +67,12 @@ static void Prepare(uint32_t batch, uint32_t work)
         jobs[i] = (Job){(batch * BATCH + i + 1u) * 2654435761u, work};
 }
 
-static void Measure(uint32_t workers, uint32_t work, uint32_t batches)
+static void Measure(uint32_t workers, uint32_t work, uint32_t batches, bool track)
 {
-    LaiueTaskQueue *queue = workers ? LaiueTaskQueueCreate(workers, BATCH) : NULL;
+    LaiueTaskQueue *queue = NULL;
+    if (workers)
+        queue = track ? LaiueTaskQueueCreateWithCompletions(workers, BATCH)
+                      : LaiueTaskQueueCreate(workers, BATCH);
     Require(!workers || queue != NULL, "create");
     uint64_t total = 0u, submission = 0u, checksum = 0u;
     for (uint32_t batch = 0u; batch <= batches; ++batch)
@@ -120,7 +123,10 @@ static void Measure(uint32_t workers, uint32_t work, uint32_t batches)
     if (queue)
         LaiueTaskQueueDestroy(queue);
 
-    LaiueTestRuntimeWrite(workers ? "task_queue,async" : "task_queue,direct");
+    if (track)
+        LaiueTestRuntimeWrite("task_queue,tracked");
+    else
+        LaiueTestRuntimeWrite(workers ? "task_queue,async" : "task_queue,direct");
     Number(workers);
     Number(work);
     Number(BATCH);
@@ -141,9 +147,12 @@ static void Scenario(uint32_t work, uint32_t batches)
         for (uint32_t i = 0u; i < BATCH; ++i)
             reference[batch][i] = Run(&jobs[i]);
     }
-    Measure(0u, work, batches);
-    Measure(1u, work, batches);
-    Measure(4u, work, batches);
+    Measure(0u, work, batches, false);
+    Measure(1u, work, batches, false);
+    Measure(4u, work, batches, false);
+    /* Keep targeted Take to isolate the cost of publishing completions. */
+    Measure(1u, work, batches, true);
+    Measure(4u, work, batches, true);
 }
 
 LAIUE_TEST_ENTRY(TaskQueueBenchmarkEntry)

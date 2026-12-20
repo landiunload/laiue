@@ -4,6 +4,7 @@
 #include "test_runtime.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #if defined(_WIN32)
 #define TASK_PROVIDER_NAME L"laiue_task.dll"
@@ -97,10 +98,22 @@ LAIUE_TEST_ENTRY(TaskModuleTestEntryPoint)
     const LaiueTaskQueueServiceV1 *queues = LaiueModuleHostQueryService(
         host, LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
         sizeof(*queues), &version, &size);
-    Expect(queues && version == LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1 &&
-               size >= sizeof(*queues) && queues->create && queues->submit &&
-               queues->take && queues->cancel && queues->stop && queues->destroy,
+    Expect(queues && version == LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1 && size >= sizeof(*queues) &&
+               queues->create && queues->submit && queues->take && queues->cancel && queues->stop &&
+               queues->destroy,
            "task queue is published alongside the synchronous executor");
+    _Static_assert(LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE ==
+                       offsetof(LaiueTaskQueueServiceV1, destroy) + sizeof(queues->destroy),
+                   "Completion extension follows the original queue service prefix");
+    Expect(queues->abiVersion == version && queues->structSize >= sizeof(*queues) &&
+               queues->createWithCompletions && queues->takeNext != NULL,
+           "the full queue table publishes completion-order retrieval");
+    const LaiueTaskQueueServiceV1 *base = LaiueModuleHostQueryService(
+        host, LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
+        LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE, &version, &size);
+    Expect(base == queues && version == LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1 &&
+               size >= LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE && base->take != NULL,
+           "the original V1 queue table remains available");
 
     LaiueModuleHostUnloadAll(host);
     Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_SERVICE_NAME, 1u, 1u,

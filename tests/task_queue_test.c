@@ -152,13 +152,17 @@ static uint32_t Race(void *context)
     Reader *reader = context;
     PlatformAtomicIncrementU32(reader->arrivals);
     Await(reader->arrivals, 2u);
-    reader->status = LaiueTaskQueueTake(reader->queue, reader->ticket, &reader->result);
+    if (reader->ticket)
+        reader->status = LaiueTaskQueueTake(reader->queue, reader->ticket, &reader->result);
+    else
+        reader->status = LaiueTaskQueueTakeNext(reader->queue, &reader->ticket, &reader->result);
     return 0u;
 }
 
-static void SingleConsumer(void)
+static void SingleConsumer(bool mixed)
 {
-    LaiueTaskQueue *queue = LaiueTaskQueueCreate(1u, 2u);
+    LaiueTaskQueue *queue =
+        mixed ? LaiueTaskQueueCreateWithCompletions(1u, 2u) : LaiueTaskQueueCreate(1u, 2u);
     CHECK(queue);
     const uint64_t ready = Submit(queue, Constant, NULL);
     Gate gate = {0};
@@ -168,6 +172,8 @@ static void SingleConsumer(void)
     CHECK(LaiueTaskQueueSubmit(queue, Constant, NULL, &extra) == LAIUE_TASK_QUEUE_FULL);
     volatile uint32_t arrivals = 0u;
     Reader readers[2] = {{queue, ready, &arrivals, 0u, 0u}, {queue, ready, &arrivals, 0u, 0u}};
+    if (mixed)
+        readers[1].ticket = 0u; /* Race TakeNext against a targeted Take. */
     PlatformThread threads[2];
     for (unsigned i = 0u; i < 2u; ++i)
         CHECK(PlatformThreadStart(threads + i, Race, readers + i));
@@ -175,7 +181,10 @@ static void SingleConsumer(void)
         PlatformThreadJoin(threads + i);
     const unsigned winner = readers[0].status == LAIUE_TASK_QUEUE_OK ? 0u : 1u;
     CHECK(readers[winner].status == LAIUE_TASK_QUEUE_OK && readers[winner].result == UINT32_MAX);
-    CHECK(readers[1u - winner].status == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(readers[winner].ticket == ready);
+    const uint32_t expected =
+        mixed && winner == 0u ? LAIUE_TASK_QUEUE_PENDING : LAIUE_TASK_QUEUE_INVALID;
+    CHECK(readers[1u - winner].status == expected);
     PlatformAtomicStoreU32Release(&gate.release, 1u);
     Take(queue, running, 0u);
     LaiueTaskQueueDestroy(queue);
@@ -201,11 +210,77 @@ static void IndependentWorkers(void)
     CHECK(done == 2u);
 }
 
+static void CompletionOrder(void)
+{
+    CHECK(!LaiueTaskQueueCreateWithCompletions(0u, 1u));
+    CHECK(!LaiueTaskQueueCreateWithCompletions(2u, 1u));
+    LaiueTaskQueue *queue = LaiueTaskQueueCreate(1u, 1u);
+    CHECK(queue);
+    uint64_t ticket = UINT64_MAX;
+    uint32_t result = 123u;
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_INVALID);
+    LaiueTaskQueueDestroy(queue);
+    queue = LaiueTaskQueueCreateWithCompletions(2u, 7u);
+    CHECK(queue);
+    CHECK(LaiueTaskQueueTakeNext(NULL, &ticket, &result) == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(ticket == UINT64_MAX && result == 123u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_PENDING);
+    CHECK(ticket == UINT64_MAX && result == 123u);
+
+    Gate slow = {0}, fence = {0};
+    uint32_t order = 0u;
+    const uint64_t blocked = Submit(queue, Park, &slow);
+    Await(&slow.entered, 1u);
+    const uint64_t first = Submit(queue, Constant, NULL);
+    const uint64_t middle = Submit(queue, Count, &order);
+    const uint64_t last = Submit(queue, Count, &order);
+    const uint64_t barrier = Submit(queue, Park, &fence);
+    Await(&fence.entered, 1u); /* The other worker has published all three results. */
+
+    const uint64_t older = Submit(queue, Count, &order);
+    const uint64_t newer = Submit(queue, Count, &order);
+    CHECK(LaiueTaskQueueCancel(queue, newer) == LAIUE_TASK_QUEUE_OK);
+    CHECK(LaiueTaskQueueCancel(queue, older) == LAIUE_TASK_QUEUE_OK);
+    Take(queue, middle, 1u);
+    const uint64_t reused = Submit(queue, Count, &order);
+    CHECK(reused != middle);
+    LaiueTaskQueueStop(queue);
+
+    CHECK(LaiueTaskQueueTakeNext(queue, NULL, &result) == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, NULL) == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(ticket == UINT64_MAX && result == 123u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_OK);
+    CHECK(ticket == first && result == UINT32_MAX);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_OK);
+    CHECK(ticket == last && result == 2u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_CANCELLED);
+    CHECK(ticket == newer && result == 2u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_CANCELLED);
+    CHECK(ticket == older && result == 2u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_PENDING);
+    CHECK(ticket == older && result == 2u);
+
+    PlatformAtomicStoreU32Release(&fence.release, 1u);
+    Take(queue, reused, 3u);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_OK);
+    CHECK(ticket == barrier && result == 0u);
+    CHECK(LaiueTaskQueueTake(queue, barrier, &result) == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_PENDING);
+    PlatformAtomicStoreU32Release(&slow.release, 1u);
+    Take(queue, blocked, 0u);
+    result = 123u;
+    CHECK(LaiueTaskQueueTakeNext(queue, &ticket, &result) == LAIUE_TASK_QUEUE_STOPPED);
+    CHECK(ticket == barrier && result == 123u);
+    LaiueTaskQueueDestroy(queue);
+}
+
 LAIUE_TEST_ENTRY(TaskQueueTestEntry)
 {
     Arguments();
     Fifo();
-    SingleConsumer();
+    SingleConsumer(false);
+    SingleConsumer(true);
     IndependentWorkers();
+    CompletionOrder();
     LAIUE_TEST_SUCCESS();
 }

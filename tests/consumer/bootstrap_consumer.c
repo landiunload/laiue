@@ -94,21 +94,49 @@ static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
 {
     LaiueModuleHost *owner = NULL;
     LaiueModuleDiagnostic diagnostic;
+#if defined(LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE)
+    const uint32_t minimum = LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE;
+#else
+    const uint32_t minimum = sizeof(LaiueTaskQueueServiceV1);
+#endif
     const LaiueTaskQueueServiceV1 *api = LaiueModuleOpenServiceV1(
-        "task", LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
-        sizeof(*api), &owner, &diagnostic);
+        "task", LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1, minimum,
+        &owner, &diagnostic);
     if (!api)
         return 39;
-    LaiueTaskQueue *queue = api->create(1u, 2u);
-    uint64_t ticket;
-    uint32_t result = 40u;
-    if (queue && api->submit(queue, RunStore, &journal, &ticket) == LAIUE_TASK_QUEUE_OK)
+    LaiueTaskQueue *(*create)(uint32_t, uint32_t) = api->create;
+    uint32_t (*takeNext)(LaiueTaskQueue *, uint64_t *, uint32_t *) = NULL;
+#if defined(LAIUE_TASK_QUEUE_SERVICE_V1_BASE_SIZE)
+    if (api->structSize >= sizeof(*api) &&
+        LaiueModuleHostQueryService(owner, LAIUE_TASK_QUEUE_SERVICE_NAME,
+                                    LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1, sizeof(*api), NULL,
+                                    NULL) == api && api->createWithCompletions && api->takeNext)
+    {
+        create = api->createWithCompletions;
+        takeNext = api->takeNext;
+    }
+#endif
+    LaiueTaskQueue *queue = create(1u, 2u);
+    uint64_t ticket, received = 0u;
+    uint32_t result = 40u, value = 40u, unused = 0u;
+    if (queue && (!takeNext || takeNext(queue, &received, &unused) == LAIUE_TASK_QUEUE_PENDING) &&
+        api->submit(queue, RunStore, &journal, &ticket) == LAIUE_TASK_QUEUE_OK)
     {
         api->stop(queue);
         const double deadline = LaiueApplicationMonotonicSeconds() + 10.0;
-        while (api->take(queue, ticket, &result) == LAIUE_TASK_QUEUE_PENDING &&
-               LaiueApplicationMonotonicSeconds() < deadline)
+        uint32_t status;
+        do
+        {
+            status =
+                takeNext ? takeNext(queue, &received, &value) : api->take(queue, ticket, &value);
+            if (status != LAIUE_TASK_QUEUE_PENDING)
+                break;
             LaiueApplicationSleepMilliseconds(1u);
+        } while (LaiueApplicationMonotonicSeconds() < deadline);
+        if (status == LAIUE_TASK_QUEUE_OK &&
+            (!takeNext || (received == ticket &&
+                           takeNext(queue, &received, &unused) == LAIUE_TASK_QUEUE_STOPPED)))
+            result = value;
     }
     api->destroy(queue);
     LaiueModuleHostDestroy(owner);
