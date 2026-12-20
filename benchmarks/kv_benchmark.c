@@ -139,7 +139,7 @@ static bool Verify(void *context, LaiueKvSlice key, LaiueKvSlice value, uint64_t
     if (scan->next == scan->end)
         return false;
     const Item *item = &items[scan->next];
-    if (key.size != sizeof(item->key) || !key.data || memcmp(key.data, item->key, key.size) ||
+    if (key.size != sizeof(item->key) || !key.data || memcmp(key.data, item->key, key.size) != 0 ||
         !Matches(item, value, version))
         return false;
     scan->checksum = scan->checksum * 31u + scan->next + version + item->value[0];
@@ -219,6 +219,23 @@ static void MeasureSnapshot(const LaiueJournalServiceV1 *provider, LaiueKv *stor
     Row("copy", count, 1u, count, copy, checksum);
 }
 
+/* Retry existing inserts to measure validation and sorting without a sync.
+ * Every batch is shuffled, and each conflict must leave the store intact. */
+static void MeasureConflict(LaiueKv *store, uint32_t count, uint64_t sequence, uint32_t width,
+                            const char *name)
+{
+    const uint32_t rounds = READS / width;
+    const uint64_t start = PlatformMonotonicNanoseconds();
+    for (uint32_t i = 0u; i < rounds; ++i)
+    {
+        const uint32_t offset = i * width % count;
+        Require(LaiueKvCommit(store, sequence, inserts + offset, width) == LAIUE_JOURNAL_CONFLICT,
+                "insert conflict");
+    }
+    const uint64_t elapsed = PlatformMonotonicNanoseconds() - start;
+    Row(name, count, rounds, READS, elapsed, VerifyStore(store, count, sequence));
+}
+
 static void Measure(uint32_t count)
 {
     Prepare(count);
@@ -228,14 +245,20 @@ static void Measure(uint32_t count)
     const uint32_t commits = count / BATCH;
     uint64_t start = PlatformMonotonicNanoseconds();
     for (uint32_t i = 0u; i < commits; ++i)
-        Require(LaiueKvCommit(store, i, inserts + i * BATCH, BATCH) == LAIUE_JOURNAL_OK, "insert");
+        Require(LaiueKvCommit(store, i, inserts + (size_t)i * BATCH, BATCH) == LAIUE_JOURNAL_OK,
+                "insert");
     uint64_t elapsed = PlatformMonotonicNanoseconds() - start;
     Row("insert", count, commits, count, elapsed, VerifyStore(store, count, commits));
+
+    MeasureConflict(store, count, commits, 1u, "conflict_1");
+    MeasureConflict(store, count, commits, UPDATES, "conflict_8");
+    MeasureConflict(store, count, commits, 32u, "conflict_32");
+    MeasureConflict(store, count, commits, BATCH, "conflict_256");
 
     LaiueKvMutation changes[UPDATES];
     for (uint32_t i = 0u; i < UPDATES; ++i)
     {
-        Item *item = &items[i * (count / UPDATES)];
+        Item *item = &items[(size_t)i * (count / UPDATES)];
         item->value[0] ^= 0xFFu;
         changes[i] = (LaiueKvMutation){
             .operation = LAIUE_KV_UPDATE,
