@@ -23,6 +23,18 @@ struct LaiueJournal
     bool replaying;
 };
 
+struct LaiueJournalSnapshot
+{
+    LaiueJournal prefix;
+};
+
+typedef struct CopyTarget
+{
+    PlatformJournalFile file;
+    LaiueJournalContinue keepGoing;
+    void *context;
+} CopyTarget;
+
 static uint64_t ReadField(const uint8_t *src)
 {
     unsigned count = 8u;
@@ -51,7 +63,8 @@ static uint32_t CheckLength(LaiueJournal *journal)
 
 /* Validate all lengths against the remaining file before allocating. Never
  * treat a short final record as EOF, and never truncate during recovery. */
-static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *context)
+static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *context,
+                     CopyTarget *copy)
 {
     uint8_t header[HEADER];
     if (journal->length < sizeof(marker))
@@ -68,6 +81,11 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
     uint32_t status = LAIUE_JOURNAL_OK;
     while (offset < journal->length)
     {
+        if (copy && copy->keepGoing && !copy->keepGoing(copy->context))
+        {
+            status = LAIUE_JOURNAL_STOPPED;
+            break;
+        }
         const uint64_t left = journal->length - offset;
         if (left < OVERHEAD)
         {
@@ -118,6 +136,12 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
             status = LAIUE_JOURNAL_CORRUPT;
             break;
         }
+        /* Copy exactly the verified bytes. Never reread after validation. */
+        if (copy && !PlatformJournalAppend(&copy->file, record, size + OVERHEAD))
+        {
+            status = LAIUE_JOURNAL_IO_ERROR;
+            break;
+        }
         ++sequence;
         if (visitor && !visitor(context, sequence, record + HEADER, size))
         {
@@ -129,8 +153,11 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
     PlatformFree(record);
     if (status == LAIUE_JOURNAL_OK)
     {
-        if (visitor && sequence != journal->sequence)
+        if ((visitor || copy) && sequence != journal->sequence)
             return LAIUE_JOURNAL_CORRUPT;
+        /* A captured prefix may now have a longer, unrelated suffix. */
+        if (copy)
+            return LAIUE_JOURNAL_OK;
         status = CheckLength(journal);
         if (status == LAIUE_JOURNAL_OK)
             journal->sequence = sequence;
@@ -186,7 +213,8 @@ static uint32_t Open(const char *path, uint32_t limit, uint64_t minimum, bool cr
         }
     }
 
-    uint32_t status = create ? Commit(journal, marker, sizeof(marker)) : Scan(journal, NULL, NULL);
+    uint32_t status =
+        create ? Commit(journal, marker, sizeof(marker)) : Scan(journal, NULL, NULL, NULL);
     if (status == LAIUE_JOURNAL_OK && journal->sequence < minimum)
         status = LAIUE_JOURNAL_CONFLICT;
     /* A previous sync may have failed after writing a complete record.
@@ -260,9 +288,120 @@ uint32_t LaiueJournalReplay(LaiueJournal *journal, LaiueJournalVisitor visitor, 
     journal->replaying = true;
     uint32_t status = CheckLength(journal);
     if (status == LAIUE_JOURNAL_OK)
-        status = Scan(journal, visitor, context);
+        status = Scan(journal, visitor, context, NULL);
     journal->replaying = false;
     if (status == LAIUE_JOURNAL_CORRUPT || status == LAIUE_JOURNAL_IO_ERROR)
         journal->fault = status;
+    return status;
+}
+
+uint32_t LaiueJournalCapture(LaiueJournal *journal, uint64_t expectedSequence,
+                             LaiueJournalSnapshot **out)
+{
+    if (!out)
+        return LAIUE_JOURNAL_INVALID;
+    *out = NULL;
+    if (!journal)
+        return LAIUE_JOURNAL_INVALID;
+    if (journal->fault)
+        return journal->fault;
+    if (journal->replaying)
+        return LAIUE_JOURNAL_BUSY;
+    if (journal->sequence != expectedSequence)
+        return LAIUE_JOURNAL_CONFLICT;
+    journal->fault = CheckLength(journal);
+    if (journal->fault)
+        return journal->fault;
+
+    LaiueJournalSnapshot *snapshot = PlatformAllocate(sizeof(*snapshot), true);
+    if (!snapshot)
+        return LAIUE_JOURNAL_OUT_OF_MEMORY;
+    if (!PlatformJournalRetain(&journal->file, &snapshot->prefix.file))
+    {
+        PlatformFree(snapshot);
+        return LAIUE_JOURNAL_IO_ERROR;
+    }
+    snapshot->prefix.length = journal->length;
+    snapshot->prefix.sequence = journal->sequence;
+    snapshot->prefix.limit = journal->limit;
+    *out = snapshot;
+    return LAIUE_JOURNAL_OK;
+}
+
+void LaiueJournalReleaseSnapshot(LaiueJournalSnapshot *snapshot)
+{
+    if (!snapshot || snapshot->prefix.replaying)
+        return;
+    PlatformJournalClose(&snapshot->prefix.file);
+    PlatformFree(snapshot);
+}
+
+enum
+{
+    TEMP_CAPACITY = LAIUE_PLATFORM_PATH_CAPACITY * 4u
+};
+
+static uint32_t CopyPrefix(LaiueJournal *prefix, char *temporary, const char *path,
+                           LaiueJournalContinue keepGoing, void *context)
+{
+    /* A crash must never expose an earlier valid record boundary as the backup. */
+    uint8_t random[16];
+    size_t n = 0u;
+    while (n < TEMP_CAPACITY && path[n])
+        ++n;
+    if (n + 2u + sizeof(random) * 2u > TEMP_CAPACITY)
+        return LAIUE_JOURNAL_LIMIT;
+    if (!PlatformRandomBytes(random, sizeof(random)))
+        return LAIUE_JOURNAL_IO_ERROR;
+    memcpy(temporary, path, n);
+    temporary[n++] = '.';
+    for (size_t i = 0u; i < sizeof(random); ++i)
+    {
+        temporary[n++] = "0123456789abcdef"[random[i] >> 4u];
+        temporary[n++] = "0123456789abcdef"[random[i] & 15u];
+    }
+    temporary[n] = '\0';
+
+    CopyTarget target = {.keepGoing = keepGoing, .context = context};
+    uint64_t size;
+    if (PlatformJournalOpen(&target.file, temporary, true, &size) != PLATFORM_JOURNAL_OK)
+        return LAIUE_JOURNAL_IO_ERROR;
+    uint32_t status = LAIUE_JOURNAL_IO_ERROR;
+    if (PlatformJournalAppend(&target.file, marker, sizeof(marker)))
+        status = Scan(prefix, NULL, NULL, &target);
+    if (status == LAIUE_JOURNAL_OK &&
+        (!PlatformJournalSize(&target.file, &size) || size != prefix->length ||
+         !PlatformJournalSync(&target.file)))
+        status = LAIUE_JOURNAL_IO_ERROR;
+    PlatformJournalClose(&target.file);
+    if (status == LAIUE_JOURNAL_OK && keepGoing && !keepGoing(context))
+        status = LAIUE_JOURNAL_STOPPED;
+    if (status == LAIUE_JOURNAL_OK)
+    {
+        const uint32_t published = PlatformJournalPublish(temporary, path);
+        if (published == PLATFORM_JOURNAL_OK)
+            return LAIUE_JOURNAL_OK;
+        if (published == PLATFORM_JOURNAL_UNCERTAIN)
+            return LAIUE_JOURNAL_UNCERTAIN;
+        status =
+            published == PLATFORM_JOURNAL_EXISTS ? LAIUE_JOURNAL_EXISTS : LAIUE_JOURNAL_IO_ERROR;
+    }
+    return PlatformFileDeleteUtf8(temporary) ? status : LAIUE_JOURNAL_IO_ERROR;
+}
+
+uint32_t LaiueJournalCopySnapshot(LaiueJournalSnapshot *snapshot, const char *path,
+                                  LaiueJournalContinue keepGoing, void *context)
+{
+    if (!snapshot || !path || !*path)
+        return LAIUE_JOURNAL_INVALID;
+    if (snapshot->prefix.replaying)
+        return LAIUE_JOURNAL_BUSY;
+    char *temporary = PlatformAllocate(TEMP_CAPACITY, false);
+    if (!temporary)
+        return LAIUE_JOURNAL_OUT_OF_MEMORY;
+    snapshot->prefix.replaying = true;
+    const uint32_t status = CopyPrefix(&snapshot->prefix, temporary, path, keepGoing, context);
+    PlatformFree(temporary);
+    snapshot->prefix.replaying = false;
     return status;
 }

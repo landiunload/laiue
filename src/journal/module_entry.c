@@ -9,6 +9,9 @@ static const LaiueJournalServiceV1 service = {
     .sequence = LaiueJournalSequence,
     .append = LaiueJournalAppend,
     .replay = LaiueJournalReplay,
+    .capture = LaiueJournalCapture,
+    .copySnapshot = LaiueJournalCopySnapshot,
+    .releaseSnapshot = LaiueJournalReleaseSnapshot,
 };
 
 typedef struct JournalModuleState

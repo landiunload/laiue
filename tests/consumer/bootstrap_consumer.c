@@ -17,6 +17,22 @@
 #include "kv/kv_service.h"
 #include "task/task_service.h"
 
+static bool StoreMatches(const LaiueKvServiceV1 *kv, const LaiueJournalServiceV1 *journal,
+                         const char *path, uint64_t sequence, const LaiueKvMutation *expected)
+{
+    LaiueKv *store = NULL;
+    if (kv->open(journal, path, sequence, &store) != LAIUE_JOURNAL_OK)
+        return false;
+    LaiueKvSlice value;
+    uint64_t version;
+    const bool matches = kv->sequence(store) == sequence &&
+                         kv->get(store, expected->key, &value, &version) == LAIUE_JOURNAL_OK &&
+                         version == sequence && value.size == expected->value.size && value.data &&
+                         memcmp(value.data, expected->value.data, value.size) == 0;
+    kv->close(store);
+    return matches;
+}
+
 static int CheckStore(const LaiueJournalServiceV1 *journal)
 {
     LaiueModuleHost *owner = NULL;
@@ -33,16 +49,33 @@ static int CheckStore(const LaiueJournalServiceV1 *journal)
     {
         const LaiueKvMutation insert = {LAIUE_KV_INSERT, {"key", 3u}, {"value", 5u}, 0u};
         const uint32_t written = kv->commit(store, 0u, &insert, 1u);
+#if defined(LAIUE_KV_SERVICE_V1_BASE_SIZE)
+        const char *backup = "consumer.snapshot.kv";
+        const LaiueKvMutation update = {LAIUE_KV_UPDATE, insert.key, {"new", 3u}, 1u};
+        LaiueJournalSnapshot *snapshot = NULL;
+        const bool updated = written == LAIUE_JOURNAL_OK && kv->structSize >= sizeof(*kv) &&
+                             journal->structSize >= sizeof(*journal) && kv->capture &&
+                             journal->copySnapshot && journal->releaseSnapshot &&
+                             kv->capture(store, 1u, &snapshot) == LAIUE_JOURNAL_OK && snapshot &&
+                             kv->commit(store, 1u, &update, 1u) == LAIUE_JOURNAL_OK;
         kv->close(store);
-        if (written == LAIUE_JOURNAL_OK && kv->open(journal, path, 1u, &store) == LAIUE_JOURNAL_OK)
+        const bool copied =
+            updated && journal->copySnapshot(snapshot, backup, NULL, NULL) == LAIUE_JOURNAL_OK;
+        if (snapshot)
+            journal->releaseSnapshot(snapshot);
+        if (copied)
         {
-            LaiueKvSlice value;
-            uint64_t version;
-            if (kv->get(store, insert.key, &value, &version) == LAIUE_JOURNAL_OK && version == 1u &&
-                value.size == 5u && memcmp(value.data, "value", 5u) == 0)
+            if (StoreMatches(kv, journal, backup, 1u, &insert) &&
+                StoreMatches(kv, journal, path, 2u, &update))
                 result = 0;
-            kv->close(store);
+            if (remove(backup) != 0)
+                result = 38;
         }
+#else
+        kv->close(store);
+        if (written == LAIUE_JOURNAL_OK && StoreMatches(kv, journal, path, 1u, &insert))
+            result = 0;
+#endif
         if (remove(path) != 0)
             result = 38;
     }

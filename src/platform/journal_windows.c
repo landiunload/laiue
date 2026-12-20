@@ -111,5 +111,65 @@ bool PlatformJournalSync(PlatformJournalFile *file)
 void PlatformJournalClose(PlatformJournalFile *file)
 {
     if (file != NULL)
+    {
         PlatformFileClose(&file->stream);
+        if (file->retained)
+        {
+            CloseHandle((HANDLE)file->retained);
+            file->retained = 0u;
+        }
+    }
+}
+
+bool PlatformJournalRetain(PlatformJournalFile *file, PlatformJournalFile *reader)
+{
+    HANDLE handle;
+    HANDLE process = GetCurrentProcess();
+    if (!DuplicateHandle(process, (HANDLE)file->stream.opaque[0], process, &handle,
+                         FILE_GENERIC_READ, FALSE, 0))
+        return false;
+    reader->retained = (uintptr_t)handle;
+    return true;
+}
+
+bool PlatformJournalRead(PlatformJournalFile *file, uint64_t offset, void *data, uint32_t bytes)
+{
+    if (!file)
+        return false;
+    /* DuplicateHandle pins the writer lock but shares the cursor. Open an
+     * independent cursor lazily on the copy thread, never on the owner. */
+    if (!file->stream.opaque[0] && file->retained)
+    {
+        HANDLE handle = ReOpenFile((HANDLE)file->retained, GENERIC_READ,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_SEQUENTIAL_SCAN);
+        if (handle == INVALID_HANDLE_VALUE)
+            return false;
+        file->stream.opaque[0] = (uintptr_t)handle;
+    }
+    uint32_t count = 0u;
+    return PlatformFileReadAt(&file->stream, offset, data, bytes, &count) && count == bytes;
+}
+
+uint32_t PlatformJournalPublish(const char *temporary, const char *path)
+{
+    /* Two paths would exceed a stack page in the CRT-free build. */
+    wchar_t *from =
+        PlatformAllocate((size_t)LAIUE_PLATFORM_PATH_CAPACITY * 2u * sizeof(*from), false);
+    if (!from)
+        return PLATFORM_JOURNAL_ERROR;
+    wchar_t *to = from + LAIUE_PLATFORM_PATH_CAPACITY;
+    uint32_t status = PLATFORM_JOURNAL_ERROR;
+    if (LocalPath(temporary, from) && LocalPath(path, to))
+    {
+        if (MoveFileExW(from, to, MOVEFILE_WRITE_THROUGH))
+            status = PLATFORM_JOURNAL_OK;
+        else
+        {
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)
+                status = PLATFORM_JOURNAL_EXISTS;
+        }
+    }
+    PlatformFree(from);
+    return status;
 }

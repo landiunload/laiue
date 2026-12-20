@@ -54,3 +54,8 @@ LAIUE_KV_API uint32_t LaiueKvVisit(LaiueKv *store, LaiueKvSlice prefix, LaiueKvV
  * On success every changed key gets the same new commit number. */
 LAIUE_KV_API uint32_t LaiueKvCommit(LaiueKv *store, uint64_t expectedCommit,
                                     const LaiueKvMutation *changes, uint32_t count);
+
+/* On the store owner, capture exactly expectedCommit. Use copySnapshot and
+ * releaseSnapshot from the same journal provider that opened the store. */
+LAIUE_KV_API uint32_t LaiueKvCapture(LaiueKv *store, uint64_t expectedCommit,
+                                     LaiueJournalSnapshot **out);
