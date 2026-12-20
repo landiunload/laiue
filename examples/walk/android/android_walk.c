@@ -9,7 +9,7 @@
 #include "world/world_service.h"
 #include "scene/scene_service.h"
 #include "scene/math_service.h"
-#include "../walk_gameplay.h"
+#include "../walk_simulation.h"
 #include "walk_runtime.h"
 #include "../walk_math.h"
 #include "touch_controls.h"
@@ -58,7 +58,20 @@ struct AndroidWalkState
 {
     struct android_app *app;
     LaiueModuleHost *host;
+    /* Only the simulation worker may touch game while stepping. Lifecycle,
+     * touch and presentation use their own state, including on surface loss. */
     WalkGameplay game;
+    WalkSimulation *simulation;
+    bool stepping;
+    bool gameReady;
+    bool ragdollReady;
+    bool resetPending;
+    bool firstPerson;
+    uint8_t material;
+    bool cameraReady;
+    float snapshotAspect;
+    float presentedAspect;
+    bool ragdollMeshReady;
     WalkGameplayServices gameServices;
     WalkGameplaySpatialSnapshot spatial;
     const LaiueMesherServiceV1 *mesher;
@@ -102,6 +115,7 @@ struct AndroidWalkState
     bool placePending;
     bool keyDown[10];
     double lastTime;
+    double batchStarted;
     double accumulator;
     int32_t width;
     int32_t height;
@@ -375,7 +389,10 @@ static void AndroidClearTouchState(AndroidWalkState *state)
     state->jumpPending = false;
     state->breakPending = false;
     state->placePending = false;
-    WalkGameplayResetInput(&state->game);
+    if (state->stepping)
+        state->resetPending = true;
+    else
+        WalkGameplayResetInput(&state->game);
 }
 
 static uint32_t AndroidLoadModules(AndroidWalkState *state)
@@ -749,7 +766,7 @@ static bool AndroidReadAsset(void *context, const char *assetPath, uint8_t **out
 
 static bool AndroidCreateRagdollBuffer(AndroidWalkState *state)
 {
-    if (state == NULL || !state->game.ragdollReady || state->ragdollBuffer != 0u)
+    if (state == NULL || !state->ragdollReady || state->ragdollBuffer != 0u)
         return false;
     state->ragdollVisualScratch =
         (WalkRagdollVisualScratch *)PlatformAllocate(sizeof(*state->ragdollVisualScratch), false);
@@ -804,6 +821,8 @@ static void AndroidDestroyDevice(AndroidWalkState *state)
     state->windowReady = false;
     state->running = false;
     state->touchUiReady = false;
+    state->cameraReady = false;
+    state->ragdollMeshReady = false;
     AndroidClearTouchState(state);
     memset(state->keyDown, 0, sizeof(state->keyDown));
     state->accumulator = 0.0;
@@ -824,13 +843,13 @@ static bool AndroidUpdateCamera(AndroidWalkState *state, int32_t width, int32_t 
 
 static void AndroidCreateDevice(AndroidWalkState *state)
 {
-    if (state != NULL && (state->failed || state->game.failed))
+    if (state != NULL && state->failed)
     {
         AndroidDestroyDevice(state);
         return;
     }
-    if (state == NULL || !state->game.initialized || state->app == NULL ||
-        state->app->window == NULL || state->graphics == NULL ||
+    if (state == NULL || !state->gameReady || state->app == NULL || state->app->window == NULL ||
+        state->graphics == NULL ||
         !AndroidFieldPresent(state->graphicsServiceSize, state->graphics->structSize,
                              offsetof(LaiueGraphicsDeviceServiceV2, destroyDevice),
                              sizeof(state->graphics->destroyDevice)) ||
@@ -871,12 +890,13 @@ static void AndroidCreateDevice(AndroidWalkState *state)
         return;
     }
     state->windowReady = true;
-    state->running = state->focused && !state->failed && !state->game.failed;
+    state->running = state->focused;
     state->width = width;
     state->height = height;
     state->lastTime = PlatformMonotonicSeconds();
-    (void)AndroidUpdateCamera(state, width, height);
-    if (state->failed || state->game.failed)
+    if (!state->stepping)
+        state->cameraReady = AndroidUpdateCamera(state, width, height);
+    if (state->failed)
     {
         AndroidDestroyDevice(state);
         return;
@@ -886,24 +906,29 @@ static void AndroidCreateDevice(AndroidWalkState *state)
     if (!WalkVisualsCreateFarTerrainBuffer(state->device, &state->farTerrainBuffer))
         AndroidLog(state, ANDROID_LOG_WARN, "far terrain LOD buffer unavailable");
     state->chunksReady = WalkVisualsCreateChunkSet(state->mesher, &state->chunkSet);
-    int64_t chunkCenter[3] = {0, 0, 0};
-    if (state->chunksReady && AndroidGetChunkCoordinates(state, chunkCenter))
-        state->chunksReady =
-            WalkVisualsUpdateChunkSet(state->device, state->mesher, &state->chunkSet,
-                                      AndroidReadVisualBlock, state, chunkCenter);
-    else
-        state->chunksReady = false;
-    if (!AndroidGameplayHealthy(state, "chunk_initialize_provider"))
+    /* A new swapchain cannot reuse the previous scene's GPU handles. If
+     * the worker is busy, show controls alone until the next publication. */
+    if (!state->stepping)
     {
-        AndroidDestroyDevice(state);
-        return;
+        int64_t chunkCenter[3] = {0, 0, 0};
+        if (state->chunksReady && AndroidGetChunkCoordinates(state, chunkCenter))
+            state->chunksReady =
+                WalkVisualsUpdateChunkSet(state->device, state->mesher, &state->chunkSet,
+                                          AndroidReadVisualBlock, state, chunkCenter);
+        else
+            state->chunksReady = false;
+        if (!AndroidGameplayHealthy(state, "chunk_initialize_provider"))
+        {
+            AndroidDestroyDevice(state);
+            return;
+        }
     }
     if (!state->chunksReady)
     {
         AndroidLog(state, ANDROID_LOG_INFO, "voxel chunk mesher unavailable; using far terrain");
         AndroidScenarioFail(state, "chunk_initialize");
     }
-    if (state->chunksReady)
+    if (state->chunksReady && !state->stepping)
     {
         LaiueGraphicsDrawItemV2 initialDraws[WALK_VISUAL_CHUNK_DRAW_COUNT];
         const uint32_t initialDrawCount =
@@ -914,7 +939,7 @@ static void AndroidCreateDevice(AndroidWalkState *state)
                             initialDrawCount, state->terrainTextures[0] != 0u,
                             state->terrainTextures[1] != 0u, state->terrainTextures[2] != 0u);
     }
-    if (state->game.ragdollReady && !AndroidCreateRagdollBuffer(state))
+    if (state->ragdollReady && !AndroidCreateRagdollBuffer(state))
         AndroidLog(state, ANDROID_LOG_WARN, "ragdoll mesh buffer unavailable");
 
     /* The renderer only records UI quads after a font atlas has been
@@ -997,14 +1022,12 @@ static int32_t AndroidHandleInput(struct android_app *app, AInputEvent *event)
         {
             if (keyCode == AKEYCODE_V)
             {
-                (void)WalkGameplaySetView(&state->game, !state->game.firstPerson,
-                                          state->game.selectedMaterial);
+                state->firstPerson = !state->firstPerson;
                 return 1;
             }
             if (keyCode >= AKEYCODE_1 && keyCode <= AKEYCODE_3)
             {
-                (void)WalkGameplaySetView(&state->game, state->game.firstPerson,
-                                          (uint8_t)(keyCode - AKEYCODE_1 + 1));
+                state->material = (uint8_t)(keyCode - AKEYCODE_1 + 1);
                 return 1;
             }
         }
@@ -1064,8 +1087,7 @@ static int32_t AndroidHandleInput(struct android_app *app, AInputEvent *event)
         if (AndroidTouchInsideCircle(x, y, actionCenters[0][0], actionCenters[0][1],
                                      actionRadius * 1.25f))
         {
-            (void)WalkGameplaySetView(&state->game, !state->game.firstPerson,
-                                      state->game.selectedMaterial);
+            state->firstPerson = !state->firstPerson;
         }
         else if (AndroidTouchInsideCircle(x, y, actionCenters[1][0], actionCenters[1][1],
                                           actionRadius * 1.25f))
@@ -1220,8 +1242,7 @@ static void AndroidHandleCommand(struct android_app *app, int32_t command)
         if (state->windowReady)
         {
             AndroidResetInputClock(state);
-            state->running = state->game.initialized && !state->game.failed && !state->failed &&
-                             !state->scenarioFailed;
+            state->running = state->gameReady && !state->failed && !state->scenarioFailed;
         }
         break;
     case APP_CMD_LOST_FOCUS:
@@ -1252,6 +1273,42 @@ static void AndroidHandleCommand(struct android_app *app, int32_t command)
     }
 }
 
+static bool AndroidPresentCamera(AndroidWalkState *state, float aspect)
+{
+    if (state->device == NULL ||
+        !AndroidFieldPresent(state->device->structSize, state->device->structSize,
+                             offsetof(LaiueGraphicsDeviceV2, setCamera),
+                             sizeof(state->device->setCamera)) ||
+        state->device->setCamera == NULL)
+    {
+        state->failed = true;
+        state->running = false;
+        AndroidLog(state, ANDROID_LOG_ERROR, "graphics camera callback unavailable");
+        AndroidScenarioFail(state, "set_camera_unavailable");
+        return false;
+    }
+    LaiueGraphicsCameraV2 camera = {.structSize = sizeof(camera)};
+    memcpy(camera.viewProjection, state->spatial.viewProjection, sizeof(camera.viewProjection));
+    /* The vertical FOV is fixed. Adjust the clip X column from the last
+     * complete view-projection, never from a previously scaled copy. */
+    if (state->snapshotAspect != aspect)
+    {
+        const float scale = state->snapshotAspect / aspect;
+        for (unsigned index = 0u; index < 16u; index += 4u)
+            camera.viewProjection[index] *= scale;
+    }
+    if (state->device->setCamera(state->device, &camera) == 0u)
+    {
+        state->failed = true;
+        state->running = false;
+        AndroidLog(state, ANDROID_LOG_ERROR, "graphics camera submission failed");
+        AndroidScenarioFail(state, "set_camera");
+        return false;
+    }
+    state->presentedAspect = aspect;
+    return true;
+}
+
 static bool AndroidUpdateCamera(AndroidWalkState *state, int32_t width, int32_t height)
 {
     if (state == NULL || width <= 0 || height <= 0)
@@ -1273,29 +1330,8 @@ static bool AndroidUpdateCamera(AndroidWalkState *state, int32_t width, int32_t 
         AndroidScenarioFail(state, "required_camera");
         return false;
     }
-    if (state->device == NULL ||
-        !AndroidFieldPresent(state->device->structSize, state->device->structSize,
-                             offsetof(LaiueGraphicsDeviceV2, setCamera),
-                             sizeof(state->device->setCamera)) ||
-        state->device->setCamera == NULL)
-    {
-        state->failed = true;
-        state->running = false;
-        AndroidLog(state, ANDROID_LOG_ERROR, "graphics camera callback unavailable");
-        AndroidScenarioFail(state, "set_camera_unavailable");
-        return false;
-    }
-    LaiueGraphicsCameraV2 camera = {.structSize = sizeof(camera)};
-    memcpy(camera.viewProjection, state->spatial.viewProjection, sizeof(camera.viewProjection));
-    if (state->device->setCamera(state->device, &camera) == 0u)
-    {
-        state->failed = true;
-        state->running = false;
-        AndroidLog(state, ANDROID_LOG_ERROR, "graphics camera submission failed");
-        AndroidScenarioFail(state, "set_camera");
-        return false;
-    }
-    return true;
+    state->snapshotAspect = (float)width / (float)height;
+    return AndroidPresentCamera(state, state->snapshotAspect);
 }
 
 static LaiueGraphicsUiQuadV1 AndroidTouchQuad(float x0, float y0, float x1, float y1,
@@ -1386,8 +1422,7 @@ static void AndroidSubmitTouchUi(AndroidWalkState *state, int32_t width, int32_t
     float actionCenters[3][2];
     float actionRadius = 0.0f;
     AndroidTouchActionLayout(state, actionCenters, &actionRadius);
-    const uint32_t viewColor =
-        state->game.firstPerson ? UINT32_C(0xE047B3FF) : UINT32_C(0x90425A70);
+    const uint32_t viewColor = state->firstPerson ? UINT32_C(0xE047B3FF) : UINT32_C(0x90425A70);
     quads[quadCount++] =
         AndroidTouchQuad(actionCenters[0][0] - actionRadius, actionCenters[0][1] - actionRadius,
                          actionCenters[0][0] + actionRadius, actionCenters[0][1] + actionRadius,
@@ -1410,10 +1445,86 @@ static void AndroidSubmitTouchUi(AndroidWalkState *state, int32_t width, int32_t
         state->touchUiReady = false;
 }
 
+/* Called only while android_main owns the game. Keep GPU buffers and the
+ * corresponding camera/origin intact while presenting a previous tick. */
+static void AndroidPrepareScene(AndroidWalkState *state, int32_t width, int32_t height)
+{
+    state->cameraReady = AndroidUpdateCamera(state, width, height);
+    if (state->failed || state->game.failed)
+    {
+        state->running = false;
+        return;
+    }
+    if ((state->game.pendingPulses & (WALK_GAMEPLAY_PULSE_BREAK | WALK_GAMEPLAY_PULSE_PLACE)) != 0u)
+    {
+        WalkGameplayEditResult edits = {0};
+        const WalkGameplayStatus edited = WalkGameplayEdit(&state->game, &state->spatial, &edits);
+        bool changed = false;
+        for (uint32_t index = 0u; index < edits.count; ++index)
+        {
+            const WalkGameplayEditItem *item = &edits.items[index];
+            if (item->changed)
+            {
+                WalkVisualsInvalidateBlock(&state->chunkSet, state->device, item->coordinate.x,
+                                           item->coordinate.y, item->coordinate.z);
+                changed = true;
+            }
+            if (state->scenarioEnabled)
+            {
+                if (item->place)
+                    state->scenarioPlaces += item->changed ? 1u : 0u;
+                else
+                    state->scenarioBreaks += item->changed ? 1u : 0u;
+                if (!item->changed || item->status != WALK_GAMEPLAY_OK)
+                    AndroidScenarioFail(state, item->place ? "place_readback" : "break_readback");
+            }
+        }
+        if (edited != WALK_GAMEPLAY_OK && state->scenarioEnabled)
+            AndroidScenarioFail(state, "edit");
+        else if (edited != WALK_GAMEPLAY_OK && edited != WALK_GAMEPLAY_UNSUPPORTED)
+            AndroidLog(state, ANDROID_LOG_INFO, "shared block edit unavailable this frame");
+        if (changed)
+            state->cameraReady = AndroidUpdateCamera(state, width, height);
+    }
+    if (state->failed || state->game.failed)
+    {
+        state->running = false;
+        return;
+    }
+    if (state->chunkFrameInvalid)
+    {
+        WalkVisualsInvalidateChunkSet(state->device, &state->chunkSet);
+        state->chunkFrameInvalid = false;
+    }
+    int64_t chunkCenter[3] = {0, 0, 0};
+    if (state->chunksReady)
+    {
+        if (!AndroidGetChunkCoordinates(state, chunkCenter))
+        {
+            state->failed = true;
+            state->running = false;
+            AndroidLog(state, ANDROID_LOG_ERROR, "shared chunk origin failed");
+            AndroidScenarioFail(state, "chunk_origin");
+            return;
+        }
+        if (!WalkVisualsUpdateChunkSet(state->device, state->mesher, &state->chunkSet,
+                                       AndroidReadVisualBlock, state, chunkCenter))
+        {
+            state->failed = true;
+            state->running = false;
+            AndroidLog(state, ANDROID_LOG_ERROR, "voxel chunk rebuild failed");
+            AndroidScenarioFail(state, "chunk_rebuild");
+            return;
+        }
+    }
+    if (!AndroidGameplayHealthy(state, "chunk_rebuild_provider"))
+        return;
+    state->ragdollMeshReady = !state->game.firstPerson && AndroidUpdateRagdollBuffer(state);
+}
+
 static void AndroidStep(AndroidWalkState *state)
 {
-    if (state == NULL || !state->windowReady || !state->game.initialized || state->failed ||
-        state->game.failed)
+    if (state == NULL || !state->windowReady || !state->gameReady || state->failed)
         return;
     const double now = PlatformMonotonicSeconds();
     double elapsed = state->lastTime == 0.0 ? 0.0 : now - state->lastTime;
@@ -1428,7 +1539,7 @@ static void AndroidStep(AndroidWalkState *state)
         state->accumulator = 0.0;
     const double fixedStep = 1.0 / (double)LAIUE_CHARACTER_TICK_HZ;
     uint32_t ticks = 0u;
-    if (!state->scenarioEnabled)
+    if (!state->scenarioEnabled && !state->stepping)
     {
         const WalkGameplayStatus oriented =
             WalkGameplayOrient(&state->game, state->lookDeltaX * 0.0025f,
@@ -1450,6 +1561,8 @@ static void AndroidStep(AndroidWalkState *state)
             input.forward = state->joystickY;
         }
         if (oriented != WALK_GAMEPLAY_OK ||
+            WalkGameplaySetView(&state->game, state->firstPerson, state->material) !=
+                WALK_GAMEPLAY_OK ||
             WalkGameplaySubmitInput(&state->game, &input) != WALK_GAMEPLAY_OK)
         {
             AndroidLog(state, ANDROID_LOG_ERROR, "shared gameplay rejected native input");
@@ -1460,11 +1573,18 @@ static void AndroidStep(AndroidWalkState *state)
         state->breakPending = false;
         state->placePending = false;
     }
-    while (state->game.initialized && state->accumulator >= fixedStep && ticks < 8u &&
+    while (!state->stepping && state->accumulator >= fixedStep && ticks < 8u &&
            (!state->scenarioEnabled ||
             (!state->scenarioCapturePending && !state->scenarioCaptureWaiting &&
              !state->scenarioFinished && !state->scenarioFailed)))
     {
+        if (state->simulation != NULL)
+        {
+            /* The batch starts once the current GPU buffers are complete. */
+            state->accumulator -= fixedStep;
+            ++ticks;
+            continue;
+        }
         WalkScenarioInput scenarioInput = {0};
         if (state->scenarioEnabled)
         {
@@ -1488,6 +1608,7 @@ static void AndroidStep(AndroidWalkState *state)
                 break;
             }
             state->sprintToggled = input.sprint;
+            state->firstPerson = state->game.firstPerson;
             if (scenarioInput.jump != 0u)
             {
                 WalkGameplaySpatialSnapshot spatial;
@@ -1509,6 +1630,7 @@ static void AndroidStep(AndroidWalkState *state)
                                 "shared gameplay step failed status=%u humanoid_stage=%u",
                                 (uint32_t)stepped, (uint32_t)stepResult.humanoidFailure);
             state->running = false;
+            state->failed = true;
             AndroidScenarioFail(state, "gameplay_step");
             break;
         }
@@ -1558,84 +1680,36 @@ static void AndroidStep(AndroidWalkState *state)
         }
         if (width > 0 && height > 0)
         {
-            bool cameraReady = AndroidUpdateCamera(state, width, height);
-            if (state->failed || state->game.failed)
-                return;
-            if ((state->game.pendingPulses &
-                 (WALK_GAMEPLAY_PULSE_BREAK | WALK_GAMEPLAY_PULSE_PLACE)) != 0u)
+            if (!state->stepping)
             {
-                WalkGameplayEditResult edits = {0};
-                const WalkGameplayStatus edited =
-                    WalkGameplayEdit(&state->game, &state->spatial, &edits);
-                bool changed = false;
-                for (uint32_t index = 0u; index < edits.count; ++index)
-                {
-                    const WalkGameplayEditItem *item = &edits.items[index];
-                    if (item->changed)
-                    {
-                        WalkVisualsInvalidateBlock(&state->chunkSet, state->device,
-                                                   item->coordinate.x, item->coordinate.y,
-                                                   item->coordinate.z);
-                        changed = true;
-                    }
-                    if (state->scenarioEnabled)
-                    {
-                        if (item->place)
-                            state->scenarioPlaces += item->changed ? 1u : 0u;
-                        else
-                            state->scenarioBreaks += item->changed ? 1u : 0u;
-                        if (!item->changed || item->status != WALK_GAMEPLAY_OK)
-                            AndroidScenarioFail(state,
-                                                item->place ? "place_readback" : "break_readback");
-                    }
-                }
-                if (edited != WALK_GAMEPLAY_OK && state->scenarioEnabled)
-                    AndroidScenarioFail(state, "edit");
-                else if (edited != WALK_GAMEPLAY_OK && edited != WALK_GAMEPLAY_UNSUPPORTED)
-                    AndroidLog(state, ANDROID_LOG_INFO, "shared block edit unavailable this frame");
-                if (changed)
-                    cameraReady = AndroidUpdateCamera(state, width, height);
-            }
-            if (state->failed || state->game.failed)
-            {
-                state->running = false;
-                return;
-            }
-            if (state->chunkFrameInvalid)
-            {
-                WalkVisualsInvalidateChunkSet(state->device, &state->chunkSet);
-                state->chunkFrameInvalid = false;
-            }
-            int64_t chunkCenter[3] = {0, 0, 0};
-            if (state->chunksReady)
-            {
-                if (!AndroidGetChunkCoordinates(state, chunkCenter))
-                {
-                    state->failed = true;
-                    state->running = false;
-                    AndroidLog(state, ANDROID_LOG_ERROR, "shared chunk origin failed");
-                    AndroidScenarioFail(state, "chunk_origin");
+                AndroidPrepareScene(state, width, height);
+                if (state->failed || !state->running)
                     return;
-                }
-                if (!WalkVisualsUpdateChunkSet(state->device, state->mesher, &state->chunkSet,
-                                               AndroidReadVisualBlock, state, chunkCenter))
+                if (state->simulation != NULL && ticks != 0u)
                 {
-                    state->failed = true;
-                    state->running = false;
-                    AndroidLog(state, ANDROID_LOG_ERROR, "voxel chunk rebuild failed");
-                    AndroidScenarioFail(state, "chunk_rebuild");
-                    return;
+                    if (!WalkSimulationStart(state->simulation, ticks))
+                    {
+                        AndroidLog(state, ANDROID_LOG_ERROR, "simulation batch rejected");
+                        state->failed = true;
+                        state->running = false;
+                        return;
+                    }
+                    state->stepping = true;
+                    state->batchStarted = now;
                 }
             }
-            if (!AndroidGameplayHealthy(state, "chunk_rebuild_provider"))
-                return;
-            const bool ragdollMeshReady = AndroidUpdateRagdollBuffer(state);
+            else if (state->cameraReady)
+            {
+                const float aspect = (float)width / (float)height;
+                if (state->presentedAspect != aspect && !AndroidPresentCamera(state, aspect))
+                    return;
+            }
             const uint32_t began =
                 state->device->beginFrame(state->device, (uint32_t)width, (uint32_t)height);
             uint32_t submitted = 1u;
             uint32_t sceneDrawCount = 0u;
-            if (began != 0u && cameraReady &&
-                (state->chunksReady || ragdollMeshReady || state->farTerrainBuffer != 0u) &&
+            if (began != 0u && state->cameraReady &&
+                (state->chunksReady || state->ragdollMeshReady || state->farTerrainBuffer != 0u) &&
                 AndroidFieldPresent(state->device->structSize, state->device->structSize,
                                     offsetof(LaiueGraphicsDeviceV2, submit),
                                     sizeof(state->device->submit)) &&
@@ -1650,7 +1724,7 @@ static void AndroidStep(AndroidWalkState *state)
                 drawIndex += WalkVisualsBuildChunkDraws(
                     &state->chunkSet, state->spatial.renderOriginBlock, state->terrainTextures,
                     state->terrainSampler, &draws[drawIndex]);
-                if (ragdollMeshReady && !state->game.firstPerson)
+                if (state->ragdollMeshReady)
                 {
                     draws[drawIndex] = (LaiueGraphicsDrawItemV2){
                         .structSize = sizeof(draws[drawIndex]),
@@ -1703,6 +1777,10 @@ static int AndroidPollTimeout(const AndroidWalkState *state)
 {
     if (state->running && state->windowReady && !AndroidSceneHeld(state))
         return 0;
+    /* A recovery dialog takes focus. Keep checking for a completed batch
+     * so its guard can dismiss the dialog even when no frames are drawn. */
+    if (state->stepping)
+        return 100;
     return state->scenarioCaptureWaiting ? 250 : -1;
 }
 
@@ -1774,6 +1852,19 @@ void android_main(struct android_app *app)
             AndroidLog(&state, ANDROID_LOG_ERROR, "shared gameplay initialization failed");
             AndroidScenarioFail(&state, "gameplay_init");
         }
+        else
+        {
+            state.gameReady = true;
+            state.firstPerson = state.game.firstPerson;
+            state.material = state.game.selectedMaterial;
+            state.ragdollReady = state.game.ragdollReady;
+            if (!state.scenarioEnabled)
+            {
+                state.simulation = WalkSimulationCreate(&state.game);
+                if (state.simulation == NULL)
+                    AndroidLog(&state, ANDROID_LOG_INFO, "running simulation inline");
+            }
+        }
     }
 
     volatile uint32_t *active = state.scenarioEnabled ? NULL : AndroidRescueFrame(app->activity);
@@ -1806,16 +1897,44 @@ void android_main(struct android_app *app)
             if (timeout == 0)
                 break;
         }
+        if (app->destroyRequested != 0)
+            break;
+        if (state.stepping)
+        {
+            bool frameChanged, failed;
+            if (WalkSimulationPoll(state.simulation, &frameChanged, &failed))
+            {
+                state.stepping = false;
+                if (active != NULL)
+                    PlatformAtomicStoreU32Release(active, 0u);
+                state.chunkFrameInvalid |= frameChanged;
+                /* Do not replay old jumps, edits or camera deltas when a
+                 * stalled worker recovers beyond the frame time clamp. */
+                if (PlatformMonotonicSeconds() - state.batchStarted > 0.25)
+                    AndroidResetInputClock(&state);
+                else if (state.resetPending)
+                    WalkGameplayResetInput(&state.game);
+                state.resetPending = false;
+                if (failed)
+                {
+                    AndroidLog(&state, ANDROID_LOG_ERROR, "background simulation failed");
+                    state.failed = true;
+                    state.running = false;
+                }
+            }
+        }
         if (state.running && state.windowReady && !AndroidSceneHeld(&state))
         {
-            if (active != NULL)
+            /* Keep one serial across repeated presentations. A responsive
+             * renderer must not hide a stalled gameplay batch. */
+            if (active != NULL && !state.stepping)
             {
                 if (++serial == 0u)
                     serial = 1u;
                 PlatformAtomicStoreU32Release(active, serial);
             }
             AndroidStep(&state);
-            if (active != NULL)
+            if (active != NULL && !state.stepping)
                 PlatformAtomicStoreU32Release(active, 0u);
         }
     }
@@ -1823,6 +1942,7 @@ void android_main(struct android_app *app)
     AndroidDestroyDevice(&state);
     PlatformFree(state.scenarioCpu);
     PlatformFree(state.scenarioGpu);
+    WalkSimulationDestroy(state.simulation);
     WalkGameplayRelease(&state.game);
     if (state.host != NULL)
     {
