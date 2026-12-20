@@ -137,10 +137,21 @@ endif()
 # application can therefore embed this static archive and choose an explicit
 # module graph at runtime. The existing `laiue::mod` target remains the
 # compatibility aggregate for old native mods.
-add_library(laiue_bootstrap STATIC
+# Reuse the exact same transport objects in both entry points. The
+# isolated client has no module host, artifact resolver or native mod loader.
+add_library(laiue_client_objects OBJECT
     src/modding/mod/application.c
-    src/modding/mod/application.h
-    src/modding/mod/worker.c
+    src/modding/mod/worker.c)
+target_include_directories(laiue_client_objects PRIVATE ${LAIUE_PUBLIC_INCLUDE_DIRECTORIES})
+target_link_libraries(laiue_client_objects PRIVATE
+    $<COMPILE_ONLY:laiue::build_options> laiue::platform_support)
+target_compile_definitions(laiue_client_objects PRIVATE LAIUE_STATIC=1)
+set_target_properties(laiue_client_objects PROPERTIES
+    POSITION_INDEPENDENT_CODE ON LAIUE_PORTABLE_ARCHIVE ON)
+
+add_library(laiue_bootstrap STATIC
+    $<TARGET_OBJECTS:laiue_client_objects>
+    src/modding/mod/service_direct.c
     src/modding/mod/module_worker.c
     src/modding/mod/worker.h
     src/modding/mod/module_api.h
@@ -154,27 +165,27 @@ add_library(laiue_bootstrap STATIC
     src/modding/mod/mod_internal.c
     src/modding/mod/mod_internal.h
     src/modding/mod/mod_types.h)
+if(LAIUE_ENABLE_SDK_INSTALL_RESOLVED)
+    add_library(laiue_isolated STATIC
+        $<TARGET_OBJECTS:laiue_client_objects>
+        src/modding/mod/service_isolated.c)
+    add_library(laiue::isolated ALIAS laiue_isolated)
+    target_compile_definitions(laiue_isolated INTERFACE LAIUE_ISOLATED=1)
+endif()
 add_library(laiue::bootstrap ALIAS laiue_bootstrap)
-target_include_directories(laiue_bootstrap
-    PUBLIC ${LAIUE_PUBLIC_INCLUDE_DIRECTORIES})
-# The engine's compile rules apply to the archive itself, but neither its
-# no-CRT link options nor its no-CRT memcpy/memset objects may reach the
-# application that links it: that application chooses its own C runtime.
-# Engine executables without a CRT get those objects from laiue_common.
-target_link_libraries(laiue_bootstrap
-    PRIVATE
-        $<COMPILE_ONLY:laiue::build_options>
-        laiue::platform_support)
-# Public, as in the SDK package: its consumers call these functions directly
-# from the static archive, not through a DLL import.
-target_compile_definitions(laiue_bootstrap PUBLIC LAIUE_STATIC=1)
 laiue_define_module_artifact_names(laiue_bootstrap)
-# An application links this archive with its own compiler, so it carries
-# ordinary machine code rather than LTO objects of the engine's compiler.
-set_target_properties(laiue_bootstrap PROPERTIES
-    EXPORT_NAME bootstrap
-    POSITION_INDEPENDENT_CODE ON
-    LAIUE_PORTABLE_ARCHIVE ON)
+# Consumers choose their own C runtime and compiler. Publish machine code
+# rather than LTO objects and keep the no-CRT options private.
+foreach(client IN ITEMS laiue_bootstrap laiue_isolated)
+    if(TARGET ${client})
+        target_include_directories(${client} PUBLIC ${LAIUE_PUBLIC_INCLUDE_DIRECTORIES})
+        target_link_libraries(${client} PRIVATE
+            $<COMPILE_ONLY:laiue::build_options> laiue::platform_support)
+        target_compile_definitions(${client} PUBLIC LAIUE_STATIC=1)
+        set_target_properties(${client} PROPERTIES
+            POSITION_INDEPENDENT_CODE ON LAIUE_PORTABLE_ARCHIVE ON)
+    endif()
+endforeach()
 
 # Public contracts for optional technology providers. These are intentionally
 # header-only interface targets: applications can compile a provider without
@@ -197,6 +208,14 @@ add_library(laiue_engine INTERFACE)
 add_library(laiue::engine ALIAS laiue_engine)
 target_link_libraries(laiue_engine INTERFACE ${LAIUE_RUNTIME_TARGETS})
 set_target_properties(laiue_engine PROPERTIES EXPORT_NAME engine)
+foreach(target IN ITEMS laiue_engine laiue_bootstrap ${LAIUE_RUNTIME_TARGETS})
+    set_property(TARGET ${target} PROPERTY INTERFACE_LAIUE_PROCESS_MODE DIRECT)
+    set_property(TARGET ${target} APPEND PROPERTY COMPATIBLE_INTERFACE_STRING LAIUE_PROCESS_MODE)
+endforeach()
+if(TARGET laiue_isolated)
+    set_property(TARGET laiue_isolated PROPERTY INTERFACE_LAIUE_PROCESS_MODE ISOLATED)
+    set_property(TARGET laiue_isolated APPEND PROPERTY COMPATIBLE_INTERFACE_STRING LAIUE_PROCESS_MODE)
+endif()
 
 # A static archive can hide unresolved references in object files that no
 # consumer happens to pull in.  Every external static profile therefore
@@ -252,7 +271,7 @@ endif()
 # implementation out of the public aggregate export. It is still staged with
 # the SDK and can be linked directly by applications built in the same
 # toolchain; the package export for the legacy aggregate remains unchanged.
-install(TARGETS laiue_bootstrap laiue_platform_support
+install(TARGETS laiue_bootstrap laiue_isolated laiue_platform_support
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Engine
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Engine
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Engine)
@@ -300,7 +319,7 @@ laiue_install_headers(laiue_content content
     assets/content/content_catalog.h assets/content/content_loader.h assets/content/content_format.h
     assets/content/content_service.h)
 laiue_install_headers(laiue_mod mod
-    modding/mod/application.h modding/mod/worker.h
+    modding/mod/application.h modding/mod/worker.h modding/mod/service.h
     modding/mod/mod.h modding/mod/mod_api.h modding/mod/mod_host.h
     modding/mod/mod_manifest.h modding/mod/mod_types.h modding/mod/module_api.h
     modding/mod/module_service.h modding/mod/module_manifest.h
@@ -405,7 +424,7 @@ add_custom_target(laiue_engine_bundle
         --prefix "${_laiue_bundle_directory}"
         --component Engine
         ${_laiue_bundle_strip_argument}
-    DEPENDS ${LAIUE_RUNTIME_TARGETS} laiue_bootstrap laiue_platform_support
+    DEPENDS ${LAIUE_RUNTIME_TARGETS} laiue_bootstrap laiue_isolated laiue_platform_support
     COMMAND_EXPAND_LISTS
     COMMENT "Staging the laiue engine SDK"
     VERBATIM)

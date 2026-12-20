@@ -1,7 +1,5 @@
-#include "mod/worker.h"
-
+#include "mod/worker_internal.h"
 #include "platform/system.h"
-#include "platform/worker.h"
 
 #include <string.h>
 
@@ -65,9 +63,10 @@ static bool ValidRequest(const void *input, uint32_t size, uint32_t timeoutMs, u
 #if !defined(LAIUE_NO_PROCESS_WORKER)
 /* One-shot and pooled calls share validation and replay semantics. The slot's
  * input may occupy result->bytes, so publish a reply only after the last try. */
-static LaiueWorkerStatus Execute(const wchar_t *executable, const void *input, uint32_t size,
-                                 uint32_t timeoutMs, uint32_t retries, LaiueWorkerResultV1 *result,
-                                 PlatformWorkerPacket *packet, PlatformWorkerSession **session)
+LaiueWorkerStatus LaiueWorkerExecute(const wchar_t *executable, const void *input, uint32_t size,
+                                     uint32_t timeoutMs, uint32_t retries,
+                                     LaiueWorkerResultV1 *result, PlatformWorkerPacket *packet,
+                                     PlatformWorkerSession **session)
 {
     LaiueWorkerStatus status;
     do
@@ -122,7 +121,7 @@ LaiueWorkerStatus LaiueWorkerRunV1(const wchar_t *executable, const void *input,
     if (packet == NULL)
         return LAIUE_WORKER_OUT_OF_MEMORY;
     const LaiueWorkerStatus status =
-        Execute(executable, input, size, timeoutMs, retries, result, packet, NULL);
+        LaiueWorkerExecute(executable, input, size, timeoutMs, retries, result, packet, NULL);
     PlatformFree(packet);
     return status;
 #endif
@@ -185,8 +184,8 @@ static uint32_t ProcessJobs(void *context)
         PlatformMutexUnlock(&pool->mutex);
 
         const LaiueWorkerStatus status =
-            Execute(pool->executable, job->result.bytes, job->size, job->timeoutMs, job->retries,
-                    &job->result, &worker->packet, &session);
+            LaiueWorkerExecute(pool->executable, job->result.bytes, job->size, job->timeoutMs,
+                               job->retries, &job->result, &worker->packet, &session);
 
         PlatformMutexLock(&pool->mutex);
         job->status = status;
