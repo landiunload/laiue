@@ -43,10 +43,23 @@ target_link_libraries(laiue_worker_consumer PRIVATE laiue::bootstrap)
 # Reuse the staged numeric provider in the same directory.
 add_dependencies(laiue_worker_consumer laiue_bootstrap_consumer)
 
+get_target_property(laiue_include_root laiue::bootstrap INTERFACE_INCLUDE_DIRECTORIES)
+add_library(laiue_fault SHARED fault_provider.c)
+target_compile_features(laiue_fault PRIVATE c_std_17)
+target_include_directories(laiue_fault PRIVATE "${laiue_include_root}")
+foreach(version IN ITEMS 1 2)
+    set(worker "laiue_fault_worker${version}")
+    add_executable(${worker} fault_worker.c)
+    target_compile_features(${worker} PRIVATE c_std_17)
+    target_compile_definitions(${worker} PRIVATE FAULT_ABI=${version})
+    target_link_libraries(${worker} PRIVATE laiue::bootstrap)
+    add_dependencies(${worker} laiue_fault)
+    add_dependencies(laiue_worker_consumer ${worker})
+endforeach()
+
 # Every installed header must compile on its own with the SDK include root, as
 # an application includes it. One generated source per header keeps a missing
 # include from hiding behind an earlier one.
-get_target_property(laiue_include_root laiue::bootstrap INTERFACE_INCLUDE_DIRECTORIES)
 file(GLOB_RECURSE laiue_public_headers RELATIVE "${laiue_include_root}"
     "${laiue_include_root}/*.h")
 if(NOT laiue_public_headers)

@@ -22,7 +22,7 @@ static FILE *Gate(const char *mode)
 }
 
 /* Run a real provider in the child. Faults happen while its host is live. */
-static uint32_t Parse(void *context, uint32_t attempt, uint8_t *bytes, uint32_t *size)
+static uint32_t Parse(const void *service, uint32_t attempt, uint8_t *bytes, uint32_t *size)
 {
     if (*size == 0u || *size == LAIUE_WORKER_CAPACITY)
         return 0u;
@@ -35,16 +35,11 @@ static uint32_t Parse(void *context, uint32_t attempt, uint8_t *bytes, uint32_t 
                 LaiueApplicationSleepMilliseconds(1u);
             fclose(gate);
         }
-        uint8_t *sequence = context;
-        bytes[0] = ++*sequence;
+        static uint8_t sequence;
+        bytes[0] = ++sequence;
         return 0u;
     }
-    LaiueModuleHost *host = NULL;
-    const LaiueDecimalServiceV1 *decimal = LaiueModuleOpenServiceV1(
-        "numeric", LAIUE_DECIMAL_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
-        sizeof(*decimal), &host, NULL);
-    if (!decimal)
-        return 1u;
+    const LaiueDecimalServiceV1 *decimal = service;
     if (bytes[0] == '!' || (bytes[0] == '?' && attempt == 1u))
     {
         bytes[0] = 0u;
@@ -58,7 +53,6 @@ static uint32_t Parse(void *context, uint32_t attempt, uint8_t *bytes, uint32_t 
     const uint32_t skip = bytes[0] == '?' ? 1u : 0u;
     const uint32_t valid =
         decimal->tryParseI64((const char *)bytes + skip, *size - skip, 2u, &value);
-    LaiueModuleHostDestroy(host);
     if (bytes[0] == '+')
     {
         *size = LAIUE_WORKER_CAPACITY + 1u;
@@ -158,22 +152,80 @@ static int TestParallelReplies(LaiueWorkerPool *pool)
     return 0;
 }
 
-int main(int argc, char **argv)
+static int ExpectCounter(LaiueWorkerPool *pool, uint64_t ticket, uint32_t expected,
+                         uint32_t attempts)
 {
-    uint8_t sequence = 0u;
-    if (argc > 1)
-        return LaiueWorkerServeV1(argc, argv, Parse, &sequence);
-    wchar_t path[LAIUE_APPLICATION_PATH_CAPACITY];
+    LaiueWorkerResultV1 result;
+    CHECK(LaiueWorkerPoolTakeV1(pool, ticket, 1u, &result) == LAIUE_WORKER_OK &&
+          result.code == 0u && result.size == sizeof(expected) && result.attempts == attempts &&
+          memcmp(result.bytes, &expected, sizeof(expected)) == 0);
+    return 0;
+}
+
+static int TestIsolation(const wchar_t *path)
+{
+    LaiueModuleHost *owner = NULL;
+    const LaiueDecimalServiceV1 *decimal = LaiueModuleOpenServiceV1(
+        "numeric", LAIUE_DECIMAL_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+        sizeof(*decimal), &owner, NULL);
+    int64_t value;
+    CHECK(decimal && decimal->tryParseI64("1.23", 4u, 2u, &value) && value == 123);
+    LaiueWorkerPool *a = NULL, *b = NULL;
+    CHECK(LaiueWorkerPoolCreateV1(path, 1u, 2u, &a) == LAIUE_WORKER_OK);
+    CHECK(LaiueWorkerPoolCreateV1(path, 1u, 1u, &b) == LAIUE_WORKER_OK);
+    uint64_t ticket, next;
+    CHECK(LaiueWorkerPoolSubmitV1(b, ".", 1u, WAIT_MS, 0u, &ticket) == LAIUE_WORKER_OK);
+    CHECK(!ExpectCounter(b, ticket, 1u, 1u));
+    CHECK(LaiueWorkerPoolSubmitV1(a, ".", 1u, WAIT_MS, 0u, &ticket) == LAIUE_WORKER_OK);
+    CHECK(!ExpectCounter(a, ticket, 1u, 1u));
+    CHECK(LaiueWorkerPoolSubmitV1(a, ".", 1u, WAIT_MS, 0u, &ticket) == LAIUE_WORKER_OK);
+    CHECK(!ExpectCounter(a, ticket, 2u, 1u));
+
+    CHECK(LaiueWorkerPoolSubmitV1(a, "!", 1u, WAIT_MS, 0u, &ticket) == LAIUE_WORKER_OK);
+    CHECK(LaiueWorkerPoolSubmitV1(a, ".", 1u, WAIT_MS, 0u, &next) == LAIUE_WORKER_OK);
+    LaiueWorkerResultV1 result;
+    CHECK(LaiueWorkerPoolTakeV1(a, ticket, 1u, &result) == LAIUE_WORKER_FAILED &&
+          result.attempts == 1u && !result.size && !result.code);
+    CHECK(!ExpectCounter(a, next, 1u, 1u));
+    CHECK(LaiueWorkerPoolSubmitV1(b, ".", 1u, WAIT_MS, 0u, &ticket) == LAIUE_WORKER_OK);
+    CHECK(!ExpectCounter(b, ticket, 2u, 1u));
+    CHECK(decimal->tryParseI64("4.56", 4u, 2u, &value) && value == 456);
+    CHECK(LaiueWorkerPoolSubmitV1(a, "?", 1u, WAIT_MS, 1u, &ticket) == LAIUE_WORKER_OK);
+    CHECK(!ExpectCounter(a, ticket, 1u, 2u));
+    LaiueWorkerPoolDestroyV1(a);
+    LaiueWorkerPoolDestroyV1(b);
+    LaiueModuleHostDestroy(owner);
+    return 0;
+}
+
+static int WorkerPath(wchar_t *path, const wchar_t *name)
+{
     CHECK(LaiueApplicationExecutableDirectory(path, LAIUE_APPLICATION_PATH_CAPACITY));
 #if defined(_WIN32)
-    static const wchar_t suffix[] = L"\\laiue_worker_consumer.exe";
+    static const wchar_t suffix[] = L".exe";
+    const wchar_t separator = L'\\';
 #else
-    static const wchar_t suffix[] = L"/laiue_worker_consumer";
+    static const wchar_t suffix[] = L"";
+    const wchar_t separator = L'/';
 #endif
     const size_t length = wcslen(path);
-    CHECK(length + sizeof(suffix) / sizeof(*suffix) <= LAIUE_APPLICATION_PATH_CAPACITY);
-    memcpy(path + length, suffix, sizeof(suffix));
+    const size_t count = wcslen(name);
+    CHECK(length + 1u + count + sizeof(suffix) / sizeof(*suffix) <=
+          LAIUE_APPLICATION_PATH_CAPACITY);
+    path[length] = separator;
+    memcpy(path + length + 1u, name, count * sizeof(*name));
+    memcpy(path + length + 1u + count, suffix, sizeof(suffix));
+    return 0;
+}
 
+int main(int argc, char **argv)
+{
+    if (argc > 1)
+        return LaiueWorkerServeServiceV1(argc, argv, "numeric", LAIUE_DECIMAL_SERVICE_NAME,
+                                         LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+                                         sizeof(LaiueDecimalServiceV1), Parse);
+    wchar_t path[LAIUE_APPLICATION_PATH_CAPACITY];
+    CHECK(!WorkerPath(path, L"laiue_worker_consumer"));
     LaiueWorkerResultV1 result;
     uint8_t full[LAIUE_WORKER_CAPACITY];
     for (uint32_t i = 0u; i < sizeof(full); ++i)
@@ -227,5 +279,9 @@ int main(int argc, char **argv)
     failed = TestParallelReplies(pool);
     LaiueWorkerPoolDestroyV1(pool);
     CHECK(!failed);
-    return 0;
+    CHECK(!WorkerPath(path, L"laiue_fault_worker2"));
+    CHECK(LaiueWorkerRunV1(path, "!", 1u, WAIT_MS, 1u, &result) == LAIUE_WORKER_OK &&
+          result.code == LAIUE_WORKER_SERVICE_UNAVAILABLE && !result.size && result.attempts == 1u);
+    CHECK(!WorkerPath(path, L"laiue_fault_worker1"));
+    return TestIsolation(path);
 }

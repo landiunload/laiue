@@ -281,6 +281,9 @@ uint32_t PlatformWorkerExchange(PlatformWorkerSession **session, const wchar_t *
          * abnormal exit or timeout permits retrying a request. */
         const uint32_t exitStatus =
             StopWorker(worker, status == PLATFORM_WORKER_FAILED ? WORKER_CLOSE_GRACE_MS : 0u);
+        /* A timeout is retryable only if we confirmed the previous exit. */
+        if (exitStatus == PLATFORM_WORKER_IO_ERROR)
+            return PLATFORM_WORKER_IO_ERROR;
         if (status == PLATFORM_WORKER_FAILED && exitStatus != PLATFORM_WORKER_FAILED)
             status = exitStatus == PLATFORM_WORKER_OK ? PLATFORM_WORKER_PROTOCOL : exitStatus;
     }
