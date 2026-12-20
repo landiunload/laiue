@@ -19,6 +19,9 @@ typedef struct LaiueHttpServiceV1
     const char *(*header)(const LaiueHttpServer *server, const char *name);
     bool (*replyTyped)(LaiueHttpServer *server, uint32_t status, uint32_t type, const void *body,
                        uint32_t size);
+    /* Optional tail. Check structSize before use with an earlier provider. */
+    LaiueHttpServer *(*openPool)(uint16_t port, uint32_t maxBodyBytes, uint32_t timeoutMs,
+                                 uint32_t maxClients, uint32_t flags);
 } LaiueHttpServiceV1;
 
 LAIUE_HTTP_API const LaiueHttpServiceV1 *LaiueHttpGetStaticServiceV1(void);

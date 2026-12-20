@@ -54,7 +54,7 @@ else()
             sha256.c
             sha256.h)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set_source_files_properties(worker_posix.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
+            set_source_files_properties(worker_posix.c http_io.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
         endif()
         find_package(Threads REQUIRED)
         if(APPLE)

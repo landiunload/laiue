@@ -11,6 +11,7 @@ static const LaiueHttpServiceV1 service = {
     .close = LaiueHttpClose,
     .header = LaiueHttpHeader,
     .replyTyped = LaiueHttpReplyTyped,
+    .openPool = LaiueHttpOpenPool,
 };
 
 typedef struct HttpModuleState

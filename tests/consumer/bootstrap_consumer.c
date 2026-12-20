@@ -46,7 +46,8 @@ static int CheckServices(void)
                                  sizeof(*http), &owner, &diagnostic);
     if (!http)
         return 33;
-    LaiueHttpServer *server = http->open(0u, 1024u, 1000u);
+    LaiueHttpServer *server =
+        http->openPool ? http->openPool(0u, 1024u, 1000u, 4u, LAIUE_HTTP_STRICT_BROWSER) : NULL;
     if (!server || !http->port(server) || !http->header || !http->replyTyped)
         result = 34;
     http->close(server);

@@ -1,8 +1,4 @@
-#if defined(__linux__)
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #define _DARWIN_C_SOURCE 1
 #endif
 
@@ -56,7 +52,7 @@ static bool Prepare(HttpSocket fd)
 #endif
 }
 
-bool PlatformHttpListen(PlatformHttpIo *io, uint16_t *port)
+bool PlatformHttpListen(PlatformHttpListener *io, uint16_t *port)
 {
 #if defined(_WIN32)
     WSADATA data;
@@ -85,7 +81,6 @@ bool PlatformHttpListen(PlatformHttpIo *io, uint16_t *port)
         getsockname(fd, (struct sockaddr *)&local, &length) != 0)
         goto fail;
     io->listener = (uintptr_t)fd;
-    io->client = (uintptr_t)NO_SOCKET;
     *port = ntohs(local.sin_port);
     return true;
 
@@ -98,15 +93,15 @@ fail:
     return false;
 }
 
-int32_t PlatformHttpAccept(PlatformHttpIo *io)
+int32_t PlatformHttpAccept(const PlatformHttpListener *source, PlatformHttpIo *io)
 {
     struct sockaddr_in peer = {0};
     AddressSize length = (AddressSize)sizeof(peer);
 #if defined(__linux__)
-    HttpSocket fd = accept4((HttpSocket)io->listener, (struct sockaddr *)&peer, &length,
+    HttpSocket fd = accept4((HttpSocket)source->listener, (struct sockaddr *)&peer, &length,
                             SOCK_NONBLOCK | SOCK_CLOEXEC);
 #else
-    HttpSocket fd = accept((HttpSocket)io->listener, (struct sockaddr *)&peer, &length);
+    HttpSocket fd = accept((HttpSocket)source->listener, (struct sockaddr *)&peer, &length);
 #endif
     if (fd == NO_SOCKET)
         return NoProgress() ? 0 : -1;
@@ -155,9 +150,8 @@ void PlatformHttpDisconnect(PlatformHttpIo *io)
     }
 }
 
-void PlatformHttpClose(PlatformHttpIo *io)
+void PlatformHttpClose(PlatformHttpListener *io)
 {
-    PlatformHttpDisconnect(io);
     CloseSocket((HttpSocket)io->listener);
 #if defined(_WIN32)
     WSACleanup();

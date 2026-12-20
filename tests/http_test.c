@@ -126,7 +126,7 @@ static bool Contains(const char *data, uint32_t size, const char *fragment)
 }
 
 static void CheckReply(Client client, const char *code, const char *mime, const char *body,
-                       uint32_t size)
+                       uint32_t size, bool strict)
 {
     char data[1024];
     uint32_t n = 0u;
@@ -148,6 +148,16 @@ static void CheckReply(Client client, const char *code, const char *mime, const 
                Contains(data, n, "X-Content-Type-Options: nosniff\r\n") &&
                Contains(data, n, "Connection: close\r\n") && !Contains(data, n, "Access-Control-"),
            "response policy");
+    if (strict)
+        Expect(Contains(data, n,
+                        "\r\nContent-Security-Policy: default-src 'self'; "
+                        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n") &&
+                   Contains(data, n, "\r\nReferrer-Policy: no-referrer\r\n"),
+               "strict browser policy");
+    else
+        Expect(!Contains(data, n, "\r\nContent-Security-Policy:") &&
+                   !Contains(data, n, "\r\nReferrer-Policy:"),
+               "legacy response profile");
     Expect(n >= size + 4u && memcmp(data + n - size - 4u, "\r\n\r\n", 4u) == 0 &&
                (!size || memcmp(data + n - size, body, size) == 0),
            "body bytes");
@@ -159,13 +169,81 @@ static void Reject(LaiueHttpServer *server, const char *text, const char *code)
     Client client = Connect(server);
     Write(client, server, text);
     (void)Await(server, LAIUE_HTTP_REJECTED);
-    CheckReply(client, code, "Content-Length: 0\r\n", NULL, 0u);
+    CheckReply(client, code, "Content-Length: 0\r\n", NULL, 0u, false);
 }
 
 #define HOST "Host: 127.0.0.1:@\r\n"
 #define GET "GET /a?q=1 HTTP/1.1\r\n" HOST
 #define POST "POST /binary HTTP/1.1\r\n" HOST
 #define ORIGIN "Origin: http://127.0.0.1:@\r\n"
+
+static void TestPool(const LaiueHttpServiceV1 *api)
+{
+    Expect(api->openPool && !api->openPool(0, 0u, 100u, 0u, 0u) &&
+               !api->openPool(0, 0u, 100u, LAIUE_HTTP_MAX_CLIENTS + 1u, 0u) &&
+               !api->openPool(0, LAIUE_HTTP_MAX_BODY_BYTES / 2u + 1u, 100u, 2u, 0u) &&
+               !api->openPool(0, UINT32_MAX, 100u, 2u, 0u) &&
+               !api->openPool(0, 0u, 100u, 1u, LAIUE_HTTP_STRICT_BROWSER | 2u),
+           "pool limits and unknown flags");
+    LaiueHttpServer *server = LaiueHttpOpenPool(
+        0, LAIUE_HTTP_MAX_BODY_BYTES / LAIUE_HTTP_MAX_CLIENTS, 100u, LAIUE_HTTP_MAX_CLIENTS, 0u);
+    Expect(server != NULL, "inclusive pool limits");
+    api->close(server);
+
+    server = api->openPool(0, 4u, 1000u, 2u, LAIUE_HTTP_STRICT_BROWSER);
+    Expect(server != NULL, "two-slot pool");
+    LaiueHttpRequest request;
+    Client a = Connect(server);
+    Write(a, server, "G");
+    Expect(api->poll(server, &request) == LAIUE_HTTP_PENDING, "first partial client");
+    Client b = Connect(server);
+    Write(b, server, "P");
+    Expect(api->poll(server, &request) == LAIUE_HTTP_PENDING, "second partial client");
+    (void)Await(server, LAIUE_HTTP_TIMEOUT);
+    (void)Await(server, LAIUE_HTTP_TIMEOUT);
+    CLOSE_CLIENT(a);
+    CLOSE_CLIENT(b);
+
+    /* Reuse both expired slots. Completing the slower request must never
+     * replace a request still borrowed by the application. */
+    a = Connect(server);
+    Write(a, server, "G");
+    Expect(api->poll(server, &request) == LAIUE_HTTP_PENDING, "reused partial slot");
+    b = Connect(server);
+    Write(b, server, GET "X-Lab-Token: fast\r\n\r\n");
+    request = Await(server, LAIUE_HTTP_REQUEST);
+    Expect(Same(request.target, "/a?q=1") && Same(api->header(server, "X-Lab-Token"), "fast"),
+           "second client bypasses incomplete first header");
+    Write(a, server, "ET /slow HTTP/1.1\r\n" HOST "X-Lab-Token: slow\r\n\r\n");
+    LaiueHttpRequest held;
+    for (unsigned i = 0u; i < 3u; ++i)
+        Expect(api->poll(server, &held) == LAIUE_HTTP_REQUEST && held.target == request.target &&
+                   Same(request.target, "/a?q=1") &&
+                   Same(api->header(server, "X-Lab-Token"), "fast"),
+               "borrowed request held until reply");
+    Expect(api->replyTyped(server, 200u, LAIUE_HTTP_HTML, "OK", 2u), "pool HTML reply");
+    (void)Await(server, LAIUE_HTTP_SENT);
+    CheckReply(b, "HTTP/1.1 200 ", "text/html; charset=utf-8", "OK", 2u, true);
+
+    request = Await(server, LAIUE_HTTP_REQUEST);
+    Expect(Same(request.target, "/slow") && Same(api->header(server, "X-Lab-Token"), "slow"),
+           "slow client retained its partial header");
+    b = Connect(server);
+    Write(b, server, POST "Content-Length: 2\r\n\r\nxy");
+    Expect(api->poll(server, &held) == LAIUE_HTTP_REQUEST && held.target == request.target &&
+               Same(held.target, "/slow") && Same(api->header(server, "X-Lab-Token"), "slow"),
+           "borrowed request held until cancellation");
+    api->cancel(server);
+    CLOSE_CLIENT(a);
+    request = Await(server, LAIUE_HTTP_REQUEST);
+    Expect(request.method == LAIUE_HTTP_POST && request.size == 2u &&
+               !memcmp(request.body, "xy", 2u) && !api->header(server, "X-Lab-Token"),
+           "cancellation releases only the current request");
+    Expect(api->reply(server, 200u, request.body, request.size), "pool binary reply");
+    (void)Await(server, LAIUE_HTTP_SENT);
+    CheckReply(b, "HTTP/1.1 200 ", "application/octet-stream", "xy", 2u, true);
+    api->close(server);
+}
 
 LAIUE_TEST_ENTRY(HttpTestEntryPoint)
 {
@@ -206,7 +284,7 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
                !api->reply(server, 200u, NULL, 0u),
            "echo");
     (void)Await(server, LAIUE_HTTP_SENT);
-    CheckReply(client, "HTTP/1.1 200 ", "Content-Length: 4\r\n", binary, 4u);
+    CheckReply(client, "HTTP/1.1 200 ", "Content-Length: 4\r\n", binary, 4u, false);
 
     Reject(server, "GET / HTTP/1.1\r\nHost: localhost:@\r\n\r\n", "400");
     Reject(server, "GET / HTTP/1.1\r\n\r\n", "400");
@@ -227,7 +305,7 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
     memset(oversized, 'X', sizeof(oversized));
     WriteBytes(client, oversized, sizeof(oversized));
     (void)Await(server, LAIUE_HTTP_REJECTED);
-    CheckReply(client, "431", "Content-Length: 0\r\n", NULL, 0u);
+    CheckReply(client, "431", "Content-Length: 0\r\n", NULL, 0u, false);
 
     client = Connect(server);
     Write(client, server, POST "Content-Length: 2\r\n\r\n");
@@ -247,7 +325,7 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
                "GET");
         Expect(api->replyTyped(server, 200u, type, "{}", 2u), "typed response");
         (void)Await(server, LAIUE_HTTP_SENT);
-        CheckReply(client, types[type], "; charset=utf-8\r\n", "{}", 2u);
+        CheckReply(client, types[type], "; charset=utf-8\r\n", "{}", 2u, false);
     }
     api->close(server);
     server = api->open(0, 0u, 50u);
@@ -268,5 +346,6 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
     (void)Await(server, LAIUE_HTTP_REQUEST);
     api->close(server);
     CLOSE_CLIENT(client);
+    TestPool(api);
     LAIUE_TEST_SUCCESS();
 }

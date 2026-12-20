@@ -14,23 +14,34 @@ enum Phase
 
 #define MAX_FIELDS 64u
 
-struct LaiueHttpServer
+typedef struct Client
 {
+    const LaiueHttpServer *server;
     PlatformHttpIo io;
     LaiueHttpRequest request;
     uint64_t accepted;
-    uint32_t timeout;
-    uint32_t limit;
     uint32_t used;
     uint32_t headers;
     uint32_t sent;
     uint32_t completion;
-    uint16_t port;
     enum Phase phase;
     uint32_t fields;
     uint16_t names[MAX_FIELDS];
     uint16_t values[MAX_FIELDS];
     char *data;
+} Client;
+
+struct LaiueHttpServer
+{
+    PlatformHttpListener listener;
+    uint16_t port;
+    uint32_t timeout;
+    uint32_t limit;
+    uint32_t flags;
+    uint32_t count;
+    uint32_t next;
+    Client *current;
+    Client *clients;
 };
 
 /* Emit at most ten decimal digits. The runtime has no formatted I/O. */
@@ -50,22 +61,38 @@ static uint32_t Decimal(char *out, uint32_t value)
 
 LaiueHttpServer *LaiueHttpOpen(uint16_t port, uint32_t maxBodyBytes, uint32_t timeoutMs)
 {
-    if (maxBodyBytes > LAIUE_HTTP_MAX_BODY_BYTES || timeoutMs == 0u ||
-        timeoutMs > LAIUE_HTTP_MAX_TIMEOUT_MS)
+    return LaiueHttpOpenPool(port, maxBodyBytes, timeoutMs, 1u, 0u);
+}
+
+LaiueHttpServer *LaiueHttpOpenPool(uint16_t port, uint32_t maxBodyBytes, uint32_t timeoutMs,
+                                   uint32_t maxClients, uint32_t flags)
+{
+    if (!maxClients || maxClients > LAIUE_HTTP_MAX_CLIENTS ||
+        maxBodyBytes > LAIUE_HTTP_MAX_BODY_BYTES / maxClients || timeoutMs == 0u ||
+        timeoutMs > LAIUE_HTTP_MAX_TIMEOUT_MS || (flags & ~LAIUE_HTTP_STRICT_BROWSER))
         return NULL;
+    const size_t stride = LAIUE_HTTP_HEADER_BYTES + maxBodyBytes;
     LaiueHttpServer *server =
-        PlatformAllocate(sizeof(*server) + LAIUE_HTTP_HEADER_BYTES + maxBodyBytes, true);
-    if (server == NULL)
+        PlatformAllocate(sizeof(*server) + maxClients * (sizeof(Client) + stride), true);
+    if (!server)
         return NULL;
-    if (!PlatformHttpListen(&server->io, &port))
+    if (!PlatformHttpListen(&server->listener, &port))
     {
         PlatformFree(server);
         return NULL;
     }
-    server->data = (char *)(server + 1);
     server->port = port;
     server->timeout = timeoutMs;
     server->limit = maxBodyBytes;
+    server->flags = flags;
+    server->count = maxClients;
+    server->clients = (Client *)(server + 1);
+    char *data = (char *)(server->clients + maxClients);
+    for (uint32_t i = 0u; i < maxClients; ++i)
+    {
+        server->clients[i].server = server;
+        server->clients[i].data = data + i * stride;
+    }
     return server;
 }
 
@@ -74,26 +101,44 @@ uint16_t LaiueHttpPort(const LaiueHttpServer *server)
     return server != NULL ? server->port : 0u;
 }
 
+static void Disconnect(Client *s)
+{
+    if (s->phase != LISTENING)
+    {
+        PlatformHttpDisconnect(&s->io);
+        s->phase = LISTENING;
+        s->request = (LaiueHttpRequest){0};
+        s->used = 0u;
+        s->headers = 0u;
+        s->fields = 0u;
+    }
+}
+
+static void DisconnectAll(LaiueHttpServer *server)
+{
+    for (uint32_t i = 0u; i < server->count; ++i)
+        Disconnect(&server->clients[i]);
+}
+
 void LaiueHttpClose(LaiueHttpServer *server)
 {
-    if (server != NULL)
+    if (server)
     {
-        PlatformHttpClose(&server->io);
+        DisconnectAll(server);
+        PlatformHttpClose(&server->listener);
         PlatformFree(server);
     }
 }
 
 void LaiueHttpCancel(LaiueHttpServer *server)
 {
-    if (server != NULL && server->phase != LISTENING)
-    {
-        PlatformHttpDisconnect(&server->io);
-        server->phase = LISTENING;
-        server->request = (LaiueHttpRequest){0};
-        server->used = 0u;
-        server->headers = 0u;
-        server->fields = 0u;
-    }
+    if (!server)
+        return;
+    if (server->current)
+        Disconnect(server->current);
+    else
+        DisconnectAll(server);
+    server->current = NULL;
 }
 
 static bool Equal(const char *begin, const char *end, const char *lower)
@@ -109,7 +154,7 @@ static bool Equal(const char *begin, const char *end, const char *lower)
     return begin == end && *lower == '\0';
 }
 
-static const char *Lookup(const LaiueHttpServer *s, const char *name, const char *end)
+static const char *Lookup(const Client *s, const char *name, const char *end)
 {
     for (uint32_t i = 0u; i < s->fields; ++i)
         if (Equal(name, end, s->data + s->names[i]))
@@ -117,8 +162,9 @@ static const char *Lookup(const LaiueHttpServer *s, const char *name, const char
     return NULL;
 }
 
-const char *LaiueHttpHeader(const LaiueHttpServer *s, const char *name)
+const char *LaiueHttpHeader(const LaiueHttpServer *server, const char *name)
 {
+    const Client *s = server ? server->current : NULL;
     if (!s || s->phase != READY || !name)
         return NULL;
     for (uint32_t i = 0u; i < LAIUE_HTTP_HEADER_BYTES; ++i)
@@ -136,7 +182,7 @@ static bool Authority(const char *begin, const char *end, uint16_t port)
 
 /* Return the error response code, or zero. Header bytes are already bounded
  * and never examined as a C string. Terminate each validated field in place. */
-static uint32_t Parse(LaiueHttpServer *s)
+static uint32_t Parse(Client *s)
 {
     char *p = s->data;
     const char *end = p + s->headers;
@@ -207,7 +253,7 @@ static uint32_t Parse(LaiueHttpServer *s)
         s->values[s->fields++] = (uint16_t)(value - s->data);
         if (Equal(name, colon, "host"))
         {
-            if (!Authority(value, stop, s->port))
+            if (!Authority(value, stop, s->server->port))
                 return 400u;
             host = true;
         }
@@ -222,14 +268,14 @@ static uint32_t Parse(LaiueHttpServer *s)
                     return 400u;
                 /* The previous value is at most 16 MiB. */
                 s->request.size = s->request.size * 10u + (uint32_t)(*value++ - '0');
-                if (s->request.size > s->limit)
+                if (s->request.size > s->server->limit)
                     return 413u;
             }
         }
         else if (Equal(name, colon, "origin"))
         {
             if (stop - value < 7 || memcmp(value, "http://", 7u) != 0 ||
-                !Authority(value + 7, stop, s->port))
+                !Authority(value + 7, stop, s->server->port))
                 return 403u;
         }
         else if (Equal(name, colon, "sec-fetch-site"))
@@ -260,12 +306,15 @@ static const char *const types[] = {
     "text/javascript; charset=utf-8", "application/json; charset=utf-8",
 };
 
-static void QueueReply(LaiueHttpServer *s, uint32_t status, uint32_t type, const void *body,
-                       uint32_t size, uint32_t completion)
+static void QueueReply(Client *s, uint32_t status, uint32_t type, const void *body, uint32_t size,
+                       uint32_t completion)
 {
     static const char prefix[] = "HTTP/1.1 000 \r\nConnection: close\r\nCache-Control: no-store\r\n"
                                  "X-Content-Type-Options: nosniff\r\nContent-Type: ";
-    char header[192];
+    static const char policy[] =
+        "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'none'\r\nReferrer-Policy: no-referrer\r\n";
+    char header[192 + sizeof(policy)];
     uint32_t n = (uint32_t)sizeof(prefix) - 1u;
     memcpy(header, prefix, n);
     (void)Decimal(header + 9, status);
@@ -273,6 +322,11 @@ static void QueueReply(LaiueHttpServer *s, uint32_t status, uint32_t type, const
         header[n++] = *c;
     header[n++] = '\r';
     header[n++] = '\n';
+    if (s->server->flags & LAIUE_HTTP_STRICT_BROWSER)
+    {
+        memcpy(header + n, policy, sizeof(policy) - 1u);
+        n += (uint32_t)sizeof(policy) - 1u;
+    }
     if (status != 204u && status != 304u)
     {
         static const char field[] = "Content-Length: ";
@@ -293,9 +347,9 @@ static void QueueReply(LaiueHttpServer *s, uint32_t status, uint32_t type, const
     s->phase = WRITING;
 }
 
-static bool Expired(const LaiueHttpServer *s)
+static bool Expired(const Client *s)
 {
-    return PlatformMonotonicMilliseconds() - s->accepted >= s->timeout;
+    return PlatformMonotonicMilliseconds() - s->accepted >= s->server->timeout;
 }
 
 bool LaiueHttpReply(LaiueHttpServer *s, uint32_t status, const void *body, uint32_t size)
@@ -303,24 +357,25 @@ bool LaiueHttpReply(LaiueHttpServer *s, uint32_t status, const void *body, uint3
     return LaiueHttpReplyTyped(s, status, LAIUE_HTTP_BINARY, body, size);
 }
 
-bool LaiueHttpReplyTyped(LaiueHttpServer *s, uint32_t status, uint32_t type, const void *body,
+bool LaiueHttpReplyTyped(LaiueHttpServer *server, uint32_t status, uint32_t type, const void *body,
                          uint32_t size)
 {
+    Client *s = server ? server->current : NULL;
     if (s == NULL || s->phase != READY || status < 200u || status > 599u ||
-        type >= sizeof(types) / sizeof(types[0]) || size > s->limit ||
+        type >= sizeof(types) / sizeof(types[0]) || size > s->server->limit ||
         (size && (!body || status == 204u || status == 205u || status == 304u)) || Expired(s))
         return false;
     QueueReply(s, status, type, body, size, LAIUE_HTTP_SENT);
     return true;
 }
 
-static uint32_t Finish(LaiueHttpServer *s, uint32_t result)
+static uint32_t Finish(Client *s, uint32_t result)
 {
-    LaiueHttpCancel(s);
+    Disconnect(s);
     return result;
 }
 
-static uint32_t Receive(LaiueHttpServer *s)
+static uint32_t Receive(Client *s)
 {
     const uint32_t capacity = s->headers ? s->headers + s->request.size : LAIUE_HTTP_HEADER_BYTES;
     const uint32_t start = s->used;
@@ -350,22 +405,9 @@ static uint32_t Receive(LaiueHttpServer *s)
     return LAIUE_HTTP_PENDING;
 }
 
-uint32_t LaiueHttpPoll(LaiueHttpServer *s, LaiueHttpRequest *request)
+static uint32_t Advance(Client *s, LaiueHttpRequest *request)
 {
-    if (request == NULL)
-        return LAIUE_HTTP_ERROR;
-    *request = (LaiueHttpRequest){0};
-    if (s == NULL)
-        return LAIUE_HTTP_ERROR;
-    if (s->phase == LISTENING)
-    {
-        const int32_t accepted = PlatformHttpAccept(&s->io);
-        if (accepted <= 0)
-            return accepted == 0 ? LAIUE_HTTP_PENDING : LAIUE_HTTP_ERROR;
-        s->accepted = PlatformMonotonicMilliseconds();
-        s->phase = READING;
-    }
-    else if (Expired(s))
+    if (Expired(s))
         return Finish(s, LAIUE_HTTP_TIMEOUT);
     if (s->phase == READING && Receive(s) == LAIUE_HTTP_ERROR)
         return LAIUE_HTTP_ERROR;
@@ -382,6 +424,52 @@ uint32_t LaiueHttpPoll(LaiueHttpServer *s, LaiueHttpRequest *request)
         s->sent += (uint32_t)n;
         if (s->sent == s->used)
             return Finish(s, s->completion);
+    }
+    return LAIUE_HTTP_PENDING;
+}
+
+uint32_t LaiueHttpPoll(LaiueHttpServer *server, LaiueHttpRequest *request)
+{
+    if (!request)
+        return LAIUE_HTTP_ERROR;
+    *request = (LaiueHttpRequest){0};
+    if (!server)
+        return LAIUE_HTTP_ERROR;
+
+    /* Keep borrowed bytes and completion events tied to the same request.
+     * An incomplete header or body never claims this slot. */
+    if (server->current)
+    {
+        const uint32_t event = Advance(server->current, request);
+        if (server->current->phase == LISTENING)
+            server->current = NULL;
+        return event;
+    }
+
+    bool triedAccept = false;
+    for (uint32_t i = 0; i < server->count; ++i)
+    {
+        Client *s = &server->clients[server->next];
+        if (++server->next == server->count)
+            server->next = 0u;
+        if (s->phase == LISTENING)
+        {
+            if (triedAccept)
+                continue;
+            triedAccept = true;
+            const int32_t accepted = PlatformHttpAccept(&server->listener, &s->io);
+            if (accepted < 0)
+                return LAIUE_HTTP_ERROR;
+            if (!accepted)
+                continue;
+            s->accepted = PlatformMonotonicMilliseconds();
+            s->phase = READING;
+        }
+        const uint32_t event = Advance(s, request);
+        if (event == LAIUE_HTTP_REQUEST)
+            server->current = s;
+        if (event != LAIUE_HTTP_PENDING)
+            return event;
     }
     return LAIUE_HTTP_PENDING;
 }
