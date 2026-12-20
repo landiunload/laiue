@@ -13,8 +13,14 @@ if(NOT EXISTS "${_laiue_android_native_app_glue}")
         "Android NDK native_app_glue.c was not found: ${_laiue_android_native_app_glue}")
 endif()
 
+# Keep the NDK glue and its worker thread intact. Only rename its entry
+# so Walk can register the emergency dialog on Android's main looper.
+set_source_files_properties("${_laiue_android_native_app_glue}" PROPERTIES
+    COMPILE_DEFINITIONS ANativeActivity_onCreate=AndroidGlueOnCreate)
 add_library(laiue_walk_android SHARED
     android_walk.c
+    rescue.c
+    rescue.h
     ../walk_terrain.h
     "${_laiue_android_native_app_glue}")
 target_compile_definitions(laiue_walk_android PRIVATE

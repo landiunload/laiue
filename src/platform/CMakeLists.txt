@@ -100,6 +100,8 @@ if(LAIUE_BUILD_GRAPHICS AND LAIUE_PLATFORM_WINDOWS)
         RUNTIME_ROLE GRAPHICS
         SOURCES
             window.c
+            frame_guard.c
+            frame_guard_windows.c
             window.h
             window_service.h
             window_module_entry.c
@@ -117,6 +119,7 @@ elseif(LAIUE_BUILD_GRAPHICS AND LAIUE_PLATFORM_POSIX AND X11_FOUND)
         RUNTIME_ROLE GRAPHICS
         SOURCES
             window_x11.c
+            frame_guard.c
             keysym.c
             keysym.h
             window.h

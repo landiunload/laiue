@@ -288,7 +288,7 @@ laiue_install_headers(laiue_frame_monitor frame_monitor
 laiue_install_headers(laiue_navigation navigation
     simulation/navigation/navigation.h simulation/navigation/navigation_service.h)
 laiue_install_headers(laiue_content content
-    assets/content/content_catalog.h assets/content/content_format.h
+    assets/content/content_catalog.h assets/content/content_loader.h assets/content/content_format.h
     assets/content/content_service.h)
 laiue_install_headers(laiue_mod mod
     modding/mod/application.h modding/mod/worker.h

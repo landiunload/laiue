@@ -48,6 +48,10 @@ typedef struct LaiueWindowServiceV1
     void (*deferNextFrame)(Window *window, double seconds);
     void (*wakeFrame)(Window *window);
     bool (*consumeRedraw)(Window *window);
+    /* Optional desktop tail. An independent native prompt offers Wait and
+     * Force quit if one frame callback exceeds timeoutMs. Zero disables it. */
+    void (*runGuardedLoop)(Window *window, FrameCallback onFrame, void *userData,
+                           uint32_t timeoutMs);
 } LaiueWindowServiceV1;
 
 /* The service before the text tail, with it, with the surface tail, with the
@@ -62,6 +66,21 @@ typedef struct LaiueWindowServiceV1
     ((uint32_t)offsetof(LaiueWindowServiceV1, setPowerPolicy))
 #define LAIUE_WINDOW_SERVICE_V1_POWER_SIZE                                                         \
     ((uint32_t)offsetof(LaiueWindowServiceV1, deferNextFrame))
-#define LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE ((uint32_t)sizeof(LaiueWindowServiceV1))
+#define LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE                                                        \
+    ((uint32_t)offsetof(LaiueWindowServiceV1, runGuardedLoop))
+#define LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE ((uint32_t)sizeof(LaiueWindowServiceV1))
+
+/* Opt in explicitly. Older providers keep the original run loop. */
+static inline void LaiueWindowRunGuardedV1(const LaiueWindowServiceV1 *service,
+                                           uint32_t publishedSize, Window *window,
+                                           FrameCallback frame, void *data, uint32_t timeoutMs)
+{
+    if (timeoutMs != 0u && publishedSize >= LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE &&
+        service->structSize >= LAIUE_WINDOW_SERVICE_V1_GUARD_SIZE &&
+        service->runGuardedLoop != NULL)
+        service->runGuardedLoop(window, frame, data, timeoutMs);
+    else
+        service->runLoop(window, frame, data);
+}
 
 const LaiueModuleApiV1 *LaiueWindowGetStaticModuleApiV1(void);

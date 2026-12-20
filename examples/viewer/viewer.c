@@ -1574,7 +1574,8 @@ int main(int argumentCount, char **arguments)
         if (viewer.files.count == 0u)
             shown = ShowPattern(&viewer);
         viewer.lastTime = PlatformMonotonicSeconds();
-        viewer.windows->runLoop(viewer.window, Frame, &viewer);
+        LaiueWindowRunGuardedV1(viewer.windows, viewer.windowBytes, viewer.window, Frame, &viewer,
+                                4000u);
         failed = viewer.failed || (viewer.smoke && (!shown || viewer.frames < 3u));
     }
     else

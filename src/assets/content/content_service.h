@@ -5,8 +5,10 @@
 
 #include "api.h"
 #include "content/content_catalog.h"
+#include "content/content_loader.h"
 #include "mod/module_api.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define LAIUE_CONTENT_SERVICE_ABI_VERSION_1 1u
@@ -55,7 +57,25 @@ typedef struct LaiueContentServiceV1
     LaiueContentPathIsSafeFn pathIsSafe;
     LaiueContentDefaultCatalogFn defaultCatalog;
     uintptr_t reserved[8];
+    /* Optional tail, see LAIUE_CONTENT_SERVICE_V1_LOADER_SIZE. */
+    LaiueContentLoader *(*createLoader)(LaiueContentCatalog *, uint32_t, uint64_t);
+    void (*destroyLoader)(LaiueContentLoader *);
+    uint32_t (*requestLoad)(LaiueContentLoader *, uint32_t, const wchar_t *, const wchar_t *,
+                            uint32_t, uint64_t *);
+    uint32_t (*pollLoad)(LaiueContentLoader *, uint64_t, const uint8_t **, uint64_t *);
+    uint32_t (*releaseLoad)(LaiueContentLoader *, uint64_t);
 } LaiueContentServiceV1;
+
+#define LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE                                                       \
+    ((uint32_t)offsetof(LaiueContentServiceV1, createLoader))
+#define LAIUE_CONTENT_SERVICE_V1_LOADER_SIZE                                                       \
+    ((uint32_t)(offsetof(LaiueContentServiceV1, releaseLoad) +                                     \
+                sizeof(((LaiueContentServiceV1 *)0)->releaseLoad)))
+#define LAIUE_CONTENT_SERVICE_HAS_LOADER_V1(service)                                               \
+    ((service) != NULL && (service)->structSize >= LAIUE_CONTENT_SERVICE_V1_LOADER_SIZE &&         \
+     (service)->createLoader != NULL && (service)->destroyLoader != NULL &&                        \
+     (service)->requestLoad != NULL && (service)->pollLoad != NULL &&                              \
+     (service)->releaseLoad != NULL)
 
 LAIUE_CONTENT_API const LaiueModuleApiV1 *LaiueContentGetStaticModuleApiV1(void);
 LAIUE_CONTENT_API const LaiueContentServiceV1 *LaiueContentGetStaticServiceV1(void);

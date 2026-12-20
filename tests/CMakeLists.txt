@@ -128,6 +128,9 @@ if(LAIUE_PLATFORM_POSIX OR LAIUE_PLATFORM_EXTERNAL)
 endif()
 laiue_add_harness(laiue_platform_threading_test PlatformThreadingTestEntryPoint
     platform_threading_test.c TEST laiue.platform.threading)
+laiue_add_harness(laiue_frame_guard_test FrameGuardTestEntryPoint frame_guard_test.c
+    LIBRARIES laiue::platform_support TEST laiue.platform.frame_guard TIMEOUT 30)
+target_sources(laiue_frame_guard_test PRIVATE "${laiue_src}/platform/frame_guard.c")
 # Reads the options of an open socket from the system, so it knows the built-in
 # backends only: an external adapter keeps its own socket behind the handle.
 if(NOT LAIUE_PLATFORM_EXTERNAL)
@@ -314,6 +317,16 @@ laiue_add_harness(laiue_content_format_test ContentFormatTestEntryPoint content_
     LIBRARIES laiue_content TEST laiue.content.format)
 laiue_add_harness(laiue_content_catalog_test ContentCatalogTestEntryPoint
     content_catalog_test.c LIBRARIES laiue_content TEST laiue.content.catalog)
+# Gate the first read in a private loader to control dispatch order exactly.
+configure_file("${laiue_src}/assets/content/content_loader.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/content_loader_subject.c" COPYONLY)
+laiue_add_harness(laiue_content_loader_test ContentLoaderTestEntryPoint
+    content_loader_test.c "${CMAKE_CURRENT_BINARY_DIR}/content_loader_subject.c"
+    STATIC LIBRARIES laiue_content
+    DEFINITIONS PlatformGetPathInformationUtf8=LoaderTestInfo
+        PlatformFileOpenRead=LoaderTestOpen PlatformFileReadAt=LoaderTestRead
+        PlatformFileClose=LoaderTestClose
+    TEST laiue.content.loader TIMEOUT 30)
 laiue_add_harness(laiue_mod_manifest_test ModManifestTestEntry mod_manifest_test.c
     LIBRARIES laiue_mod TEST laiue.mod.manifest)
 laiue_add_harness(laiue_mod_manifest_scan_test ModManifestScanTestEntry

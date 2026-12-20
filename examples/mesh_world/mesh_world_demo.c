@@ -69,6 +69,7 @@ typedef struct Demo
     LaiueGraphicsDrawItemV2 draws[DEMO_DRAW_CAPACITY];
 #if defined(LAIUE_MESH_DEMO_WINDOWED)
     const LaiueWindowServiceV1 *windowService;
+    uint32_t windowBytes;
     const LaiueInputServiceV1 *inputService;
     Window *window;
     Input *input;
@@ -289,7 +290,8 @@ static void QueryServices(Demo *demo, const LaiueModuleHost *host)
 {
 #define DEMO_QUERY(type, name, version)                                                            \
     (const type *)LaiueModuleHostQueryService(host, name, version, sizeof(type), NULL, NULL)
-    demo->content = DEMO_QUERY(LaiueContentServiceV1, LAIUE_CONTENT_SERVICE_NAME, 1u);
+    demo->content = LaiueModuleHostQueryService(host, LAIUE_CONTENT_SERVICE_NAME, 1u,
+                                                LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE, NULL, NULL);
     demo->model = LaiueModuleHostQueryService(host, LAIUE_MODEL_SERVICE_NAME, 1u,
                                               LAIUE_MODEL_SERVICE_V1_LEGACY_SIZE, NULL, NULL);
     demo->worldService = DEMO_QUERY(LaiueMeshWorldServiceV1, LAIUE_MESH_WORLD_SERVICE_NAME, 1u);
@@ -300,7 +302,9 @@ static void QueryServices(Demo *demo, const LaiueModuleHost *host)
         host, LAIUE_GRAPHICS_DEVICE_SERVICE_NAME_V2, 2u,
         LAIUE_GRAPHICS_DEVICE_SERVICE_V2_LEGACY_SIZE, NULL, &demo->graphicsSize);
 #if defined(LAIUE_MESH_DEMO_WINDOWED)
-    demo->windowService = DEMO_QUERY(LaiueWindowServiceV1, LAIUE_WINDOW_SERVICE_NAME, 1u);
+    demo->windowService =
+        LaiueModuleHostQueryService(host, LAIUE_WINDOW_SERVICE_NAME, 1u,
+                                    LAIUE_WINDOW_SERVICE_V1_FRAMES_SIZE, NULL, &demo->windowBytes);
     demo->inputService = DEMO_QUERY(LaiueInputServiceV1, LAIUE_INPUT_SERVICE_NAME, 1u);
 #endif
 #undef DEMO_QUERY
@@ -768,7 +772,8 @@ static uint32_t Run(const DemoOptions *options)
         demo.maximumWindowFrames = options->frames;
         PlatformWriteConsoleUtf8("mesh world: WASD move, mouse look, Space jump, Shift run, E "
                                  "capture, F7 fullscreen, Esc exit\n");
-        demo.windowService->runLoop(demo.window, WindowFrame, &demo);
+        LaiueWindowRunGuardedV1(demo.windowService, demo.windowBytes, demo.window, WindowFrame,
+                                &demo, 4000u);
         demo.windowService->setRawInputCallback(demo.window, NULL, NULL);
         demo.windowService->setMouseLook(demo.window, false);
         if (options->requireWindow && demo.renderer != NULL && demo.provider.groundModel != 0u &&

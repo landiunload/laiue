@@ -94,6 +94,11 @@ static const LaiueContentServiceV1 service = {
     .nameIsSafe = NameIsSafe,
     .pathIsSafe = PathIsSafe,
     .defaultCatalog = LaiueContentCatalogDefault,
+    .createLoader = LaiueContentLoaderCreate,
+    .destroyLoader = LaiueContentLoaderDestroy,
+    .requestLoad = LaiueContentLoaderRequest,
+    .pollLoad = LaiueContentLoaderPoll,
+    .releaseLoad = LaiueContentLoaderRelease,
 };
 
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)

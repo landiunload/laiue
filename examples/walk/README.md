@@ -9,6 +9,13 @@ with pelvis, torso, head, upper/lower arms, thighs, shins, and feet. Rendering
 is camera-relative; mouse-look, WASD, sprint, and jump are
 enabled when the corresponding optional platform providers are present.
 
+If one gameplay frame stalls for about four seconds, Windows, X11 and
+Android offer **Wait** and **Force quit** independently of the renderer.
+Wait postpones the next prompt for 15 seconds. The prompt disappears on
+recovery. Force quit ends the process immediately and loses unsaved progress.
+Android uses the activity's UI looper while resumed, outside scripted capture.
+A blocked OS event loop or a stalled activity lifecycle can prevent the prompt.
+
 The character provider is optional. Without it the window and diagnostic
 surface remain available, but no character is advanced. If the voxel module
 is missing or cannot create its sparse world, the sample stays usable and

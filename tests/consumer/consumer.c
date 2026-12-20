@@ -1,4 +1,5 @@
 #include "content/content_format.h"
+#include "content/content_loader.h"
 #include "mod/mod_manifest.h"
 #include "mod/mod_types.h"
 #include "physics/voxel_body.h"
@@ -43,5 +44,10 @@ int main(void)
     succeeded = succeeded && LaiueShaderSetIsValid(&shaderSet);
 #endif
     WorldDestroy(world);
+    LaiueContentCatalog *catalog = LaiueContentCatalogCreate(L".");
+    LaiueContentLoader *loader = LaiueContentLoaderCreate(catalog, 8u, 262144u);
+    LaiueContentCatalogDestroy(catalog);
+    succeeded = succeeded && loader != NULL;
+    LaiueContentLoaderDestroy(loader);
     return succeeded ? 0 : 2;
 }
