@@ -48,7 +48,7 @@ static uint32_t ModuleStart(void *context)
     const LaiueContentServiceV1 *content =
         (const LaiueContentServiceV1 *)LaiueModuleQueryOptionalService(
             state->host, LAIUE_CONTENT_SERVICE_NAME, LAIUE_CONTENT_SERVICE_ABI_VERSION_1,
-            sizeof(LaiueContentServiceV1));
+            LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE);
     LaiueAnimationSetContentService(content);
     LaiueModuleServiceV1 published = {
         .name = LAIUE_ANIMATION_SERVICE_NAME,

@@ -289,7 +289,8 @@ static void QueryServices(Demo *demo, const LaiueModuleHost *host)
 {
 #define DEMO_QUERY(type, name, version)                                                            \
     (const type *)LaiueModuleHostQueryService(host, name, version, sizeof(type), NULL, NULL)
-    demo->content = DEMO_QUERY(LaiueContentServiceV1, LAIUE_CONTENT_SERVICE_NAME, 1u);
+    demo->content = LaiueModuleHostQueryService(host, LAIUE_CONTENT_SERVICE_NAME, 1u,
+                                                LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE, NULL, NULL);
     demo->model = LaiueModuleHostQueryService(host, LAIUE_MODEL_SERVICE_NAME, 1u,
                                               LAIUE_MODEL_SERVICE_V1_LEGACY_SIZE, NULL, NULL);
     demo->worldService = DEMO_QUERY(LaiueMeshWorldServiceV1, LAIUE_MESH_WORLD_SERVICE_NAME, 1u);

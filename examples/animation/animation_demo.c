@@ -512,7 +512,7 @@ static uint32_t Run(void)
                                                  LAIUE_ANIMATION_SERVICE_V1_BASE_SIZE, NULL,
                                                  &demo.animationBytes);
     demo.content = LaiueModuleHostQueryService(host, LAIUE_CONTENT_SERVICE_NAME, 1u,
-                                               sizeof(LaiueContentServiceV1), NULL, NULL);
+                                               LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE, NULL, NULL);
     demo.graphics = LaiueModuleHostQueryService(host, LAIUE_GRAPHICS_DEVICE_SERVICE_NAME_V2, 2u,
                                                 LAIUE_GRAPHICS_DEVICE_SERVICE_V2_LEGACY_SIZE, NULL,
                                                 &demo.graphicsBytes);

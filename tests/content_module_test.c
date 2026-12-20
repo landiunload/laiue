@@ -44,6 +44,55 @@ static bool Join(wchar_t output[LAIUE_PLATFORM_PATH_CAPACITY],
     return true;
 }
 
+static void TestLoader(const LaiueContentServiceV1 *content)
+{
+    Expect(LAIUE_CONTENT_SERVICE_HAS_LOADER_V1(content),
+           "content service exposes background loading");
+    LaiueContentServiceV1 table = *content;
+    const LaiueContentServiceV1 *provider = &table;
+    table.structSize = LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE;
+    Expect(!LAIUE_CONTENT_SERVICE_HAS_LOADER_V1(provider), "legacy table has no loader");
+    table.structSize = LAIUE_CONTENT_SERVICE_V1_LOADER_SIZE;
+    table.releaseLoad = NULL;
+    Expect(!LAIUE_CONTENT_SERVICE_HAS_LOADER_V1(provider), "reject incomplete loader table");
+    const wchar_t *base = L"content_module_loader_test";
+    const wchar_t *packs = L"content_module_loader_test/textures";
+    const wchar_t *pack = L"content_module_loader_test/textures/UI.ltp";
+    const wchar_t *file = L"content_module_loader_test/textures/UI.ltp/icon.lt";
+    static const uint8_t icon[] = {7u, 0u, 255u};
+    Expect(!PlatformPathExists(base) && PlatformCreateDirectory(base) &&
+               PlatformCreateDirectory(packs) && PlatformCreateDirectory(pack) &&
+               PlatformWriteEntireFile(file, icon, sizeof(icon)),
+           "create private texture pack");
+    LaiueContentCatalog *catalog = content->createCatalog(base);
+    Expect(catalog != NULL, "create loader catalog");
+    LaiueContentLoader *loader = content->createLoader(catalog, 1u, sizeof(icon));
+    Expect(loader != NULL, "create reader through provider");
+    content->destroyCatalog(catalog);
+    uint64_t ticket;
+    Expect(content->requestLoad(loader, LAIUE_CONTENT_TEXTURE_PACK, L"UI.ltp", L"icon.lt", 1u,
+                                &ticket) == LAIUE_CONTENT_LOAD_OK,
+           "queue packed resource");
+    const uint8_t *bytes;
+    uint64_t size;
+    uint32_t status;
+    do
+    {
+        status = content->pollLoad(loader, ticket, &bytes, &size);
+        if (status == LAIUE_CONTENT_LOAD_PENDING)
+            PlatformSleepMilliseconds(1u);
+    } while (status == LAIUE_CONTENT_LOAD_PENDING);
+    Expect(status == LAIUE_CONTENT_LOAD_OK && size == sizeof(icon) && bytes && bytes[0] == 7u &&
+               bytes[1] == 0u && bytes[2] == 255u,
+           "real background read survives catalog destruction");
+    Expect(content->releaseLoad(loader, ticket) == LAIUE_CONTENT_LOAD_OK,
+           "release resource before unloading provider");
+    content->destroyLoader(loader);
+    Expect(PlatformDeleteFile(file) && PlatformRemoveDirectory(pack) &&
+               PlatformRemoveDirectory(packs) && PlatformRemoveDirectory(base),
+           "remove texture pack after reader teardown");
+}
+
 LAIUE_TEST_ENTRY(ContentModuleTestEntryPoint)
 {
     static wchar_t directory[LAIUE_PLATFORM_PATH_CAPACITY];
@@ -70,9 +119,9 @@ LAIUE_TEST_ENTRY(ContentModuleTestEntryPoint)
     const LaiueContentServiceV1 *content =
         (const LaiueContentServiceV1 *)LaiueModuleHostQueryService(
             host, LAIUE_CONTENT_SERVICE_NAME, LAIUE_CONTENT_SERVICE_ABI_VERSION_1,
-            sizeof(LaiueContentServiceV1), &version, &size);
+            LAIUE_CONTENT_SERVICE_V1_LEGACY_SIZE, &version, &size);
     Expect(content != NULL && version == LAIUE_CONTENT_SERVICE_ABI_VERSION_1 &&
-               size >= sizeof(*content) && content->createCatalog != NULL &&
+               size >= LAIUE_CONTENT_SERVICE_V1_LOADER_SIZE && content->createCatalog != NULL &&
                content->getRoot != NULL && content->destroyCatalog != NULL,
            "content service table is published");
 
@@ -81,6 +130,7 @@ LAIUE_TEST_ENTRY(ContentModuleTestEntryPoint)
     Expect(content->getRoot(catalog, root, LAIUE_CONTENT_PATH_CAPACITY) != 0u,
            "content service exposes the catalog root");
     content->destroyCatalog(catalog);
+    TestLoader(content);
 
     LaiueModuleHostUnloadAll(host);
     Expect(LaiueModuleHostQueryService(host, LAIUE_CONTENT_SERVICE_NAME, 1u, 1u,

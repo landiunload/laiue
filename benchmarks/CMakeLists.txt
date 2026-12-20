@@ -44,6 +44,8 @@ endif()
 # Content, modules and mods.
 laiue_add_harness(laiue_content_catalog_benchmark ContentCatalogBenchmarkEntryPoint
     content_catalog_benchmark.c LIBRARIES laiue_content)
+laiue_add_harness(laiue_content_loader_benchmark ContentLoaderBenchmarkEntryPoint
+    content_loader_benchmark.c LIBRARIES laiue_content)
 if(TARGET laiue_mod)
     laiue_add_harness(laiue_mod_benchmark ModBenchmarkEntryPoint mod_benchmark.c
         LIBRARIES laiue_mod)
