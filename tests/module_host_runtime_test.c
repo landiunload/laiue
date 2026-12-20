@@ -1,4 +1,5 @@
 #include "mod/module_host.h"
+#include "platform/system.h"
 #include "test_runtime.h"
 
 #include <stdbool.h>
@@ -261,6 +262,12 @@ static void SoloCreated(RuntimeModule *module)
 {
     (void)module;
     LaiueModuleDiagnostic diagnostic;
+    LaiueModuleServiceLeaseV1 lease = {0};
+    Expect(LaiueModuleHostTryDestroyV1(host) == LAIUE_MODULE_BUSY &&
+               LaiueModuleHostTryUnloadAllV1(host) == LAIUE_MODULE_BUSY &&
+               LaiueModuleHostAcquireServiceV1(host, lateName, 1u, 1u, &lease) == LAIUE_MODULE_BUSY,
+           "lifecycle callbacks cannot destroy the host or retain a table");
+    LaiueModuleHostDestroy(host);
     soloNestedUnload = LaiueModuleHostUnloadV1(host, "example.runtime.late", 0u, &diagnostic);
     const LaiueModuleApiV1 *apis[] = {&rivalApi};
     soloNestedLoad = LaiueModuleHostLoadStatic(host, apis, 1u, &diagnostic);
@@ -467,6 +474,14 @@ static void ExpectTransactionalLoads(void)
            "a finished load is visible to everyone");
 }
 
+static uint32_t TryCascade(void *context)
+{
+    LaiueModuleStatus *status = context;
+    *status = LaiueModuleHostUnloadV1(host, "example.runtime.provider",
+                                      LAIUE_MODULE_UNLOAD_DEPENDENTS, NULL);
+    return 0u;
+}
+
 static void ExpectUnloads(void)
 {
     LaiueModuleDiagnostic diagnostic;
@@ -520,6 +535,28 @@ static void ExpectUnloads(void)
            "an unloaded module loads again into a free slot");
 
     eventCount = 0u;
+    LaiueModuleServiceLeaseV1 lease = {0};
+    Expect(LaiueModuleHostAcquireServiceV1(host, observerName, 1u, sizeof(RuntimeTable), &lease) ==
+                   LAIUE_MODULE_OK &&
+               lease.table == observerTable,
+           "retain the dependent for the duration of a call");
+    PlatformThread worker;
+    LaiueModuleStatus cascade = LAIUE_MODULE_OK;
+    Expect(PlatformThreadStart(&worker, TryCascade, &cascade), "start a concurrent unload");
+    const RuntimeTable *retained = lease.table;
+    const void *observed = retained->probe(counterName);
+    PlatformThreadJoin(&worker);
+    Expect(cascade == LAIUE_MODULE_IN_USE && observed == &provider.table &&
+               LaiueModuleHostTryUnloadAllV1(host) == LAIUE_MODULE_IN_USE &&
+               LaiueModuleHostTryDestroyV1(host) == LAIUE_MODULE_IN_USE,
+           "a lease on a dependent refuses the whole cascade");
+    LaiueModuleHostUnloadAll(host);
+    LaiueModuleHostDestroy(host);
+    Expect(eventCount == 0u && LaiueModuleHostLoadedCount(host) == 5u &&
+               lease.table == observerTable &&
+               observerTable->probe(counterName) == &provider.table &&
+               LaiueModuleHostReleaseServiceV1(host, &lease) == LAIUE_MODULE_OK,
+           "refusal leaves the host and all affected services usable");
     Expect(LaiueModuleHostUnloadV1(host, "example.runtime.provider", LAIUE_MODULE_UNLOAD_DEPENDENTS,
                                    &diagnostic) == LAIUE_MODULE_OK,
            diagnostic.message);
@@ -649,6 +686,57 @@ static void ExpectCapacityAndTeardown(void)
            "teardown follows dependencies and then load order");
 }
 
+static void ExpectApplicationLeases(void)
+{
+    static const RuntimeTable table = {0};
+    const LaiueModuleServiceV1 service = {hostServiceName, 2u, &table, sizeof(table)};
+    const LaiueModuleServiceV1 alias = {"example.runtime.alias", 2u, &table, sizeof(table)};
+    LaiueModuleServiceLeaseV1 first = {0};
+    LaiueModuleServiceLeaseV1 second = {0};
+    Expect(LaiueModuleHostRegisterService(host, &service, NULL) == LAIUE_MODULE_OK &&
+               LaiueModuleHostRegisterService(host, &alias, NULL) == LAIUE_MODULE_OK &&
+               LaiueModuleHostAcquireServiceV1(host, hostServiceName, 3u, 1u, &first) ==
+                   LAIUE_MODULE_SERVICE_NOT_FOUND &&
+               LaiueModuleHostAcquireServiceV1(host, hostServiceName, 2u, sizeof(table) + 1u,
+                                               &first) == LAIUE_MODULE_SERVICE_NOT_FOUND &&
+               first.table == NULL,
+           "incompatible lookups retain nothing");
+    Expect(LaiueModuleHostAcquireServiceV1(host, hostServiceName, 1u, 1u, &first) ==
+                   LAIUE_MODULE_OK &&
+               first.table == &table && first.tableSize == sizeof(table) && first.version == 2u &&
+               LaiueModuleHostAcquireServiceV1(host, alias.name, 1u, 1u, &first) ==
+                   LAIUE_MODULE_INVALID_ARGUMENT &&
+               LaiueModuleHostAcquireServiceV1(host, hostServiceName, 2u, 1u, &second) ==
+                   LAIUE_MODULE_OK &&
+               LaiueModuleHostUnregisterService(host, alias.name, NULL) == LAIUE_MODULE_OK,
+           "independent leases protect a registration even when its table has an alias");
+    LaiueModuleServiceLeaseV1 copy = first;
+    LaiueModuleHostConfigV1 config;
+    LaiueModuleHostConfigInitialize(&config);
+    LaiueModuleHost *other = LaiueModuleHostCreate(&config, NULL);
+    Expect(other != NULL &&
+               LaiueModuleHostReleaseServiceV1(other, &first) == LAIUE_MODULE_INVALID_ARGUMENT &&
+               LaiueModuleHostReleaseServiceV1(host, &copy) == LAIUE_MODULE_INVALID_ARGUMENT &&
+               LaiueModuleHostTryDestroyV1(other) == LAIUE_MODULE_OK &&
+               LaiueModuleHostReleaseServiceV1(host, &first) == LAIUE_MODULE_OK &&
+               LaiueModuleHostReleaseServiceV1(host, &first) == LAIUE_MODULE_INVALID_ARGUMENT &&
+               LaiueModuleHostUnregisterService(host, hostServiceName, NULL) == LAIUE_MODULE_IN_USE,
+           "wrong host, copied handle and double release cannot drop another lease");
+    Expect(
+        LoadOne(&providerApi, NULL) == LAIUE_MODULE_OK &&
+            LoadOne(&solo2Api, NULL) == LAIUE_MODULE_OK &&
+            LaiueModuleHostAcquireServiceV1(host, counterName, 1u, 1u, &first) == LAIUE_MODULE_OK &&
+            LaiueModuleHostUnloadV1(host, "example.runtime.solo2", 0u, NULL) == LAIUE_MODULE_OK &&
+            LaiueModuleHostUnloadV1(host, "example.runtime.provider", 0u, NULL) ==
+                LAIUE_MODULE_IN_USE &&
+            LaiueModuleHostReleaseServiceV1(host, &first) == LAIUE_MODULE_OK &&
+            LaiueModuleHostTryUnloadAllV1(host) == LAIUE_MODULE_OK &&
+            LaiueModuleHostTryDestroyV1(host) == LAIUE_MODULE_IN_USE &&
+            LaiueModuleHostReleaseServiceV1(host, &second) == LAIUE_MODULE_OK &&
+            LaiueModuleHostUnregisterService(host, hostServiceName, NULL) == LAIUE_MODULE_OK,
+        "host leases outlive module teardown and independent providers can still leave");
+}
+
 static void ProbeDuringCreate(RuntimeModule *module)
 {
     Expect(module->host->queryService(module->host->context, counterName, 1u, 1u, NULL, NULL) ==
@@ -713,6 +801,7 @@ LAIUE_TEST_ENTRY(ModuleHostRuntimeTestEntryPoint)
     ExpectCapacityAndTeardown();
     ExpectPartialIsolation();
     ExpectLateCycle();
+    ExpectApplicationLeases();
 
     LaiueModuleHostDestroy(host);
     LAIUE_TEST_SUCCESS();

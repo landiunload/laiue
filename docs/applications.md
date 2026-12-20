@@ -46,6 +46,28 @@ int main(void)
 созданные сервисом объекты. Для необязательного расширения запрашивайте
 минимальный префикс, затем проверяйте `structSize` и указатель функции.
 
+Если модули можно выгружать во время работы, удерживайте сервис на всё
+время задачи. Пример для уже загруженного `laiue.numeric` на C17.
+
+```c
+LaiueModuleServiceLeaseV1 lease = {0};
+if (LaiueModuleHostAcquireServiceV1(host, LAIUE_DECIMAL_SERVICE_NAME,
+        LAIUE_DECIMAL_SERVICE_ABI_VERSION_1, sizeof(LaiueDecimalServiceV1),
+        &lease) == LAIUE_MODULE_OK) {
+    const LaiueDecimalServiceV1 *decimal = lease.table;
+    int64_t units = 0;
+    int ok = decimal->tryParseI64("1.23", 4, 2, &units);
+    LaiueModuleHostReleaseServiceV1(host, &lease);
+    return ok && units == 123 ? 0 : 2;
+}
+```
+
+Сохраняйте `lease` по исходному адресу. Рабочим потокам передавайте таблицу,
+если сервис поддерживает многопоточность. Освобождайте удержание после
+завершения всех вызовов и удаления созданных объектов. При `LAIUE_MODULE_BUSY`
+повторите запрос после завершения операции загрузчика. Минимальная версия
+и размер проверяются по регистрации, как в `LaiueModuleHostQueryService`.
+
 Для нескольких взаимозависимых модулей используйте общий хост и профиль.
 Строгая загрузка откатывает группу при отказе. С флагом
 `LAIUE_MODULE_PROFILE_ALLOW_PARTIAL` независимые модули могут запуститься,

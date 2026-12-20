@@ -80,6 +80,29 @@ int main(int argc, char **argv)
             numeric->destroy(&value);
         }
     }
+    LaiueModuleServiceLeaseV1 lease = {0};
+    if (result == 0)
+    {
+        if (LaiueModuleHostAcquireServiceV1(
+                host, LAIUE_DECIMAL_SERVICE_NAME, LAIUE_DECIMAL_SERVICE_ABI_VERSION_1,
+                sizeof(LaiueDecimalServiceV1), &lease) != LAIUE_MODULE_OK)
+            result = 20;
+        else
+        {
+            const LaiueDecimalServiceV1 *retained = lease.table;
+            int64_t parsed = 0;
+            if (LaiueModuleHostUnloadV1(host, "laiue.numeric", LAIUE_MODULE_UNLOAD_DEPENDENTS,
+                                        &diagnostic) != LAIUE_MODULE_IN_USE ||
+                !LaiueModuleHostIsLoaded(host, "laiue.numeric") ||
+                !retained->tryParseI64("1.23", 4u, 2u, &parsed) || parsed != 123)
+                result = 21;
+            if (LaiueModuleHostReleaseServiceV1(host, &lease) != LAIUE_MODULE_OK ||
+                LaiueModuleHostUnloadV1(host, "laiue.numeric", 0u, &diagnostic) !=
+                    LAIUE_MODULE_OK ||
+                LaiueModuleHostQueryService(host, LAIUE_DECIMAL_SERVICE_NAME, 1u, 1u, NULL, NULL))
+                result = 22;
+        }
+    }
     if (result == 0 && LaiueApplicationMonotonicSeconds() < started)
         result = 6;
     LaiueModuleHostUnloadAll(host);
