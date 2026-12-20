@@ -94,10 +94,21 @@ LAIUE_TEST_ENTRY(TaskModuleTestEntryPoint)
     Expect(covered == 32u, "task service executes every range exactly once");
     tasks->destroyPool(pool);
 
+    const LaiueTaskQueueServiceV1 *queues = LaiueModuleHostQueryService(
+        host, LAIUE_TASK_QUEUE_SERVICE_NAME, LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1,
+        sizeof(*queues), &version, &size);
+    Expect(queues && version == LAIUE_TASK_QUEUE_SERVICE_ABI_VERSION_1 &&
+               size >= sizeof(*queues) && queues->create && queues->submit &&
+               queues->take && queues->cancel && queues->stop && queues->destroy,
+           "task queue is published alongside the synchronous executor");
+
     LaiueModuleHostUnloadAll(host);
     Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_SERVICE_NAME, 1u, 1u,
                                        NULL, NULL) == NULL,
            "task service disappears after unload");
+    Expect(LaiueModuleHostQueryService(host, LAIUE_TASK_QUEUE_SERVICE_NAME, 1u, 1u,
+                                       NULL, NULL) == NULL,
+           "task queue service disappears after unload");
     LaiueModuleHostDestroy(host);
     LAIUE_TEST_SUCCESS();
 }

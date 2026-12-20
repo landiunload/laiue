@@ -28,6 +28,8 @@ laiue_add_harness(laiue_voxel_body_benchmark VoxelBodyBenchmarkEntryPoint voxel_
     LIBRARIES laiue_physics)
 laiue_add_harness(laiue_rigid_solver_profile RigidSolverProfileEntryPoint rigid_solver_profile.c
     LIBRARIES laiue_physics laiue_numeric)
+laiue_add_harness(laiue_task_queue_benchmark TaskQueueBenchmarkEntry task_queue_benchmark.c
+    LIBRARIES laiue::task laiue::platform_support)
 laiue_add_harness(laiue_task_pool_benchmark TaskPoolBenchmarkEntryPoint task_pool_benchmark.c
     LIBRARIES laiue::task)
 laiue_add_harness(laiue_navigation_benchmark NavigationBenchmarkEntryPoint navigation_benchmark.c

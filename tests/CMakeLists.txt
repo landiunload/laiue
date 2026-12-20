@@ -158,6 +158,8 @@ laiue_add_harness(laiue_sha256_test Sha256TestEntryPoint ${laiue_sha256_sources}
 # checks it, not only the ones with X11.
 laiue_add_harness(laiue_keysym_test KeysymTestEntryPoint keysym_test.c
     "${laiue_src}/platform/keysym.c" INCLUDES "${laiue_src}" TEST laiue.platform.keysym)
+laiue_add_harness(laiue_task_queue_test TaskQueueTestEntry task_queue_test.c
+    LIBRARIES laiue::task laiue::platform_support TEST laiue.task.queue TIMEOUT 40)
 laiue_add_harness(laiue_task_pool_test TaskPoolTestEntryPoint task_pool_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.pool TIMEOUT 20)
 
@@ -173,6 +175,9 @@ if(TARGET laiue_http)
 endif()
 
 if(TARGET laiue_kv)
+    laiue_add_harness(laiue_task_queue_kv_test TaskQueueKvTestEntry task_queue_kv_test.c
+        LIBRARIES laiue::task laiue::kv laiue::journal laiue::platform_support
+        TEST laiue.task.queue_kv TIMEOUT 60)
     laiue_add_harness(laiue_kv_test KvTestEntry kv_test.c
         LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.transactions TIMEOUT 60)
     laiue_add_harness(laiue_kv_recovery_test KvRecoveryTestEntry kv_recovery_test.c

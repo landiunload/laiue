@@ -285,7 +285,8 @@ laiue_install_headers(laiue_physics physics
     simulation/physics/rigid_broadphase.h simulation/physics/ragdoll.h
     simulation/physics/voxel_body.h simulation/physics/physics_service.h
     simulation/physics/numeric_provider.h)
-laiue_install_headers(laiue_task task jobs/task/task_pool.h jobs/task/task_service.h)
+laiue_install_headers(laiue_task task
+    jobs/task/task_pool.h jobs/task/task_queue.h jobs/task/task_service.h)
 laiue_install_headers(laiue_persist persist persist/persist.h persist/persist_service.h)
 laiue_install_headers(laiue_net net net/net.h net/net_service.h)
 laiue_install_headers(laiue_auth auth auth/auth.h auth/auth_service.h)
