@@ -141,6 +141,12 @@
 #define LAIUE_JOURNAL_API LAIUE_IMPORT
 #endif
 
+#if defined(LAIUE_BUILD_AUTH)
+#define LAIUE_AUTH_API LAIUE_EXPORT
+#else
+#define LAIUE_AUTH_API LAIUE_IMPORT
+#endif
+
 #if defined(LAIUE_BUILD_HTTP)
 #define LAIUE_HTTP_API LAIUE_EXPORT
 #else

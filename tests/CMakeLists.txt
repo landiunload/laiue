@@ -162,6 +162,11 @@ laiue_add_harness(laiue_task_pool_test TaskPoolTestEntryPoint task_pool_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.pool TIMEOUT 20)
 
 # Persist.
+if(TARGET laiue_auth)
+    laiue_add_harness(laiue_auth_test AuthTestEntry auth_test.c
+        LIBRARIES laiue_auth TEST laiue.auth.provider)
+endif()
+
 if(TARGET laiue_http)
     laiue_add_harness(laiue_http_test HttpTestEntryPoint http_test.c
         LIBRARIES laiue_http laiue::platform_support TEST laiue.http.loopback TIMEOUT 30)

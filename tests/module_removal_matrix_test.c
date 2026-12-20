@@ -314,6 +314,7 @@ LAIUE_TEST_ENTRY(ModuleRemovalMatrixTestEntryPoint)
         L"animation",     L"persist",
         L"navigation",    L"net",
         L"journal",       L"http",
+        L"auth",
     };
     for (uint32_t index = 0u; index < sizeof(names) / sizeof(names[0]); ++index)
         (void)ProbeModule(names[index]);
