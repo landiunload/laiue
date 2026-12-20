@@ -95,7 +95,10 @@ static uint32_t LoadModules(LaiueModuleHost *host, uint32_t graphical, uint32_t 
 #if defined(LAIUE_ANIMATION_DEMO_GRAPHICS)
     if (graphical)
     {
-#if defined(LAIUE_ANIMATION_DEMO_D3D12)
+#if defined(LAIUE_USE_RENDER_MODULE)
+        names[count++] = "render";
+        provider = "laiue.graphics";
+#elif defined(LAIUE_ANIMATION_DEMO_D3D12)
         names[count++] = offscreen ? "graphics_vulkan" : "graphics_d3d12";
         provider = offscreen ? "laiue.graphics.vulkan" : "laiue.graphics.d3d12";
 #else

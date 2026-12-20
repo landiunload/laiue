@@ -93,6 +93,12 @@ if(HOST_WIN32)
 else()
     set(executable_suffix "")
 endif()
+if(EXISTS "${prefix}/include/laiue/ui/ui_service.h")
+    execute_process(
+        COMMAND "${consumer_binary}/ui-only/laiue_ui_consumer${executable_suffix}"
+        WORKING_DIRECTORY "${consumer_binary}/ui-only"
+        COMMAND_ERROR_IS_FATAL ANY)
+endif()
 execute_process(
     COMMAND "${executable_directory}/laiue_bootstrap_consumer${executable_suffix}" isolated
     COMMAND_ERROR_IS_FATAL ANY)

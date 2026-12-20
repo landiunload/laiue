@@ -47,8 +47,12 @@ if(NOT ANDROID OR NOT LAIUE_BUILD_ANDROID_WALK)
         if(walk_static AND NOT LAIUE_WALK_STATIC_WITH_VOXEL)
             list(APPEND walk_modules laiue_numeric)
         endif()
-        list(APPEND walk_modules laiue_window laiue_input ${walk_graphics} laiue_ui
+        list(APPEND walk_modules laiue_window laiue_input ${walk_graphics}
             laiue_scene_math laiue_scene)
+        if(TARGET laiue_ui)
+            list(APPEND walk_modules laiue_ui)
+            target_compile_definitions(laiue_walk PRIVATE LAIUE_WALK_WITH_UI=1)
+        endif()
         target_compile_definitions(laiue_walk PRIVATE LAIUE_WALK_WINDOWED=1)
     endif()
     # Static profiles link every module; dynamic ones only build them first.

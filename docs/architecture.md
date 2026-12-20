@@ -27,7 +27,7 @@
 | `render` | backend-neutral graphics device плюс providers D3D12/Vulkan, GPU-меши, шейдеры и текстуры; content подключается таблицей сервиса |
 | `voxel_render` | композиционный adapter для world/mesh/render; не импортирует эти DLL напрямую |
 | `scene` | камера, матрицы и panorama; streaming и raycast — отдельные providers |
-| `ui` | immediate-mode UI draw lists поверх `laiue.graphics.device` |
+| `ui` | подготовка команд интерфейса без окна и графического устройства |
 | `navigation` | поиск путей: граф сетей с видами транспорта, сетка свободного движения, поля потока; см. [navigation.md](navigation.md) |
 | `frame_monitor` | только Debug/RelWithDebInfo: время кадра и зон, перцентили, журнал спайков; см. [diagnostics.md](diagnostics.md) |
 | `persist` | сохранения: секции с версиями, контрольные суммы, атомарная замена файла, фоновые запись и загрузка; см. [persist.md](persist.md) |
@@ -53,8 +53,8 @@ external application
               ├── mesh ───────── world
               ├── render ─────── platform_support (content и device services)
               ├── voxel_render ─ world + mesh + render (service tables)
-              ├── scene ──────── world + mesh + render
-              └── ui ─────────── graphics.device
+              ├── scene ──────── scene_math + graphics
+              └── ui ─────────── список команд и атлас шрифта
 ```
 
 `window` и `input` находятся на границе ОС и не нужны core-профилю;

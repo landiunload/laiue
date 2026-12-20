@@ -25,7 +25,10 @@
 #define MATRIX_SUFFIX L".so"
 #endif
 
-#define MATRIX_MAX_MODULES 32u
+#include "removal_providers.h"
+
+/* One graphics provider per profile. Diagnostics may be excluded by config. */
+#define MATRIX_MAX_MODULES ((sizeof(core) + sizeof(diagnostics)) / sizeof(core[0]))
 #define MATRIX_MAX_SERVICES 8u
 
 typedef struct MatrixModule
@@ -241,7 +244,7 @@ static uint32_t RunProfile(LaiueModuleHost *host, uint32_t removed, MatrixVarian
     bool complete = removedModule == NULL;
     for (uint32_t index = 0u; index < moduleCount; ++index)
         complete = complete && expected[index];
-    // Модуль без поставщика в этой сборке (UI без графики) тоже даёт
+    // Модуль без поставщика в этой сборке (например, аудиопаки без микшера) тоже даёт
     // частичный профиль; полный профиль обязан загрузиться целиком.
     ExpectFor(complete ? status == LAIUE_MODULE_OK : status == LAIUE_MODULE_PARTIAL,
               complete ? "complete profile loads every module"
@@ -290,38 +293,26 @@ LAIUE_TEST_ENTRY(ModuleRemovalMatrixTestEntryPoint)
 {
     Expect(PlatformExecutableDirectory(directory, LAIUE_PLATFORM_PATH_CAPACITY),
            "executable directory resolves");
-    Expect(ArtifactPath(missingPath, L"removal_matrix_absent", MATRIX_SUFFIX), "missing path fits");
-    Expect(ArtifactPath(corruptPath, L"removal_matrix_corrupt", MATRIX_SUFFIX),
-           "corrupt path fits");
+    /* Concurrent runs share the executable directory. Never overwrite or
+     * remove another run's deliberately corrupt artifact. */
+    wchar_t name[] = L"removal_matrix_0000000000000000";
+    uint8_t random[16];
+    Expect(PlatformRandomBytes(random, sizeof(random)), "unique artifact name");
+    for (size_t i = 0u; i < sizeof(random); ++i)
+        name[sizeof(name) / sizeof(name[0]) - 2u - i] = L"0123456789abcdef"[random[i] & 15u];
+    Expect(ArtifactPath(corruptPath, name, MATRIX_SUFFIX), "corrupt path fits");
+    name[0] = L'x';
+    Expect(ArtifactPath(missingPath, name, MATRIX_SUFFIX), "missing path fits");
     static const uint8_t garbage[64] = {
         0x4c, 0x41, 0x49, 0x55, 0x45, 0x00, 0xff, 0x13, 0x37, 0x00, 0x01, 0x02,
     };
     Expect(PlatformWriteEntireFile(corruptPath, garbage, sizeof(garbage)),
            "corrupt artifact is written");
 
-    static const wchar_t *const names[] = {
-        L"numeric",       L"task",
-        L"content",       L"character",
-        L"world",         L"voxel",
-        L"voxel_raycast", L"physics",
-        L"audio",         L"audio_output",
-        L"audio_pack",    L"ui",
-        L"mesher",        L"scene_math",
-        L"scene",         L"graphics_profile",
-        L"window",        L"input",
-        L"voxel_render",  L"model",
-        L"mesh_world",    L"mesh_world_render",
-        L"animation",     L"persist",
-        L"navigation",    L"net",
-        L"journal",       L"http",
-        L"auth",          L"kv",
-    };
-    for (uint32_t index = 0u; index < sizeof(names) / sizeof(names[0]); ++index)
-        (void)ProbeModule(names[index]);
-    // Ровно один поставщик графики: отдельный бэкенд, а совместимый
-    // агрегат laiue_render — только если отдельных провайдеров нет.
-    if (!ProbeModule(L"graphics_d3d12") && !ProbeModule(L"graphics_vulkan"))
-        (void)ProbeModule(L"render");
+    for (size_t i = 0u; i < sizeof(core) / sizeof(core[0]); ++i)
+        Expect(ProbeModule(core[i]), "configured module artifact is present");
+    for (size_t i = 0u; diagnostics[i]; ++i)
+        (void)ProbeModule(diagnostics[i]);
     Expect(moduleCount >= 8u, "core modules are present");
 
     LaiueModuleHostConfigV1 config;
@@ -330,25 +321,37 @@ LAIUE_TEST_ENTRY(ModuleRemovalMatrixTestEntryPoint)
     LaiueModuleHost *host = LaiueModuleHostCreate(&config, &diagnostic);
     Expect(host != NULL, "module host creates");
 
-    const uint32_t fullCount = RunProfile(host, moduleCount, MATRIX_REMOVED);
-    Expect(fullCount >= 8u, "core modules start in the complete profile");
-    uint32_t variants = 0u;
-    for (uint32_t removed = 0u; removed < moduleCount; ++removed)
+    /* Competing providers publish the same services. Exercise each alone,
+     * and run the complete removal matrix even on builds without graphics. */
+    const uint32_t common = moduleCount;
+    uint32_t tested = 0u;
+    const size_t count = sizeof(graphics) / sizeof(graphics[0]) - 1u;
+    for (size_t provider = 0u; provider < (count ? count : 1u); ++provider)
     {
-        (void)RunProfile(host, removed, MATRIX_REMOVED);
-        (void)RunProfile(host, removed, MATRIX_CORRUPT);
-        (void)RunProfile(host, removed, MATRIX_CORRUPT_SELECTED);
-        variants += 3u;
+        moduleCount = common;
+        if (graphics[provider])
+            Expect(ProbeModule(graphics[provider]), "configured graphics provider is present");
+        Expect(RunProfile(host, moduleCount, MATRIX_REMOVED) >= 8u, "core modules start");
+        for (uint32_t removed = 0u; removed < moduleCount; ++removed)
+        {
+            (void)RunProfile(host, removed, MATRIX_REMOVED);
+            (void)RunProfile(host, removed, MATRIX_CORRUPT);
+            (void)RunProfile(host, removed, MATRIX_CORRUPT_SELECTED);
+        }
+        tested += moduleCount;
     }
 
     LaiueModuleHostDestroy(host);
     Expect(PlatformDeleteFile(corruptPath), "corrupt artifact is removed");
-    Expect(variants == moduleCount * 3u, "every module was removed in every variant");
-    char digits[4] = {'0', '0', '\0', '\0'};
-    digits[0] = (char)('0' + moduleCount / 10u);
-    digits[1] = (char)('0' + moduleCount % 10u);
+    char digits[11] = {0};
+    size_t i = sizeof(digits) - 1u;
+    do
+    {
+        digits[--i] = (char)('0' + tested % 10u);
+        tested /= 10u;
+    } while (tested);
     LaiueTestRuntimeWrite("Module removal matrix passed for ");
-    LaiueTestRuntimeWrite(digits);
-    LaiueTestRuntimeWrite(" modules\r\n");
+    LaiueTestRuntimeWrite(digits + i);
+    LaiueTestRuntimeWrite(" module/profile pairs\r\n");
     LAIUE_TEST_SUCCESS();
 }

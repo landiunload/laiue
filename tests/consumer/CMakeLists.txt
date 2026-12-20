@@ -29,6 +29,14 @@ else()
     laiue_use_modules(laiue_bootstrap_consumer numeric)
 endif()
 
+if(TARGET laiue::ui)
+    add_executable(laiue_ui_consumer ui_consumer.c)
+    target_compile_features(laiue_ui_consumer PRIVATE c_std_17)
+    set_target_properties(laiue_ui_consumer PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/ui-only>")
+    laiue_use_modules(laiue_ui_consumer ui)
+endif()
+
 add_executable(laiue_worker_consumer worker_consumer.c)
 target_compile_features(laiue_worker_consumer PRIVATE c_std_17)
 target_link_libraries(laiue_worker_consumer PRIVATE laiue::bootstrap)

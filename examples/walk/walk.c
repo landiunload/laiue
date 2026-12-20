@@ -1108,7 +1108,9 @@ static LaiueModuleStatus LoadWalkModules(LaiueModuleHost *host, LaiueModuleLoadR
     names[nameCount++] = "physics";
     names[nameCount++] = "mesher";
     names[nameCount++] = renderName;
+#if defined(LAIUE_WALK_WITH_UI)
     names[nameCount++] = "ui";
+#endif
     names[nameCount++] = "scene_math";
     names[nameCount++] = "scene";
     /* The executable chooses exactly one standalone provider at configure
@@ -1148,7 +1150,9 @@ static LaiueModuleStatus LoadWalkModules(LaiueModuleHost *host, LaiueModuleLoadR
     modules[moduleCount++] = LaiueWindowGetStaticModuleApiV1();
     modules[moduleCount++] = LaiueInputGetStaticModuleApiV1();
     modules[moduleCount++] = LaiueGraphicsGetStaticModuleApiV1();
+#if defined(LAIUE_WALK_WITH_UI)
     modules[moduleCount++] = LaiueUiGetStaticModuleApiV1();
+#endif
     modules[moduleCount++] = LaiueSceneMathGetStaticModuleApiV1();
     modules[moduleCount++] = LaiueSceneGetStaticModuleApiV1();
     modules[moduleCount++] = LaiueMesherGetStaticModuleApiV1();

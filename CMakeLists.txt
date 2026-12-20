@@ -28,10 +28,7 @@ option(LAIUE_BUILD_GRAPHICS
     "Build the window/input/mesher/render/scene graphics layer"
     ${_laiue_graphics_default})
 
-# Audio mixer, platform output, and UI are technology modules in their own
-# right. UI does not require a renderer at compile time, but its runtime
-# service graph requires laiue.graphics; headless profiles can still build it
-# and omit it from the selected module profile.
+# UI builds draw lists independently of any window or graphics backend.
 option(LAIUE_BUILD_AUDIO "Build the audio mixer and deterministic offscreen output" ON)
 option(LAIUE_BUILD_AUDIO_OUTPUT "Build the optional WASAPI/ALSA audio output provider" ON)
 option(LAIUE_BUILD_AUDIO_PACK "Build the optional audio pack/decoder module" ON)
@@ -326,6 +323,11 @@ laiue_install_headers(laiue_window platform
 laiue_install_headers(laiue_audio audio
     audio/audio.h audio/audio_stream.h audio/audio_offscreen.h audio/audio_service.h)
 laiue_install_headers(laiue_audio_output audio audio/audio_output_service.h)
+# The pack contract takes opaque AudioDevice and AudioClip handles even
+# when the mixer implementation will be supplied by another package.
+if(NOT TARGET laiue_audio)
+    laiue_install_headers(laiue_audio_pack audio audio/audio.h)
+endif()
 laiue_install_headers(laiue_audio_pack audio audio/audio_pack.h audio/audio_pack_service.h)
 laiue_install_headers(laiue_mesher mesh
     graphics/mesh/chunk_mesher.h graphics/mesh/mesher_service.h graphics/mesh/surface_mesher.h)
