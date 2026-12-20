@@ -140,6 +140,7 @@ static uint32_t ModuleStart(void *context)
         .tryAddU128 = LaiueUInt128TryAdd,
         .trySubU128 = LaiueUInt128TrySub,
         .compareU128 = LaiueUInt128Compare,
+        .tryMulDivFloorU64 = LaiueUInt64TryMulDivFloor,
     };
     const LaiueModuleServiceV1 extension = {
         .name = LAIUE_DECIMAL_SERVICE_NAME,

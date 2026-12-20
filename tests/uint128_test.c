@@ -122,5 +122,22 @@ LAIUE_TEST_ENTRY(UInt128TestEntry)
                !LaiueUInt128TrySub(zero, one, &out) && Same(out, sentinel) &&
                !LaiueUInt128TrySub(one, half, &out) && Same(out, sentinel),
            "overflow and underflow preserve both output words");
+
+    uint64_t q = 0u;
+    const uint64_t top = UINT64_C(1) << 63u;
+    Expect(LaiueUInt64TryMulDivFloor(0u, UINT64_MAX, 1u, &q) && q == 0u &&
+               LaiueUInt64TryMulDivFloor(7u, 5u, 6u, &q) && q == 5u &&
+               LaiueUInt64TryMulDivFloor(UINT64_MAX, 1u, 1u, &q) && q == UINT64_MAX,
+           "zero product, floor and narrow limit");
+    Expect(LaiueUInt64TryMulDivFloor(top, 2u, 3u, &q) && q == UINT64_MAX / 3u &&
+               LaiueUInt64TryMulDivFloor(top, top, top + 1u, &q) && q == top - 1u &&
+               LaiueUInt64TryMulDivFloor(UINT64_MAX, UINT64_MAX, UINT64_MAX, &q) && q == UINT64_MAX,
+           "full-width products and largest representable quotient");
+    q = 123u;
+    Expect(!LaiueUInt64TryMulDivFloor(0u, 0u, 0u, &q) && q == 123u &&
+               !LaiueUInt64TryMulDivFloor(top, 2u, 1u, &q) && q == 123u &&
+               !LaiueUInt64TryMulDivFloor(UINT64_MAX, UINT64_MAX, UINT64_MAX - 1u, &q) &&
+               q == 123u && !LaiueUInt64TryMulDivFloor(1u, 1u, 1u, NULL),
+           "reject zero divisor, quotient at or above 2^64 and null output");
     LAIUE_TEST_SUCCESS();
 }
