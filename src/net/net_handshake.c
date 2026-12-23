@@ -73,13 +73,19 @@ static bool ServerKeysReady(LaiueNetEndpoint *endpoint)
          * отказе генератора прежние ключи служат дальше. */
         const uint8_t next = (uint8_t)(endpoint->cookieEpoch + 1u);
         const bool both = endpoint->now - endpoint->cookieRotateAt >= NET_COOKIE_LIFETIME;
-        if (NetRandom(endpoint, endpoint->cookieKeys[next & 1u], NET_KEY_SIZE) &&
-            (!both ||
-             NetRandom(endpoint, endpoint->cookieKeys[endpoint->cookieEpoch & 1u], NET_KEY_SIZE)))
+        uint8_t keys[2][NET_KEY_SIZE];
+        /* Генератор может частично записать результат до отказа. Ни один
+         * действующий ключ не меняется, пока не готовы все новые. */
+        if (NetRandom(endpoint, keys[0], NET_KEY_SIZE) &&
+            (!both || NetRandom(endpoint, keys[1], NET_KEY_SIZE)))
         {
+            memcpy(endpoint->cookieKeys[next & 1u], keys[0], NET_KEY_SIZE);
+            if (both)
+                memcpy(endpoint->cookieKeys[endpoint->cookieEpoch & 1u], keys[1], NET_KEY_SIZE);
             endpoint->cookieEpoch = next;
             endpoint->cookieRotateAt = endpoint->now + NET_COOKIE_LIFETIME;
         }
+        NetWipe(keys, sizeof(keys));
     }
     return true;
 }
