@@ -150,8 +150,54 @@ static uint8_t Pattern(uint32_t identity, uint32_t direction, uint32_t channel, 
 static void Fill(uint8_t *bytes, uint32_t size, uint32_t identity, uint32_t direction,
                  uint32_t channel, uint32_t index)
 {
-    for (uint32_t position = 0u; position < size; ++position)
-        bytes[position] = Pattern(identity, direction, channel, index, position);
+    /* The low byte repeats every 256 positions; the high byte adds 3.
+     * Keep Pattern independent in the receiver. This table changes only
+     * payload generation, including repeated attempts under backpressure. */
+    static uint8_t rows[256u][256u];
+    static bool ready;
+    if (!ready)
+    {
+        for (uint32_t base = 0u; base < 256u; ++base)
+            for (uint32_t low = 0u; low < 256u; ++low)
+                rows[base][low] = (uint8_t)(base + low * 13u);
+        ready = true;
+    }
+    uint8_t base = (uint8_t)(identity * 131u + direction * 17u + channel * 29u + index * 7u);
+    while (size != 0u)
+    {
+        const uint32_t count = size < 256u ? size : 256u;
+        memcpy(bytes, rows[base], count);
+        bytes += count;
+        size -= count;
+        base = (uint8_t)(base + 3u);
+    }
+}
+
+static void TestFillPattern(void)
+{
+    /* Every possible low-byte seed over one whole pattern period. */
+    for (uint32_t identity = 0u; identity < 256u; ++identity)
+    {
+        Fill(scratch, 65536u, identity, 0u, 0u, 0u);
+        for (uint32_t position = 0u; position < 65536u; ++position)
+            Expect(scratch[position] == Pattern(identity, 0u, 0u, 0u, position),
+                   "fixture pattern preserves every low-byte seed");
+    }
+
+    /* Partial blocks and boundaries, including a zero-length write. */
+    static const uint32_t sizes[] = {
+        0u, 1u, 2u, 255u, 256u, 257u, 1000u, 65535u, 65536u, 65537u, SCRATCH_BYTES - 1u};
+    for (uint32_t sample = 0u; sample < COUNT_OF(sizes); ++sample)
+    {
+        const uint32_t size = sizes[sample];
+        scratch[size] = 0xCCu;
+        Fill(scratch, size, UINT32_MAX, 123456u, 63u, UINT32_MAX - 1u);
+        for (uint32_t position = 0u; position < size; ++position)
+            Expect(scratch[position] ==
+                       Pattern(UINT32_MAX, 123456u, 63u, UINT32_MAX - 1u, position),
+                   "fixture pattern preserves partial blocks");
+        Expect(scratch[size] == 0xCCu, "fixture fill respects the requested size");
+    }
 }
 
 static void Store32(uint8_t *bytes, uint32_t value)
@@ -2903,6 +2949,7 @@ static void ReadSeedOffset(void)
 LAIUE_TEST_ENTRY(NetTestEntryPoint)
 {
     ReadSeedOffset();
+    TestFillPattern();
     TestAddresses();
     TestLifecycle();
     TestHandshakePolicies();

@@ -1,4 +1,5 @@
 #include "http/http.h"
+#include "crypto/wipe.h"
 #include "platform/http_io.h"
 #include "platform/system.h"
 
@@ -21,6 +22,7 @@ typedef struct Client
     LaiueHttpRequest request;
     uint64_t accepted;
     uint32_t used;
+    uint32_t dirtyBytes;
     uint32_t headers;
     uint32_t sent;
     uint32_t completion;
@@ -106,6 +108,11 @@ static void Disconnect(Client *s)
     if (s->phase != LISTENING)
     {
         PlatformHttpDisconnect(&s->io);
+        /* An Authorization header, request body, or response can contain
+         * credentials. The response may be smaller than the request, so wipe
+         * the full high-water span rather than the current message length. */
+        CryptoWipe(s->data, s->dirtyBytes);
+        s->dirtyBytes = 0u;
         s->phase = LISTENING;
         s->request = (LaiueHttpRequest){0};
         s->used = 0u;
@@ -342,6 +349,8 @@ static void QueueReply(Client *s, uint32_t status, uint32_t type, const void *bo
         memmove(s->data + n, body, size);
     memcpy(s->data, header, n);
     s->used = n + size;
+    if (s->dirtyBytes < s->used)
+        s->dirtyBytes = s->used;
     s->sent = 0u;
     s->completion = completion;
     s->phase = WRITING;
@@ -385,6 +394,8 @@ static uint32_t Receive(Client *s)
     if (n == 0)
         return LAIUE_HTTP_PENDING;
     s->used += (uint32_t)n;
+    if (s->dirtyBytes < s->used)
+        s->dirtyBytes = s->used;
     if (!s->headers)
     {
         /* Inspect each possible delimiter once, including a split CRLF. */

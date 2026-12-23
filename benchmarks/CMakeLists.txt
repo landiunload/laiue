@@ -10,6 +10,8 @@ laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
 if(TARGET laiue_kv)
     laiue_add_harness(laiue_kv_benchmark KvBenchmarkEntry kv_benchmark.c
         LIBRARIES laiue::kv laiue::journal laiue::platform_support)
+    laiue_add_harness(laiue_queued_kv_benchmark QueuedKvBenchmarkEntry queued_kv_benchmark.c
+        LIBRARIES laiue::kv laiue::journal laiue::task laiue::platform_support)
 endif()
 
 if(TARGET laiue_journal)
