@@ -356,7 +356,7 @@ static void TestPartialEventDrain(void)
     };
     LaiueNetEndpoint *endpoint = NULL;
     LaiueNetConnectDesc connectDesc = {.structSize = sizeof(connectDesc)};
-    LaiueNetPeer held, ring[backlog];
+    LaiueNetPeer held = 0u, ring[backlog];
     uint32_t warm = 0u;
     size_t warmBytes = 0u;
     failAllocateCall = 0u;
@@ -368,7 +368,7 @@ static void TestPartialEventDrain(void)
            "a live connecting peer has a reserved terminal event");
     for (uint32_t i = 0u; i < rounds; ++i)
     {
-        LaiueNetPeer peer;
+        LaiueNetPeer peer = 0u;
         Expect(LaiueNetConnect(endpoint, &connectDesc, &peer) == LAIUE_NET_OK &&
                    LaiueNetDisconnect(endpoint, peer, i, 0u) == LAIUE_NET_OK,
                "another connection starts and ends");
