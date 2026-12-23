@@ -305,6 +305,20 @@ static bool EventsEnsure(LaiueNetEndpoint *endpoint, uint32_t needed)
 {
     if (needed <= endpoint->eventCapacity)
         return true;
+    /* Уже прочитанные записи не должны накапливаться, если приложение
+     * постоянно оставляет небольшой хвост. Сдвиг только после расхода
+     * половины массива сохраняет амортизированную стоимость добавления.
+     * Место под обещанные DISCONNECTED остаётся в needed. */
+    if (endpoint->eventHead != 0u && endpoint->eventHead >= endpoint->eventCapacity / 2u)
+    {
+        endpoint->eventCount -= endpoint->eventHead;
+        needed -= endpoint->eventHead;
+        memmove(endpoint->events, endpoint->events + endpoint->eventHead,
+                (size_t)endpoint->eventCount * sizeof(LaiueNetEvent));
+        endpoint->eventHead = 0u;
+        if (needed <= endpoint->eventCapacity)
+            return true;
+    }
     uint32_t capacity = endpoint->eventCapacity != 0u ? endpoint->eventCapacity : 64u;
     while (capacity < needed)
         capacity *= 2u;

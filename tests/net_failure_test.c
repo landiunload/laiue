@@ -25,7 +25,8 @@
 #define SCENARIO_MICROSECONDS UINT64_C(20000000)
 #define FAILURE_LIMIT 4000u
 
-static uint32_t allocateCalls, failAllocateCall, liveAllocations;
+static uint32_t allocateCalls, failAllocateCall, liveAllocations, reallocateCalls;
+static size_t largestReallocation;
 static bool failPersistently;
 static uint8_t scratch[80000];
 
@@ -61,6 +62,9 @@ void *NetTestAllocate(size_t size, bool zero)
 
 void *NetTestReallocate(void *memory, size_t size, bool zeroNew)
 {
+    ++reallocateCalls;
+    if (size > largestReallocation)
+        largestReallocation = size;
     if (Fails())
         return NULL;
     void *grown = PlatformReallocate(memory, size, zeroNew);
@@ -300,8 +304,119 @@ static bool RunScenario(uint32_t control, uint32_t failAt, bool persistent)
     return !reached;
 }
 
+static int32_t DiscardSend(void *context, const LaiueNetAddress *to, const void *bytes, uint32_t size)
+{
+    (void)context;
+    (void)to;
+    (void)bytes;
+    (void)size;
+    return 0;
+}
+
+static int32_t EmptyReceive(void *context, LaiueNetAddress *from, void *bytes, uint32_t capacity)
+{
+    (void)context;
+    (void)from;
+    (void)bytes;
+    (void)capacity;
+    return 0;
+}
+
+static void WriteCount(size_t value)
+{
+    char text[24];
+    size_t index = sizeof(text) - 1u;
+    text[index] = '\0';
+    do
+    {
+        text[--index] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    LaiueTestRuntimeWrite(text + index);
+}
+
+/* The application consumes one event at a time but always leaves a small
+ * backlog. Its event table must not grow with the lifetime of the endpoint. */
+static void TestPartialEventDrain(void)
+{
+    enum { backlog = 16, rounds = 1024 };
+    uint64_t random = UINT64_C(0x9E3779B97F4A7C15);
+    const LaiueNetDriverV1 driver = {
+        .structSize = sizeof(driver),
+        .send = DiscardSend,
+        .receive = EmptyReceive,
+    };
+    const LaiueNetEndpointDesc desc = {
+        .structSize = sizeof(desc),
+        .driver = &driver,
+        .protocolId = PROTOCOL,
+        .maxPeers = 2u,
+        .random = TestRandom,
+        .randomContext = &random,
+    };
+    LaiueNetEndpoint *endpoint = NULL;
+    LaiueNetConnectDesc connectDesc = {.structSize = sizeof(connectDesc)};
+    LaiueNetPeer held, ring[backlog];
+    uint32_t warm = 0u;
+    size_t warmBytes = 0u;
+    failAllocateCall = 0u;
+    reallocateCalls = 0u;
+    largestReallocation = 0u;
+    Expect(LaiueNetEndpointCreate(&desc, &endpoint) == LAIUE_NET_OK &&
+               LaiueNetAddressParse("10.0.0.2:5000", &connectDesc.address) == LAIUE_NET_OK &&
+               LaiueNetConnect(endpoint, &connectDesc, &held) == LAIUE_NET_OK,
+           "a live connecting peer has a reserved terminal event");
+    for (uint32_t i = 0u; i < rounds; ++i)
+    {
+        LaiueNetPeer peer;
+        Expect(LaiueNetConnect(endpoint, &connectDesc, &peer) == LAIUE_NET_OK &&
+                   LaiueNetDisconnect(endpoint, peer, i, 0u) == LAIUE_NET_OK,
+               "another connection starts and ends");
+        if (i >= backlog)
+        {
+            LaiueNetEvent event = {.structSize = sizeof(event)};
+            Expect(LaiueNetPollEvent(endpoint, &event) && event.type == LAIUE_NET_EVENT_DISCONNECTED &&
+                       event.reason == LAIUE_NET_REASON_LOCAL && event.code == i - backlog &&
+                       event.peer == ring[i % backlog], "partial event consumption preserves order");
+        }
+        ring[i % backlog] = peer;
+        Expect(LaiueNetUpdate(endpoint, (uint64_t)(i + 1u) * TICK) == LAIUE_NET_OK,
+               "update with a nonempty backlog");
+        if (i + 1u == backlog)
+        {
+            warm = reallocateCalls;
+            warmBytes = largestReallocation;
+        }
+    }
+    Expect(LaiueNetDisconnect(endpoint, held, rounds, 0u) == LAIUE_NET_OK,
+           "reserved terminal event survives compaction");
+    for (uint32_t i = rounds - backlog; i <= rounds; ++i)
+    {
+        LaiueNetEvent event = {.structSize = sizeof(event)};
+        Expect(LaiueNetPollEvent(endpoint, &event) && event.type == LAIUE_NET_EVENT_DISCONNECTED &&
+                   event.reason == LAIUE_NET_REASON_LOCAL && event.code == i &&
+                   event.peer == (i == rounds ? held : ring[i % backlog]),
+               "drain remaining events in order");
+    }
+    LaiueNetEvent event = {.structSize = sizeof(event)};
+    Expect(!LaiueNetPollEvent(endpoint, &event), "no lost or extra events");
+    LaiueTestRuntimeWrite("Partial event drain: reallocations ");
+    WriteCount(warm);
+    LaiueTestRuntimeWrite(" -> ");
+    WriteCount(reallocateCalls);
+    LaiueTestRuntimeWrite(", largest allocation ");
+    WriteCount(warmBytes);
+    LaiueTestRuntimeWrite(" -> ");
+    WriteCount(largestReallocation);
+    LaiueTestRuntimeWrite(" bytes.\n");
+    Expect(reallocateCalls == warm, "no event table growth under a steady small backlog");
+    LaiueNetEndpointDestroy(endpoint);
+    Expect(liveAllocations == 0u, "all allocations are freed");
+}
+
 LAIUE_TEST_ENTRY(NetFailureTestEntryPoint)
 {
+    TestPartialEventDrain();
     for (uint32_t control = LAIUE_NET_CONGESTION_CUBIC; control <= LAIUE_NET_CONGESTION_BBR;
          ++control)
     {
