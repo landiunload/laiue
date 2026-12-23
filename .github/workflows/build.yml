@@ -1043,9 +1043,9 @@ jobs:
 
   macos-arm64-engine:
     name: macOS core (arm64)
-    # Стандартный ARM64 runner с macOS 27/Xcode 27; прежний macos-26
-    # неоднократно отменялся до запуска задачи. Проверки ниже те же.
-    runs-on: xcode-27
+    # Standard ARM64 runner; macos-26 and xcode-27 were cancelled
+    # before any steps ran. The macOS and iOS checks remain unchanged.
+    runs-on: macos-15
     env:
       LAIUE_CI_PRESET: macos-clang-arm64
       LAIUE_CI_ARCH: arm64
@@ -1127,14 +1127,20 @@ jobs:
       - android-emulator-runtime
       - macos-arm64-engine
       - macos-x86-64-engine
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Require every job to pass
-        if: >
-          always() && (contains(needs.*.result, 'failure') ||
-          contains(needs.*.result, 'cancelled') ||
-          contains(needs.*.result, 'skipped'))
-        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Check the recorded jobs directly: needs.*.result has reported success
+      # for cancelled jobs that never started.
+      - name: Require every recorded job to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/laiue-jobs.json"
+          python3 tools/check_ci_status.py "$RUNNER_TEMP/laiue-jobs.json" "$GITHUB_RUN_ID"
 
   release:
     name: Release
