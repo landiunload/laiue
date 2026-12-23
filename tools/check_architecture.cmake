@@ -180,6 +180,11 @@ foreach(source_file IN LISTS source_files)
             continue()
         endif()
         set(dependency "${CMAKE_MATCH_1}")
+        # HTTP reuses the portable, header-only secure wipe primitive. Keep
+        # all other crypto includes forbidden across the HTTP boundary.
+        if(owner STREQUAL "http" AND include STREQUAL "crypto/wipe.h")
+            continue()
+        endif()
         list(FIND allowed_${owner} "${dependency}" allowed_index)
         if(allowed_index EQUAL -1)
             list(APPEND violations

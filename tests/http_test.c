@@ -245,6 +245,64 @@ static void TestPool(const LaiueHttpServiceV1 *api)
     api->close(server);
 }
 
+/* White-box lifetime check: slot storage stays allocated until close(), even
+ * though the request pointers are no longer part of the public API after
+ * completion. Check the actual storage before any slot reuse, never rely on
+ * stale borrowed pointers in application code. */
+static void ExpectWiped(const void *data, uint32_t size)
+{
+    const uint8_t *bytes = data;
+    for (uint32_t i = 0u; i < size; ++i)
+        Expect(bytes[i] == 0u, "completed HTTP exchange retained sensitive bytes");
+}
+
+static void TestWipe(const LaiueHttpServiceV1 *api)
+{
+    LaiueHttpServer *server = api->open(0u, 1024u, 100u);
+    Expect(server != NULL, "wipe server");
+    char secret[512];
+    memset(secret, 0x5a, sizeof(secret));
+    for (uint32_t ending = 0u; ending < 4u; ++ending)
+    {
+        Client client = Connect(server);
+        Write(client, server, POST "Authorization: Bearer test-secret\r\n"
+                                    "Content-Length: 512\r\n\r\n");
+        WriteBytes(client, secret, sizeof(secret));
+        LaiueHttpRequest request = Await(server, LAIUE_HTTP_REQUEST);
+        const char *token = api->header(server, "Authorization");
+        const uint8_t *body = request.body;
+        Expect(Same(token, "Bearer test-secret") && request.size == sizeof(secret) &&
+                   !memcmp(body, secret, sizeof(secret)), "wipe fixture received");
+        if (ending == 0u)
+        {
+            Expect(api->reply(server, 204u, NULL, 0u), "short response");
+            (void)Await(server, LAIUE_HTTP_SENT);
+        }
+        else if (ending == 1u)
+            api->cancel(server);
+        else if (ending == 2u)
+        {
+            const uint64_t received = PlatformMonotonicMilliseconds();
+            while (PlatformMonotonicMilliseconds() - received < 100u)
+                PlatformSleepMilliseconds(1u);
+            (void)Await(server, LAIUE_HTTP_TIMEOUT);
+        }
+        else
+        {
+            char response[1024];
+            memset(response, 0x6b, sizeof(response));
+            Expect(api->reply(server, 200u, response, sizeof(response)), "long response");
+            (void)Await(server, LAIUE_HTTP_SENT);
+            /* Response extends past the original request's high-water mark. */
+            ExpectWiped(body + sizeof(secret), 256u);
+        }
+        ExpectWiped(token, Length("Bearer test-secret"));
+        ExpectWiped(body, sizeof(secret));
+        CLOSE_CLIENT(client);
+    }
+    api->close(server);
+}
+
 LAIUE_TEST_ENTRY(HttpTestEntryPoint)
 {
     const LaiueHttpServiceV1 *api = LaiueHttpGetStaticServiceV1();
@@ -351,5 +409,6 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
     api->close(server);
     CLOSE_CLIENT(client);
     TestPool(api);
+    TestWipe(api);
     LAIUE_TEST_SUCCESS();
 }

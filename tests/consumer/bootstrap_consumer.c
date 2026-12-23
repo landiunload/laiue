@@ -33,7 +33,18 @@ static bool StoreMatches(const LaiueKvServiceV1 *kv, const LaiueJournalServiceV1
     return matches;
 }
 
-static int CheckStore(const LaiueJournalServiceV1 *journal)
+static uint32_t TimedCommit(const LaiueKvServiceV1 *kv, LaiueKv *store, uint64_t expected,
+                            const LaiueKvMutation *mutation, double *commitSeconds)
+{
+    if (!commitSeconds)
+        return kv->commit(store, expected, mutation, 1u);
+    const double started = LaiueApplicationMonotonicSeconds();
+    const uint32_t result = kv->commit(store, expected, mutation, 1u);
+    *commitSeconds += LaiueApplicationMonotonicSeconds() - started;
+    return result;
+}
+
+static int CheckStore(const LaiueJournalServiceV1 *journal, double *commitSeconds)
 {
     LaiueModuleHost *owner = NULL;
     LaiueModuleDiagnostic diagnostic;
@@ -48,7 +59,7 @@ static int CheckStore(const LaiueJournalServiceV1 *journal)
     if (kv->create(journal, path, &store) == LAIUE_JOURNAL_OK)
     {
         const LaiueKvMutation insert = {LAIUE_KV_INSERT, {"key", 3u}, {"value", 5u}, 0u};
-        const uint32_t written = kv->commit(store, 0u, &insert, 1u);
+        const uint32_t written = TimedCommit(kv, store, 0u, &insert, commitSeconds);
 #if defined(LAIUE_KV_SERVICE_V1_BASE_SIZE)
         const char *backup = "consumer.snapshot.kv";
         const LaiueKvMutation update = {LAIUE_KV_UPDATE, insert.key, {"new", 3u}, 1u};
@@ -57,7 +68,7 @@ static int CheckStore(const LaiueJournalServiceV1 *journal)
                              journal->structSize >= sizeof(*journal) && kv->capture &&
                              journal->copySnapshot && journal->releaseSnapshot &&
                              kv->capture(store, 1u, &snapshot) == LAIUE_JOURNAL_OK && snapshot &&
-                             kv->commit(store, 1u, &update, 1u) == LAIUE_JOURNAL_OK;
+                             TimedCommit(kv, store, 1u, &update, commitSeconds) == LAIUE_JOURNAL_OK;
         kv->close(store);
         const bool copied =
             updated && journal->copySnapshot(snapshot, backup, NULL, NULL) == LAIUE_JOURNAL_OK;
@@ -84,10 +95,21 @@ static int CheckStore(const LaiueJournalServiceV1 *journal)
 }
 
 #if defined(LAIUE_TASK_QUEUE_SERVICE_NAME)
+typedef struct StoreRun
+{
+    const LaiueJournalServiceV1 *journal;
+    double started;
+    double finished;
+    double commitSeconds;
+} StoreRun;
+
 static uint32_t RunStore(void *context)
 {
-    const LaiueJournalServiceV1 *const *journal = context;
-    return (uint32_t)CheckStore(*journal);
+    StoreRun *run = context;
+    run->started = LaiueApplicationMonotonicSeconds();
+    const uint32_t result = (uint32_t)CheckStore(run->journal, &run->commitSeconds);
+    run->finished = LaiueApplicationMonotonicSeconds();
+    return result;
 }
 
 static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
@@ -124,6 +146,8 @@ static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
     LaiueTaskQueue *queue = create(1u, 2u);
     uint64_t ticket = 0u, received = 0u;
     uint32_t result = 40u, value = 40u, unused = 0u;
+    StoreRun run = {journal, 0.0, 0.0, 0.0};
+    double submitted = 0.0, collected = 0.0;
     const char *stage = "create";
     uint32_t status = LAIUE_TASK_QUEUE_INVALID;
     if (!queue)
@@ -132,7 +156,8 @@ static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
     if (takeNext && (status = takeNext(queue, &received, &unused)) != LAIUE_TASK_QUEUE_PENDING)
         goto done;
     stage = "submit";
-    status = api->submit(queue, RunStore, &journal, &ticket);
+    submitted = LaiueApplicationMonotonicSeconds();
+    status = api->submit(queue, RunStore, &run, &ticket);
     if (status != LAIUE_TASK_QUEUE_OK)
         goto done;
 
@@ -152,9 +177,25 @@ static int CheckQueuedStore(const LaiueJournalServiceV1 *journal)
     }
     if (status != LAIUE_TASK_QUEUE_OK || (takeNext && received != ticket))
         goto done;
+    collected = LaiueApplicationMonotonicSeconds();
     stage = "drained";
     if (takeNext && (status = takeNext(queue, &received, &unused)) != LAIUE_TASK_QUEUE_STOPPED)
         goto done;
+    if (value == 0u)
+    {
+        stage = "timing";
+        /* The completion synchronizes access to the callback's measurements. */
+        const double workerSeconds = run.finished - run.started;
+        if (!(submitted <= run.started && run.started <= run.finished &&
+              run.finished <= collected && run.commitSeconds >= 0.0 &&
+              run.commitSeconds <= workerSeconds))
+            goto done;
+        printf("kv_queue_timing_ms submit_to_start=%.3f worker=%.3f kv_commit=%.3f "
+               "finish_to_collect=%.3f total=%.3f\n",
+               (run.started - submitted) * 1000.0, workerSeconds * 1000.0,
+               run.commitSeconds * 1000.0, (collected - run.finished) * 1000.0,
+               (collected - submitted) * 1000.0);
+    }
     result = value;
 done:
     if (result == 40u)
@@ -197,7 +238,7 @@ static int CheckServices(void)
 #if defined(LAIUE_TASK_QUEUE_SERVICE_NAME)
         result = CheckQueuedStore(journal);
 #else
-        result = CheckStore(journal);
+        result = CheckStore(journal, NULL);
 #endif
 #endif
     LaiueModuleHostDestroy(owner);

@@ -146,4 +146,10 @@ foreach(consumer IN ITEMS laiue_consumer laiue_bootstrap_consumer laiue_worker_c
             "Installed ${consumer} failed (${run_result}):\n"
             "${run_output}${run_error}")
     endif()
+    if(consumer STREQUAL "laiue_bootstrap_consumer")
+        string(REGEX MATCH "kv_queue_timing_ms [^\r\n]+" kv_timing "${run_output}")
+        if(kv_timing)
+            message(STATUS "${kv_timing}")
+        endif()
+    endif()
 endforeach()
