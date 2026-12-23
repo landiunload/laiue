@@ -245,6 +245,55 @@ static void TestPool(const LaiueHttpServiceV1 *api)
     api->close(server);
 }
 
+/* Exercise the configured maximum, not just a two-client pool. Every
+ * incomplete exchange must expire and every slot must then accept a fresh
+ * request without retaining headers or body from the previous occupant. */
+static void TestPoolSaturation(const LaiueHttpServiceV1 *api)
+{
+    LaiueHttpServer *server =
+        api->openPool(0, 4u, 2000u, LAIUE_HTTP_MAX_CLIENTS, 0u);
+    Expect(server != NULL, "maximum client pool");
+    Client clients[LAIUE_HTTP_MAX_CLIENTS];
+    LaiueHttpRequest request;
+    for (uint32_t i = 0u; i < LAIUE_HTTP_MAX_CLIENTS; ++i)
+    {
+        clients[i] = Connect(server);
+        if (i % 2u)
+            Write(clients[i], server, POST "Authorization: Bearer fixture\r\n"
+                                           "Content-Length: 4\r\n\r\nab");
+        else
+            Write(clients[i], server, GET "X-Lab-Token: unfinished");
+        Expect(api->poll(server, &request) == LAIUE_HTTP_PENDING,
+               "partial exchange at maximum capacity");
+    }
+    for (uint32_t i = 0u; i < LAIUE_HTTP_MAX_CLIENTS; ++i)
+    {
+        request = Await(server, LAIUE_HTTP_TIMEOUT);
+        Expect(!request.method && !request.target && !request.body && !request.size &&
+                   !api->header(server, "Authorization"),
+               "expired slot exposes no request");
+    }
+    for (uint32_t i = 0u; i < LAIUE_HTTP_MAX_CLIENTS; ++i)
+        CLOSE_CLIENT(clients[i]);
+    Expect(api->poll(server, &request) == LAIUE_HTTP_PENDING,
+           "no additional completion after pool expires");
+
+    for (uint32_t i = 0u; i < LAIUE_HTTP_MAX_CLIENTS; ++i)
+    {
+        Client client = Connect(server);
+        Write(client, server, POST "Content-Length: 4\r\n\r\nwxyz");
+        request = Await(server, LAIUE_HTTP_REQUEST);
+        Expect(request.method == LAIUE_HTTP_POST && Same(request.target, "/binary") &&
+                   request.size == 4u && !memcmp(request.body, "wxyz", 4u) &&
+                   !api->header(server, "Authorization") && !api->header(server, "X-Lab-Token"),
+               "reclaimed slot contains only the fresh request");
+        Expect(api->reply(server, 200u, request.body, request.size), "reclaimed slot reply");
+        (void)Await(server, LAIUE_HTTP_SENT);
+        CheckReply(client, "HTTP/1.1 200 ", "Content-Length: 4\r\n", "wxyz", 4u, false);
+    }
+    api->close(server);
+}
+
 /* White-box lifetime check: slot storage stays allocated until close(), even
  * though the request pointers are no longer part of the public API after
  * completion. Check the actual storage before any slot reuse, never rely on
@@ -409,6 +458,7 @@ LAIUE_TEST_ENTRY(HttpTestEntryPoint)
     api->close(server);
     CLOSE_CLIENT(client);
     TestPool(api);
+    TestPoolSaturation(api);
     TestWipe(api);
     LAIUE_TEST_SUCCESS();
 }
