@@ -315,8 +315,18 @@ static void NodeHandle(Node *node, const LaiueNetEvent *event)
 
 /* ---- Мир ---------------------------------------------------------------------------- */
 
+static uint64_t *randomFailState;
+static uint32_t randomFailCountdown;
+
 static bool TestRandom(void *context, void *output, uint32_t size)
 {
+    if (context == randomFailState && randomFailCountdown != 0u &&
+        --randomFailCountdown == 0u)
+    {
+        /* A provider can fail after modifying part of its destination. */
+        memset(output, 0xA5, size / 2u);
+        return false;
+    }
     uint64_t *state = context;
     uint8_t *bytes = output;
     for (uint32_t index = 0u; index < size; ++index)
@@ -2378,6 +2388,60 @@ static int32_t Exchange(Node *raw, const Node *server, uint32_t size, uint8_t *r
     return answered;
 }
 
+static void PrepareHello(void)
+{
+    memset(scratch, 0, 1200u);
+    scratch[0] = 0x81u;
+    scratch[1] = 1u;
+    for (uint32_t index = 0u; index < 8u; ++index)
+    {
+        scratch[4u + index] = (uint8_t)(PROTOCOL >> (index * 8u));
+        scratch[12u + index] = (uint8_t)(0xC0u + index);
+    }
+    for (uint32_t index = 0u; index < 32u; ++index)
+        scratch[20u + index] = (uint8_t)(index + 1u);
+    scratch[52] = 0xB0u;
+    scratch[53] = 0x04u;
+    scratch[54] = 1u;
+    Store32(scratch + 56, 1u << 20u);
+    Store32(scratch + 60, 1u << 18u);
+    Store32(scratch + 64, 30000u);
+}
+
+/* A temporary error during a key rotation must not change active keys. */
+static void TestCookieRotationFailure(void)
+{
+    LaiueNetEndpointDesc desc = DefaultDesc(LAIUE_NET_ENDPOINT_ACCEPT);
+    uint8_t before[128], after[128];
+    WorldBegin(26u);
+    Node *server = WorldAdd("10.0.0.1:4000", &desc);
+    Node *raw = WorldAdd("10.0.9.9:9000", NULL);
+    PrepareHello();
+    Expect(Exchange(raw, server, 1200u, before, sizeof(before)) == 28,
+           "initial retry token");
+    /* After an idle interval both keys need renewal. Inject failure on each
+     * generation in turn, including a partial write before the error. */
+    WorldRun(21u * SECOND);
+    for (uint32_t failure = 1u; failure <= 2u; ++failure)
+    {
+        randomFailState = &server->randomState;
+        randomFailCountdown = failure;
+        Expect(Exchange(raw, server, 1200u, after, sizeof(after)) == 28 &&
+                   randomFailCountdown == 0u,
+               "random failure is encountered and retry still works");
+        Expect(memcmp(before, after, 28u) == 0,
+               "failed rotation leaves the active token unchanged");
+    }
+    randomFailState = NULL;
+    Expect(Exchange(raw, server, 1200u, after, sizeof(after)) == 28 &&
+               memcmp(before, after, 28u) != 0,
+           "a subsequent successful rotation uses new keys");
+    desc.flags = 0u;
+    Node *client = WorldAdd("10.0.0.2:5000", &desc);
+    (void)Connect(client, server, SECOND);
+    WorldEnd();
+}
+
 /* Клиенты, начавшие разом, не ждут повторов друг за другом: проверенные
  * запросы сверх бюджета обмена ключами откладываются до следующих
  * обновлений. */
@@ -2460,22 +2524,7 @@ static void TestHandshakePressure(void)
 
     /* Запрос, собранный по описанию формата, получает метку и ничего больше:
      * ответ короче запроса, состояния на сервере не появляется. */
-    memset(scratch, 0, 1200u);
-    scratch[0] = 0x81u;
-    scratch[1] = 1u;
-    for (uint32_t index = 0u; index < 8u; ++index)
-    {
-        scratch[4u + index] = (uint8_t)(PROTOCOL >> (index * 8u));
-        scratch[12u + index] = (uint8_t)(0xC0u + index);
-    }
-    for (uint32_t index = 0u; index < 32u; ++index)
-        scratch[20u + index] = (uint8_t)(index + 1u);
-    scratch[52] = 0xB0u;
-    scratch[53] = 0x04u;
-    scratch[54] = 1u;
-    Store32(scratch + 56, 1u << 20u);
-    Store32(scratch + 60, 1u << 18u);
-    Store32(scratch + 64, 30000u);
+    PrepareHello();
     Expect(Exchange(raw, server, 1200u, reply, sizeof(reply)) == 28 && reply[0] == 0x82u &&
                reply[1] == 1u && reply[3] == 0xC0u && reply[10] == 0xC7u,
            "a request without a token gets a token");
@@ -2979,6 +3028,7 @@ LAIUE_TEST_ENTRY(NetTestEntryPoint)
     TestMigration();
     TestHandshakePressure();
     TestHandshakeBurst();
+    TestCookieRotationFailure();
     TestDriverAndBacklog();
     TestEventBacklog();
     TestNegotiation();
