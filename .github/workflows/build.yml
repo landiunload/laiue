@@ -37,13 +37,12 @@ env:
   VULKAN_SDK_LINUX_SHA256: bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4
 
 jobs:
-  windows-engine:
+  windows-msvc-engine:
+    name: windows-engine (windows-msvc)
     runs-on: windows-2025
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [windows-msvc, windows-clang]
-    steps:
+    env:
+      LAIUE_CI_PRESET: windows-msvc
+    steps: &windows-engine-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Activate x64 compiler environment
         shell: pwsh
@@ -84,7 +83,7 @@ jobs:
           "LAIUE_DXC=$dxc" | Out-File $env:GITHUB_ENV -Append
       - &install-windows-llvm
         name: Use the pinned LLVM
-        if: startsWith(matrix.preset, 'windows-clang')
+        if: startsWith(env.LAIUE_CI_PRESET, 'windows-clang')
         shell: pwsh
         run: |
           $target, $release, $expected = if ($env:RUNNER_ARCH -eq 'ARM64') {
@@ -112,29 +111,29 @@ jobs:
           "PATH=$(Join-Path $llvm 'bin');$env:PATH" | Out-File $env:GITHUB_ENV -Append
       - name: Configure
         run: >
-          cmake --preset ${{ matrix.preset }} -DLAIUE_BUILD_EXAMPLES=ON
+          cmake --preset ${{ env.LAIUE_CI_PRESET }} -DLAIUE_BUILD_EXAMPLES=ON
           -DLAIUE_REQUIRE_D3D12_TEST_DRIVER=ON
           "-DLAIUE_DXC=$env:LAIUE_DXC" -DLAIUE_REQUIRE_SHADER_COMPILER=ON
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: Build Debug
-        run: cmake --build --preset ${{ matrix.preset }}-debug --parallel
+        run: cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-debug --parallel
       - name: Test Debug
-        run: ctest --preset ${{ matrix.preset }}-debug --parallel --no-tests=error
+        run: ctest --preset ${{ env.LAIUE_CI_PRESET }}-debug --parallel --no-tests=error
       - name: Verify checked-in shaders
         run: >
-          cmake --build --preset ${{ matrix.preset }}-debug
+          cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-debug
           --target laiue_verify_shaders
       - name: Build Release
-        run: cmake --build --preset ${{ matrix.preset }}-release --parallel
+        run: cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-release --parallel
       - name: Test Release
-        run: ctest --preset ${{ matrix.preset }}-release --parallel --no-tests=error
+        run: ctest --preset ${{ env.LAIUE_CI_PRESET }}-release --parallel --no-tests=error
       - name: Verify animation window presentation
         shell: pwsh
         run: |
           foreach ($configuration in 'Debug', 'Release') {
             ./tools/test_animation_window.ps1 `
-              -DemoExe "build/${{ matrix.preset }}/bin/$configuration/laiue_animation_demo.exe" `
-              -OutputDir "build/${{ matrix.preset }}/animation-window/$configuration"
+              -DemoExe "build/${{ env.LAIUE_CI_PRESET }}/bin/$configuration/laiue_animation_demo.exe" `
+              -OutputDir "build/${{ env.LAIUE_CI_PRESET }}/animation-window/$configuration"
           }
       - name: Verify native walk scenario and GPU captures
         id: walk-scenario
@@ -143,31 +142,31 @@ jobs:
         run: |
           foreach ($configuration in 'Debug', 'Release') {
             ./tools/test_walk_fallback.ps1 `
-              -GameExe "build/${{ matrix.preset }}/bin/$configuration/laiue_walk.exe" `
-              -OutputDir "build/${{ matrix.preset }}/walk-scenario/fallback/$configuration"
+              -GameExe "build/${{ env.LAIUE_CI_PRESET }}/bin/$configuration/laiue_walk.exe" `
+              -OutputDir "build/${{ env.LAIUE_CI_PRESET }}/walk-scenario/fallback/$configuration"
             ./tools/test_windows_walk.ps1 `
-              -GameExe "build/${{ matrix.preset }}/bin/$configuration/laiue_walk.exe" `
-              -FrameCheckExe "build/${{ matrix.preset }}/bin/$configuration/laiue_frame_check.exe" `
-              -OutputDir "build/${{ matrix.preset }}/walk-scenario/$configuration" `
+              -GameExe "build/${{ env.LAIUE_CI_PRESET }}/bin/$configuration/laiue_walk.exe" `
+              -FrameCheckExe "build/${{ env.LAIUE_CI_PRESET }}/bin/$configuration/laiue_frame_check.exe" `
+              -OutputDir "build/${{ env.LAIUE_CI_PRESET }}/walk-scenario/$configuration" `
               -TimeoutSeconds 180
           }
       - name: Upload native walk captures and measurements
         if: always() && steps.walk-scenario.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: laiue-walk-${{ matrix.preset }}
+          name: laiue-walk-${{ env.LAIUE_CI_PRESET }}
           path: |
-            build/${{ matrix.preset }}/walk-scenario/**/*.png
-            build/${{ matrix.preset }}/walk-scenario/**/*.json
-            build/${{ matrix.preset }}/walk-scenario/**/*.log
+            build/${{ env.LAIUE_CI_PRESET }}/walk-scenario/**/*.png
+            build/${{ env.LAIUE_CI_PRESET }}/walk-scenario/**/*.json
+            build/${{ env.LAIUE_CI_PRESET }}/walk-scenario/**/*.log
           if-no-files-found: error
       - name: Stage engine SDK
-        if: matrix.preset == 'windows-msvc'
+        if: env.LAIUE_CI_PRESET == 'windows-msvc'
         run: >
           cmake --build --preset windows-msvc-release
           --target laiue_engine_bundle
       - name: Upload Windows engine SDK
-        if: matrix.preset == 'windows-msvc'
+        if: env.LAIUE_CI_PRESET == 'windows-msvc'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: laiue-engine-windows-x86_64
@@ -178,7 +177,7 @@ jobs:
       # .clang-tidy. run-clang-tidy на Windows сравнивает фильтр с путями
       # через обратную косую черту.
       - name: Run clang-tidy on the Windows sources
-        if: matrix.preset == 'windows-clang'
+        if: env.LAIUE_CI_PRESET == 'windows-clang'
         shell: pwsh
         run: |
           $source = [regex]::Escape((Join-Path $env:GITHUB_WORKSPACE 'src\'))
@@ -190,14 +189,19 @@ jobs:
           cmake "-DSOURCE_ROOT=$env:GITHUB_WORKSPACE"
           -P tools/verify_source_tree.cmake
 
-  windows-arm64-engine:
-    name: Windows ARM64 engine (${{ matrix.preset }})
+  windows-clang-engine:
+    name: windows-engine (windows-clang)
+    runs-on: windows-2025
+    env:
+      LAIUE_CI_PRESET: windows-clang
+    steps: *windows-engine-steps
+
+  windows-msvc-arm64-engine:
+    name: Windows ARM64 engine (windows-msvc-arm64)
     runs-on: windows-11-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [windows-msvc-arm64, windows-clang-arm64]
-    steps:
+    env:
+      LAIUE_CI_PRESET: windows-msvc-arm64
+    steps: &windows-arm64-engine-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Activate ARM64 compiler environment
         shell: pwsh
@@ -231,34 +235,34 @@ jobs:
       - *install-windows-llvm
       - name: Configure
         run: >
-          cmake --preset ${{ matrix.preset }} -DLAIUE_BUILD_EXAMPLES=ON
+          cmake --preset ${{ env.LAIUE_CI_PRESET }} -DLAIUE_BUILD_EXAMPLES=ON
           "-DLAIUE_DXC=$env:LAIUE_DXC" -DLAIUE_REQUIRE_SHADER_COMPILER=ON
       - name: Build Debug
-        run: cmake --build --preset ${{ matrix.preset }}-debug --parallel
+        run: cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-debug --parallel
       - name: Test Debug
-        run: ctest --preset ${{ matrix.preset }}-debug --parallel --no-tests=error
+        run: ctest --preset ${{ env.LAIUE_CI_PRESET }}-debug --parallel --no-tests=error
       - name: Verify checked-in shaders
         run: >
-          cmake --build --preset ${{ matrix.preset }}-debug
+          cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-debug
           --target laiue_verify_shaders
       - name: Build Release
-        run: cmake --build --preset ${{ matrix.preset }}-release --parallel
+        run: cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-release --parallel
       - name: Test Release
-        run: ctest --preset ${{ matrix.preset }}-release --parallel --no-tests=error
+        run: ctest --preset ${{ env.LAIUE_CI_PRESET }}-release --parallel --no-tests=error
       - name: Stage engine SDK
-        if: matrix.preset == 'windows-msvc-arm64'
+        if: env.LAIUE_CI_PRESET == 'windows-msvc-arm64'
         run: >
           cmake --build --preset windows-msvc-arm64-release
           --target laiue_engine_bundle
       - name: Upload Windows ARM64 engine SDK
-        if: matrix.preset == 'windows-msvc-arm64'
+        if: env.LAIUE_CI_PRESET == 'windows-msvc-arm64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: laiue-engine-windows-arm64
           path: build/windows-msvc-arm64/bundles/engine/Release
           if-no-files-found: error
       - name: Verify ARMv8.0 compatibility profile
-        if: matrix.preset == 'windows-msvc-arm64'
+        if: env.LAIUE_CI_PRESET == 'windows-msvc-arm64'
         shell: pwsh
         run: |
           cmake --preset windows-msvc-arm64 -B build/windows-msvc-arm64-armv8.0 `
@@ -277,16 +281,22 @@ jobs:
           cmake "-DSOURCE_ROOT=$env:GITHUB_WORKSPACE"
           -P tools/verify_source_tree.cmake
 
-  linux-engine:
+  windows-clang-arm64-engine:
+    name: Windows ARM64 engine (windows-clang-arm64)
+    runs-on: windows-11-arm
+    env:
+      LAIUE_CI_PRESET: windows-clang-arm64
+    steps: *windows-arm64-engine-steps
+
+  linux-gcc-engine:
+    name: linux-engine (linux-gcc)
     runs-on: ubuntu-26.04
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [linux-gcc, linux-clang, linux-gcc-asan]
-    steps:
+    env:
+      LAIUE_CI_PRESET: linux-gcc
+    steps: &linux-engine-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Add the LLVM packages
-        if: matrix.preset == 'linux-clang'
+        if: env.LAIUE_CI_PRESET == 'linux-clang'
         run: &add-llvm-packages |
           key="$RUNNER_TEMP/llvm.asc"
           curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
@@ -299,7 +309,7 @@ jobs:
             "$VERSION_CODENAME" "$VERSION_CODENAME" "$LLVM_VERSION" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
       - name: Use the pinned Clang
-        if: matrix.preset == 'linux-clang'
+        if: env.LAIUE_CI_PRESET == 'linux-clang'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -308,42 +318,42 @@ jobs:
           clang --version
       - name: Configure
         run: >
-          cmake --preset ${{ matrix.preset }}
+          cmake --preset ${{ env.LAIUE_CI_PRESET }}
           -DLAIUE_BUILD_GRAPHICS=OFF -DLAIUE_BUILD_EXAMPLES=ON
-          -DLAIUE_BUILD_BENCHMARKS=${{ matrix.preset == 'linux-gcc' && 'ON' || 'OFF' }}
+          -DLAIUE_BUILD_BENCHMARKS=${{ env.LAIUE_CI_PRESET == 'linux-gcc' && 'ON' || 'OFF' }}
       - name: Build Debug
-        run: cmake --build --preset ${{ matrix.preset }}-debug --parallel
+        run: cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-debug --parallel
       - name: Compile manual benchmarks (Debug)
-        if: matrix.preset == 'linux-gcc'
+        if: env.LAIUE_CI_PRESET == 'linux-gcc'
         run: >
           cmake --build --preset linux-gcc-debug --parallel
           --target laiue_benchmarks
       - name: Test Debug
-        run: ctest --preset ${{ matrix.preset }}-debug --parallel --no-tests=error
+        run: ctest --preset ${{ env.LAIUE_CI_PRESET }}-debug --parallel --no-tests=error
       - name: Build Release
-        if: matrix.preset != 'linux-gcc-asan'
-        run: cmake --build --preset ${{ matrix.preset }}-release --parallel
+        if: env.LAIUE_CI_PRESET != 'linux-gcc-asan'
+        run: cmake --build --preset ${{ env.LAIUE_CI_PRESET }}-release --parallel
       - name: Compile manual benchmarks (Release)
-        if: matrix.preset == 'linux-gcc'
+        if: env.LAIUE_CI_PRESET == 'linux-gcc'
         run: >
           cmake --build --preset linux-gcc-release --parallel
           --target laiue_benchmarks
       - name: Test Release
-        if: matrix.preset != 'linux-gcc-asan'
-        run: ctest --preset ${{ matrix.preset }}-release --parallel --no-tests=error
+        if: env.LAIUE_CI_PRESET != 'linux-gcc-asan'
+        run: ctest --preset ${{ env.LAIUE_CI_PRESET }}-release --parallel --no-tests=error
       - name: Compile-test external static core seam
-        if: matrix.preset == 'linux-gcc'
+        if: env.LAIUE_CI_PRESET == 'linux-gcc'
         run: |
           cmake --preset linux-external-port-smoke
           cmake --build --preset linux-external-port-smoke-release --parallel
           ctest --preset linux-external-port-smoke-release --parallel --no-tests=error
       - name: Stage engine SDK
-        if: matrix.preset == 'linux-clang'
+        if: env.LAIUE_CI_PRESET == 'linux-clang'
         run: >
           cmake --build --preset linux-clang-release
           --target laiue_engine_bundle
       - name: Verify the installed authentication service with libargon2
-        if: matrix.preset == 'linux-clang'
+        if: env.LAIUE_CI_PRESET == 'linux-clang'
         run: |
           sudo apt-get install -y --no-install-recommends libargon2-dev
           cmake -S tests/auth_provider -B build/auth-provider -G Ninja \
@@ -352,7 +362,7 @@ jobs:
           cmake --build build/auth-provider
           ctest --test-dir build/auth-provider --output-on-failure --no-tests=error
       - name: Upload Linux engine SDK
-        if: matrix.preset == 'linux-clang'
+        if: env.LAIUE_CI_PRESET == 'linux-clang'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: laiue-engine-linux-gnu-x86_64
@@ -362,6 +372,20 @@ jobs:
         run: |
           cmake -DSOURCE_ROOT="$GITHUB_WORKSPACE" \
             -P tools/verify_source_tree.cmake
+
+  linux-clang-engine:
+    name: linux-engine (linux-clang)
+    runs-on: ubuntu-26.04
+    env:
+      LAIUE_CI_PRESET: linux-clang
+    steps: *linux-engine-steps
+
+  linux-gcc-asan-engine:
+    name: linux-engine (linux-gcc-asan)
+    runs-on: ubuntu-26.04
+    env:
+      LAIUE_CI_PRESET: linux-gcc-asan
+    steps: *linux-engine-steps
 
   linux-fuzz-corpus:
     name: Linux parser fuzz corpus (Clang)
@@ -1017,20 +1041,13 @@ jobs:
       - name: Run clang-tidy
         run: run-clang-tidy-"$LLVM_VERSION" -p build/tidy -quiet -j "$(nproc)" "$GITHUB_WORKSPACE/src/.*[.]c$"
 
-  macos-engine:
-    name: macOS core (${{ matrix.architecture }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            architecture: arm64
-            preset: macos-clang-arm64
-          - runner: macos-26-intel
-            architecture: x86_64
-            preset: macos-clang-x86_64
-    runs-on: ${{ matrix.runner }}
-    steps:
+  macos-arm64-engine:
+    name: macOS core (arm64)
+    runs-on: macos-26
+    env:
+      LAIUE_CI_PRESET: macos-clang-arm64
+      LAIUE_CI_ARCH: arm64
+    steps: &macos-engine-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install build dependencies
         run: |
@@ -1039,29 +1056,29 @@ jobs:
           fi
       - name: Configure headless core
         run: |
-          cmake --preset "${{ matrix.preset }}" \
+          cmake --preset "${{ env.LAIUE_CI_PRESET }}" \
             -DLAIUE_BUILD_GRAPHICS=OFF -DLAIUE_BUILD_EXAMPLES=ON
       - name: Build and test Debug
         run: |
-          cmake --build --preset "${{ matrix.preset }}-debug" --parallel
-          ctest --preset "${{ matrix.preset }}-debug" --parallel --no-tests=error
+          cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-debug" --parallel
+          ctest --preset "${{ env.LAIUE_CI_PRESET }}-debug" --parallel --no-tests=error
       - name: Build and test Release
         run: |
-          cmake --build --preset "${{ matrix.preset }}-release" --parallel
-          ctest --preset "${{ matrix.preset }}-release" --parallel --no-tests=error
+          cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-release" --parallel
+          ctest --preset "${{ env.LAIUE_CI_PRESET }}-release" --parallel --no-tests=error
       - name: Stage core SDK
         run: >
-          cmake --build --preset "${{ matrix.preset }}-release"
+          cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-release"
           --target laiue_engine_bundle
       - name: Compile iOS ARM64 static core
-        if: matrix.architecture == 'arm64'
+        if: env.LAIUE_CI_ARCH == 'arm64'
         run: |
           xcodebuild -version
           cmake --preset ios-arm64-core
           cmake --build --preset ios-arm64-core-debug --parallel
           cmake --build --preset ios-arm64-core-release --parallel
       - name: Verify complete iOS static-link closure without LTO
-        if: matrix.architecture == 'arm64'
+        if: env.LAIUE_CI_ARCH == 'arm64'
         run: |
           cmake --preset ios-arm64-core -B build/ios-arm64-core-closure \
             -DLAIUE_ENABLE_LTO=OFF
@@ -1070,21 +1087,35 @@ jobs:
       - name: Upload macOS core SDK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: laiue-engine-macos-${{ matrix.architecture }}
-          path: build/${{ matrix.preset }}/bundles/engine/Release
+          name: laiue-engine-macos-${{ env.LAIUE_CI_ARCH }}
+          path: build/${{ env.LAIUE_CI_PRESET }}/bundles/engine/Release
           if-no-files-found: error
       - name: Verify build did not modify sources
         run: |
           cmake -DSOURCE_ROOT="$GITHUB_WORKSPACE" \
             -P tools/verify_source_tree.cmake
 
+  macos-x86-64-engine:
+    name: macOS core (x86_64)
+    runs-on: macos-26-intel
+    env:
+      LAIUE_CI_PRESET: macos-clang-x86_64
+      LAIUE_CI_ARCH: x86_64
+    steps: *macos-engine-steps
+
+  # Каждая конфигурация — отдельная зависимость. Якоря YAML делят
+  # только шаги, а не статус выполнения нескольких платформ.
   ci:
     name: All checks
     if: always()
     needs:
-      - windows-engine
-      - windows-arm64-engine
-      - linux-engine
+      - windows-msvc-engine
+      - windows-clang-engine
+      - windows-msvc-arm64-engine
+      - windows-clang-arm64-engine
+      - linux-gcc-engine
+      - linux-clang-engine
+      - linux-gcc-asan-engine
       - linux-fuzz-corpus
       - linux-vulkan-engine
       - linux-arm64-engine
@@ -1092,14 +1123,15 @@ jobs:
       - static-analysis
       - android-arm64-engine
       - android-emulator-runtime
-      - macos-engine
+      - macos-arm64-engine
+      - macos-x86-64-engine
     runs-on: ubuntu-slim
     steps:
       - name: Require every job to pass
         if: >
-          contains(needs.*.result, 'failure') ||
+          always() && (contains(needs.*.result, 'failure') ||
           contains(needs.*.result, 'cancelled') ||
-          contains(needs.*.result, 'skipped')
+          contains(needs.*.result, 'skipped'))
         run: exit 1
 
   release:
