@@ -17,6 +17,9 @@
 #else
 #include <netinet/in.h>
 #include <sys/socket.h>
+#if defined(LAIUE_TEST_ATOMIC_SOCKET)
+#include <fcntl.h>
+#endif
 #endif
 
 #include "platform/socket.h"
@@ -34,6 +37,29 @@ static void Expect(bool condition, const char *message)
     LaiueTestRuntimeWrite("\n");
     LaiueTestRuntimeExit(1);
 }
+
+#if defined(LAIUE_TEST_ATOMIC_SOCKET)
+/* Check the actual descriptor immediately after creation. Inspecting it
+ * only after PlatformUdpOpen returns would miss the inheritance window. */
+static uint32_t openedDatagrams;
+int __real_socket(int domain, int type, int protocol);
+int __wrap_socket(int domain, int type, int protocol);
+int __wrap_socket(int domain, int type, int protocol)
+{
+    const int fd = __real_socket(domain, type, protocol);
+    if (fd >= 0 && protocol == IPPROTO_UDP)
+    {
+        ++openedDatagrams;
+        const int descriptorFlags = fcntl(fd, F_GETFD);
+        const int statusFlags = fcntl(fd, F_GETFL);
+        Expect(descriptorFlags >= 0 && (descriptorFlags & FD_CLOEXEC) != 0,
+               "a UDP socket is close-on-exec at creation");
+        Expect(statusFlags >= 0 && (statusFlags & O_NONBLOCK) != 0,
+               "a UDP socket is nonblocking at creation");
+    }
+    return fd;
+}
+#endif
 
 /* Сокет на всех интерфейсах с выданным системой портом; false — у системы
  * нет такого семейства. */
@@ -95,6 +121,9 @@ LAIUE_TEST_ENTRY(PlatformSocketTestEntryPoint)
 {
     PlatformUdpSocket socket = {{0u, 0u}};
     Expect(Open(PLATFORM_SOCKET_IPV4, &socket), "an IPv4 socket opens");
+#if defined(LAIUE_TEST_ATOMIC_SOCKET)
+    Expect(openedDatagrams == 1u, "the creation boundary was observed");
+#endif
     Expect(WholeIpv4(&socket), "an IPv4 socket does not let the system fragment its datagrams");
     PlatformUdpClose(&socket);
 

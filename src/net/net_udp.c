@@ -127,6 +127,20 @@ LaiueNetStatus LaiueNetResolve(const char *host, uint16_t port, LaiueNetAddress 
     /* Текстовый адрес понятен без резолвера и без обращения к сети. */
     if (LaiueNetAddressParse(host, &outAddresses[0]) == LAIUE_NET_OK)
     {
+        /* Native receive and system resolution expose mapped IPv4 addresses
+         * as IPv4. Apply the same rule to the numeric fast path, otherwise a
+         * reply cannot match its connecting peer's address. */
+        static const uint8_t mappedPrefix[12] = {0u, 0u, 0u, 0u, 0u,    0u,
+                                                 0u, 0u, 0u, 0u, 0xFFu, 0xFFu};
+        LaiueNetAddress *address = &outAddresses[0];
+        if (address->family == LAIUE_NET_FAMILY_IPV6 &&
+            memcmp(address->ip, mappedPrefix, sizeof(mappedPrefix)) == 0)
+        {
+            memmove(address->ip, address->ip + sizeof(mappedPrefix), 4u);
+            memset(address->ip + 4u, 0, sizeof(address->ip) - 4u);
+            address->family = LAIUE_NET_FAMILY_IPV4;
+            address->scope = 0u;
+        }
         if (port != 0u)
             outAddresses[0].port = port;
         *outCount = 1u;

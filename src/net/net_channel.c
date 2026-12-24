@@ -143,9 +143,22 @@ uint32_t NetPeerQueuedUnreliable(const NetPeer *peer)
     return peer->unreliableTail - peer->unreliableHead;
 }
 
-static void UnreliablePop(NetPeer *peer)
+/* The cursors are uint32_t byte offsets. Unsigned subtraction measures the
+ * bounded live span even across wrap; the power-of-two capacity divides
+ * the cursor range, so RingRead/RingWrite preserve the physical offset. */
+static const uint8_t *UnreliableFront(const NetPeer *peer, uint8_t scratch[QUEUE_HEADER_SIZE])
 {
-    peer->unreliableHead += QUEUE_HEADER_SIZE + NetLoad32(peer->unreliable + peer->unreliableHead);
+    const uint32_t at = peer->unreliableHead & (peer->unreliableCapacity - 1u);
+    if (peer->unreliableCapacity - at >= QUEUE_HEADER_SIZE)
+        return peer->unreliable + at;
+    RingRead(peer->unreliable, peer->unreliableCapacity, peer->unreliableHead, scratch,
+             QUEUE_HEADER_SIZE);
+    return scratch;
+}
+
+static void UnreliablePop(NetPeer *peer, uint32_t size)
+{
+    peer->unreliableHead += QUEUE_HEADER_SIZE + size;
     if (peer->unreliableHead == peer->unreliableTail)
     {
         peer->unreliableHead = 0u;
@@ -153,40 +166,44 @@ static void UnreliablePop(NetPeer *peer)
     }
 }
 
-static void UnreliableDrop(NetPeer *peer)
+static void UnreliableDrop(NetPeer *peer, uint32_t size)
 {
-    UnreliablePop(peer);
+    UnreliablePop(peer, size);
     ++peer->unreliableDropped;
 }
 
 void NetPeerExpireUnreliable(NetPeer *peer, uint64_t now)
 {
-    while (peer->unreliableHead != peer->unreliableTail &&
-           NetLoad64(peer->unreliable + peer->unreliableHead + 16u) < now)
-        UnreliableDrop(peer);
+    while (peer->unreliableHead != peer->unreliableTail)
+    {
+        uint8_t scratch[QUEUE_HEADER_SIZE];
+        const uint8_t *entry = UnreliableFront(peer, scratch);
+        if (NetLoad64(entry + 16u) >= now)
+            break;
+        UnreliableDrop(peer, NetLoad32(entry));
+    }
 }
 
 static bool UnreliableReserve(NetPeer *peer, uint32_t need)
 {
-    if (peer->unreliableTail + need <= peer->unreliableCapacity)
-        return true;
-    const uint32_t live = peer->unreliableTail - peer->unreliableHead;
-    if (peer->unreliableHead != 0u)
-    {
-        memmove(peer->unreliable, peer->unreliable + peer->unreliableHead, live);
-        peer->unreliableHead = 0u;
-        peer->unreliableTail = live;
-    }
+    const uint32_t live = NetPeerQueuedUnreliable(peer);
     if (live + need <= peer->unreliableCapacity)
         return true;
     uint32_t capacity = peer->unreliableCapacity != 0u ? peer->unreliableCapacity : 2048u;
     while (capacity < live + need)
         capacity *= 2u;
-    uint8_t *grown = PlatformReallocate(peer->unreliable, capacity, false);
+    uint8_t *grown = PlatformAllocate(capacity, false);
     if (grown == NULL)
         return false;
+    /* Growth is the only time the unread queue is moved. Failed growth
+     * leaves the existing ring and both cursors intact. */
+    if (live != 0u)
+        RingRead(peer->unreliable, peer->unreliableCapacity, peer->unreliableHead, grown, live);
+    PlatformFree(peer->unreliable);
     peer->unreliable = grown;
     peer->unreliableCapacity = capacity;
+    peer->unreliableHead = 0u;
+    peer->unreliableTail = live;
     return true;
 }
 
@@ -200,10 +217,16 @@ LaiueNetStatus NetPeerQueueUnreliable(const LaiueNetEndpoint *endpoint, NetPeer 
     /* Свежее состояние ценнее застрявшего: место уступают самые старые. */
     while (peer->unreliableHead != peer->unreliableTail &&
            NetPeerQueuedUnreliable(peer) + need > NET_UNRELIABLE_QUEUE_BYTES)
-        UnreliableDrop(peer);
+    {
+        uint8_t scratch[QUEUE_HEADER_SIZE];
+        UnreliableDrop(peer, NetLoad32(UnreliableFront(peer, scratch)));
+    }
     if (!UnreliableReserve(peer, need))
         return LAIUE_NET_OUT_OF_MEMORY;
-    uint8_t *entry = peer->unreliable + peer->unreliableTail;
+    uint8_t scratch[QUEUE_HEADER_SIZE];
+    const uint32_t at = peer->unreliableTail & (peer->unreliableCapacity - 1u);
+    uint8_t *entry =
+        peer->unreliableCapacity - at >= QUEUE_HEADER_SIZE ? peer->unreliable + at : scratch;
     uint64_t sequence = 0u;
     if (sequenced)
     {
@@ -220,8 +243,12 @@ LaiueNetStatus NetPeerQueueUnreliable(const LaiueNetEndpoint *endpoint, NetPeer 
     /* Отсчёт идёт от последнего обновления: точнее времени конечная точка
      * между обновлениями не знает. */
     NetStore64(entry + 16, endpoint->now + endpoint->unreliableLifetime);
+    if (entry == scratch)
+        RingWrite(peer->unreliable, peer->unreliableCapacity, peer->unreliableTail, scratch,
+                  QUEUE_HEADER_SIZE);
     if (size != 0u)
-        memcpy(entry + QUEUE_HEADER_SIZE, bytes, size);
+        RingWrite(peer->unreliable, peer->unreliableCapacity,
+                  peer->unreliableTail + QUEUE_HEADER_SIZE, bytes, size);
     peer->unreliableTail += need;
     return LAIUE_NET_OK;
 }
@@ -230,7 +257,8 @@ uint32_t NetPeerWriteUnreliable(NetPeer *peer, uint8_t *output, uint32_t space)
 {
     if (peer->unreliableHead == peer->unreliableTail)
         return 0u;
-    const uint8_t *entry = peer->unreliable + peer->unreliableHead;
+    uint8_t scratch[QUEUE_HEADER_SIZE];
+    const uint8_t *entry = UnreliableFront(peer, scratch);
     const uint32_t size = NetLoad32(entry);
     const bool sequenced = entry[5] != 0u;
     const uint64_t sequence = NetLoad64(entry + 8);
@@ -245,8 +273,9 @@ uint32_t NetPeerWriteUnreliable(NetPeer *peer, uint8_t *output, uint32_t space)
         used += NetVarintWrite(output + used, sequence);
     used += NetVarintWrite(output + used, size);
     if (size != 0u)
-        memcpy(output + used, entry + QUEUE_HEADER_SIZE, size);
-    UnreliablePop(peer);
+        RingRead(peer->unreliable, peer->unreliableCapacity,
+                 peer->unreliableHead + QUEUE_HEADER_SIZE, output + used, size);
+    UnreliablePop(peer, size);
     return used + size;
 }
 

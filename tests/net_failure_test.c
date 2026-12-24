@@ -545,8 +545,69 @@ static void TestPartialPayloadDrain(bool small)
     LaiueTestRuntimeWrite(" bytes.\n");
 }
 
+static void TestUnreliableGrowthFailure(void)
+{
+    LaiueNetEndpoint endpoint = {0};
+    NetPeer peer = {0};
+    NetChannel channel = {0};
+    peer.channels = &channel;
+    peer.channelCount = 1u;
+    peer.pmtu.base = NET_DATAGRAM_BASE;
+    endpoint.unreliableLifetime = 1000u;
+    allocateCalls = failAllocateCall = 0u;
+    failPersistently = false;
+    Expect(liveAllocations == 0u, "queue test begins without allocations");
+    uint8_t frame[NET_DATAGRAM_BASE];
+    Expect(NetPeerQueueUnreliable(&endpoint, &peer, 0u, false, scratch, 0u) == LAIUE_NET_OK &&
+               NetPeerWriteUnreliable(&peer, frame, sizeof(frame)) != 0u,
+           "initial queue allocation");
+    peer.unreliableHead = peer.unreliableTail = UINT32_MAX - 10u;
+    static const uint32_t lengths[] = {1100u, 800u, 1100u};
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        memset(scratch, (int)(i + 1u), lengths[i]);
+        Expect(NetPeerQueueUnreliable(&endpoint, &peer, 0u, true, scratch, lengths[i]) ==
+                   LAIUE_NET_OK,
+               "wrapped messages queue before growth");
+    }
+    const uint32_t head = peer.unreliableHead, tail = peer.unreliableTail;
+    const uint32_t capacity = peer.unreliableCapacity;
+    uint8_t *const storage = peer.unreliable;
+    const uint64_t sequence = channel.sequenceNext;
+    memset(scratch, 3, lengths[2]);
+    failAllocateCall = allocateCalls + 1u;
+    Expect(NetPeerQueueUnreliable(&endpoint, &peer, 0u, true, scratch, lengths[2]) ==
+               LAIUE_NET_OUT_OF_MEMORY,
+           "wrapped queue growth reports memory failure");
+    Expect(peer.unreliable == storage && peer.unreliableHead == head &&
+               peer.unreliableTail == tail && peer.unreliableCapacity == capacity &&
+               channel.sequenceNext == sequence && peer.unreliableDropped == 0u,
+           "failed growth changes neither queue nor sequence");
+    failAllocateCall = 0u;
+    Expect(NetPeerQueueUnreliable(&endpoint, &peer, 0u, true, scratch, lengths[2]) == LAIUE_NET_OK,
+           "queue recovers after transient allocation failure");
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        const uint32_t used = NetPeerWriteUnreliable(&peer, frame, sizeof(frame));
+        Expect(used >= 4u && frame[0] == NET_FRAME_SEQUENCED && frame[1] == 0u,
+               "recovered queue emits the expected frame");
+        const uint8_t *cursor = frame + 2u, *end = frame + used;
+        uint64_t seq = 0u, size = 0u;
+        Expect(NetVarintRead(&cursor, end, &seq) && seq == i + 1u &&
+                   NetVarintRead(&cursor, end, &size) && size == lengths[i] &&
+                   (uint64_t)(end - cursor) == size,
+               "recovered queue preserves sequence and length");
+        for (uint32_t j = 0u; j < lengths[i]; ++j)
+            Expect(cursor[j] == i + 1u, "recovered queue preserves payload");
+    }
+    Expect(NetPeerQueuedUnreliable(&peer) == 0u, "recovered queue drains");
+    NetTestFree(peer.unreliable);
+    Expect(liveAllocations == 0u, "growth failure test frees all storage");
+}
+
 LAIUE_TEST_ENTRY(NetFailureTestEntryPoint)
 {
+    TestUnreliableGrowthFailure();
     TestPartialEventDrain();
     TestPartialPayloadDrain(false);
     TestPartialPayloadDrain(true);

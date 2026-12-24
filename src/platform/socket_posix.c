@@ -105,6 +105,7 @@ static bool IsWouldBlock(int error)
     return error == EAGAIN;
 }
 
+#if !defined(__linux__)
 static bool MakeNonBlocking(int descriptor)
 {
     const int status = fcntl(descriptor, F_GETFL, 0);
@@ -112,6 +113,7 @@ static bool MakeNonBlocking(int descriptor)
     return status >= 0 && flags >= 0 && fcntl(descriptor, F_SETFL, status | O_NONBLOCK) == 0 &&
            fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) == 0;
 }
+#endif
 
 static void SetBufferSize(int descriptor, int option, uint32_t bytes)
 {
@@ -175,11 +177,22 @@ bool PlatformUdpOpen(const PlatformSocketAddress *bindAddress, uint32_t sendBuff
                                 bindAddress->family != PLATFORM_SOCKET_IPV6))
         return false;
     const uintptr_t family = bindAddress->family;
+#if defined(__linux__)
+    /* Install close-on-exec and nonblocking flags at creation, not after
+     * another thread may already have spawned a child. */
+    const int socketType = SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC;
+#else
+    const int socketType = SOCK_DGRAM;
+#endif
     const int descriptor =
-        socket(family == PLATFORM_SOCKET_IPV6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        socket(family == PLATFORM_SOCKET_IPV6 ? AF_INET6 : AF_INET, socketType, IPPROTO_UDP);
     if (descriptor < 0)
         return false;
+#if defined(__linux__)
+    bool succeeded = true;
+#else
     bool succeeded = MakeNonBlocking(descriptor);
+#endif
     if (family == PLATFORM_SOCKET_IPV6)
     {
         const int onlyIpv6 = 0;

@@ -142,6 +142,10 @@ if(NOT LAIUE_PLATFORM_EXTERNAL)
     laiue_add_harness(laiue_platform_socket_test PlatformSocketTestEntryPoint
         platform_socket_test.c LIBRARIES laiue::platform_support
         TEST laiue.platform.socket TIMEOUT 60)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(laiue_platform_socket_test PRIVATE LAIUE_TEST_ATOMIC_SOCKET=1)
+        target_link_options(laiue_platform_socket_test PRIVATE "-Wl,--wrap=socket")
+    endif()
 endif()
 if(LAIUE_PLATFORM_WINDOWS)
     laiue_add_harness(laiue_efficiency_windows_test EfficiencyWindowsTestEntryPoint

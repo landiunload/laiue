@@ -305,7 +305,7 @@ static void TestSeparateOwners(void)
 /* Полный обмен: рукопожатие, надёжные сообщения до 200 КБ, ненадёжное,
  * закрытие с кодом. target — адрес сервера, каким его видит клиент. */
 static void Exchange(const char *serverBind, const char *clientBind, const char *target,
-                     uint8_t expectedFamily)
+                     uint8_t expectedFamily, bool resolve)
 {
     Side sides[2];
     Side *server = &sides[0];
@@ -313,8 +313,19 @@ static void Exchange(const char *serverBind, const char *clientBind, const char 
     OpenSide(server, serverBind, LAIUE_NET_ENDPOINT_ACCEPT);
     OpenSide(client, clientBind, 0u);
     LaiueNetConnectDesc connect = {.structSize = sizeof(connect)};
-    connect.address = Address(target);
-    connect.address.port = server->address.port;
+    if (resolve)
+    {
+        uint32_t count = 0u;
+        Expect(LaiueNetResolve(target, server->address.port, &connect.address, 1u, &count) ==
+                       LAIUE_NET_OK &&
+                   count == 1u,
+               "the native target resolves");
+    }
+    else
+    {
+        connect.address = Address(target);
+        connect.address.port = server->address.port;
+    }
     Expect(LaiueNetConnect(client->endpoint, &connect, &client->peer) == LAIUE_NET_OK,
            "connect starts");
 
@@ -326,6 +337,8 @@ static void Exchange(const char *serverBind, const char *clientBind, const char 
            "both sides connect over UDP");
     Expect(server->remote.family == expectedFamily && server->remote.port == client->address.port,
            "the server sees the client's own address");
+    Expect(LaiueNetAddressEqual(&client->remote, &connect.address),
+           "the client sees the same address it connected to");
 
     QueueReliableMessages(client, message);
     until = LaiueNetClockMicroseconds() + DEADLINE_MICROSECONDS;
@@ -392,6 +405,23 @@ static void TestResolve(void)
     Expect(LaiueNetResolve("[::1]:7", 0u, addresses, 8u, &count) == LAIUE_NET_OK && count == 1u &&
                addresses[0].port == 7u && IsLoopback(&addresses[0]),
            "a literal keeps its own port when none is given");
+    const LaiueNetAddress ipv4 = Address("127.0.0.1:7");
+    const char *const mapped[] = {"[::ffff:127.0.0.1]:7", "[::FFFF:7f00:1]:7",
+                                  "[::ffff:127.0.0.1%3]:7"};
+    for (uint32_t index = 0u; index < sizeof(mapped) / sizeof(mapped[0]); ++index)
+    {
+        Expect(LaiueNetResolve(mapped[index], 0u, addresses, 8u, &count) == LAIUE_NET_OK &&
+                   count == 1u && LaiueNetAddressEqual(&addresses[0], &ipv4) &&
+                   addresses[0].scope == 0u && addresses[0].reserved == 0u &&
+                   !memcmp(addresses[0].ip, ipv4.ip, sizeof(ipv4.ip)),
+               "mapped IPv4 literals use the same canonical native address");
+    }
+    Expect(LaiueNetResolve("[::ffff:127.0.0.1]:7", 9u, addresses, 8u, &count) == LAIUE_NET_OK &&
+               addresses[0].family == LAIUE_NET_FAMILY_IPV4 && addresses[0].port == 9u,
+           "mapped literal preserves the resolver port override");
+    Expect(LaiueNetResolve("[::127.0.0.1]:7", 0u, addresses, 8u, &count) == LAIUE_NET_OK &&
+               addresses[0].family == LAIUE_NET_FAMILY_IPV6,
+           "a non-mapped IPv6 address is not converted");
     Expect(LaiueNetResolve(NULL, 1u, addresses, 8u, &count) == LAIUE_NET_INVALID_ARGUMENT &&
                LaiueNetResolve("localhost", 1u, addresses, 0u, &count) ==
                    LAIUE_NET_INVALID_ARGUMENT &&
@@ -412,14 +442,19 @@ LAIUE_TEST_ENTRY(NetUdpTestEntryPoint)
 {
     TestDriver();
     TestResolve();
-    Exchange("127.0.0.1", "127.0.0.1", "127.0.0.1", LAIUE_NET_FAMILY_IPV4);
+    Exchange("127.0.0.1", "127.0.0.1", "127.0.0.1", LAIUE_NET_FAMILY_IPV4, false);
+    /* Resolving a mapped literal must also work on machines with IPv4 only. */
+    Exchange("127.0.0.1", "127.0.0.1", "::ffff:127.0.0.1", LAIUE_NET_FAMILY_IPV4, true);
     TestSeparateOwners();
     if (HasIpv6())
     {
-        Exchange("::1", "::1", "::1", LAIUE_NET_FAMILY_IPV6);
+        Exchange("::1", "::1", "::1", LAIUE_NET_FAMILY_IPV6, false);
         /* Сокет IPv6 на всех интерфейсах принимает клиента IPv4 и видит его
          * обычным адресом IPv4, а не отображённым в IPv6. */
-        Exchange("::", "127.0.0.1", "127.0.0.1", LAIUE_NET_FAMILY_IPV4);
+        Exchange("::", "127.0.0.1", "127.0.0.1", LAIUE_NET_FAMILY_IPV4, false);
+        /* The native receive path returns IPv4, also when the remote target
+         * was written as an IPv4-mapped IPv6 literal. */
+        Exchange("127.0.0.1", "::", "::ffff:127.0.0.1", LAIUE_NET_FAMILY_IPV4, true);
     }
     else
     {
