@@ -547,9 +547,13 @@ static void TestPartialPayloadDrain(bool small)
 
 static void TestUnreliableGrowthFailure(void)
 {
-    LaiueNetEndpoint endpoint = {0};
-    NetPeer peer = {0};
-    NetChannel channel = {0};
+    /* Keep the large fixture off the stack in the Windows no-CRT build. */
+    static LaiueNetEndpoint endpoint;
+    static NetPeer peer;
+    static NetChannel channel;
+    memset(&endpoint, 0, sizeof(endpoint));
+    memset(&peer, 0, sizeof(peer));
+    memset(&channel, 0, sizeof(channel));
     peer.channels = &channel;
     peer.channelCount = 1u;
     peer.pmtu.base = NET_DATAGRAM_BASE;
