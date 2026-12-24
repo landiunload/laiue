@@ -305,6 +305,20 @@ static bool EventsEnsure(LaiueNetEndpoint *endpoint, uint32_t needed)
 {
     if (needed <= endpoint->eventCapacity)
         return true;
+    /* Уже прочитанные записи не должны накапливаться, если приложение
+     * постоянно оставляет небольшой хвост. Сдвиг только после расхода
+     * половины массива сохраняет амортизированную стоимость добавления.
+     * Место под обещанные DISCONNECTED остаётся в needed. */
+    if (endpoint->eventHead != 0u && endpoint->eventHead >= endpoint->eventCapacity / 2u)
+    {
+        endpoint->eventCount -= endpoint->eventHead;
+        needed -= endpoint->eventHead;
+        memmove(endpoint->events, endpoint->events + endpoint->eventHead,
+                (size_t)endpoint->eventCount * sizeof(LaiueNetEvent));
+        endpoint->eventHead = 0u;
+        if (needed <= endpoint->eventCapacity)
+            return true;
+    }
     uint32_t capacity = endpoint->eventCapacity != 0u ? endpoint->eventCapacity : 64u;
     while (capacity < needed)
         capacity *= 2u;
@@ -342,14 +356,14 @@ static uint8_t *ArenaAllocate(LaiueNetEndpoint *endpoint, uint32_t size)
     return bytes;
 }
 
-/* Память сообщений освобождается разом, когда приложение разобрало все
- * события. Первый кусок обычного размера остаётся на следующий раз. */
+/* Освобождает все куски; первый обычного размера можно переиспользовать. */
 static void ArenaReset(LaiueNetEndpoint *endpoint, bool keepFirst)
 {
     NetArenaChunk *chunk = endpoint->arenaFirst;
     endpoint->arenaFirst = NULL;
     endpoint->arenaCurrent = NULL;
     endpoint->arenaBytes = 0u;
+    endpoint->arenaConsumed = 0u;
     if (keepFirst && chunk != NULL && chunk->capacity == NET_ARENA_CHUNK)
     {
         NetArenaChunk *kept = chunk;
@@ -364,6 +378,27 @@ static void ArenaReset(LaiueNetEndpoint *endpoint, bool keepFirst)
         NetArenaChunk *next = chunk->next;
         PlatformFree(chunk);
         chunk = next;
+    }
+}
+
+/* Байты разобранных событий остаются действительными до следующего Update.
+ * В этот момент можно освободить их полные куски в порядке выдачи. Часть
+ * первого куска ещё занята неразобранными событиями: не перемещаем их. */
+static void ArenaReclaim(LaiueNetEndpoint *endpoint)
+{
+    if (endpoint->arenaConsumed == endpoint->arenaBytes)
+    {
+        ArenaReset(endpoint, true);
+        return;
+    }
+    while (endpoint->arenaFirst != endpoint->arenaCurrent &&
+           endpoint->arenaConsumed >= endpoint->arenaFirst->used)
+    {
+        NetArenaChunk *chunk = endpoint->arenaFirst;
+        endpoint->arenaBytes -= chunk->used;
+        endpoint->arenaConsumed -= chunk->used;
+        endpoint->arenaFirst = chunk->next;
+        PlatformFree(chunk);
     }
 }
 
@@ -669,7 +704,7 @@ LaiueNetStatus LaiueNetSend(LaiueNetEndpoint *endpoint, LaiueNetPeer handle, uin
  * пустые сообщения тоже чего-то стоят. */
 static uint64_t EventBacklog(const LaiueNetEndpoint *endpoint)
 {
-    return endpoint->arenaBytes +
+    return endpoint->arenaBytes - endpoint->arenaConsumed +
            (uint64_t)(endpoint->eventCount - endpoint->eventHead) * sizeof(LaiueNetEvent);
 }
 
@@ -717,8 +752,8 @@ LaiueNetStatus LaiueNetUpdate(LaiueNetEndpoint *endpoint, uint64_t nowMicrosecon
     {
         endpoint->eventHead = 0u;
         endpoint->eventCount = 0u;
-        ArenaReset(endpoint, true);
     }
+    ArenaReclaim(endpoint);
     endpoint->driverBroken = false;
     endpoint->acceptBudget = NET_ACCEPTS_PER_UPDATE;
     /* Отложенные запросы старше новых и принимаются первыми. */
@@ -746,6 +781,7 @@ bool LaiueNetPollEvent(LaiueNetEndpoint *endpoint, LaiueNetEvent *outEvent)
     *outEvent = endpoint->events[endpoint->eventHead];
     outEvent->structSize = structSize;
     ++endpoint->eventHead;
+    endpoint->arenaConsumed += outEvent->size;
     return true;
 }
 

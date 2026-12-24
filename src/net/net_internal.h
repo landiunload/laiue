@@ -876,7 +876,9 @@ struct LaiueNetEndpoint
     LaiueNetEvent *events;
     NetArenaChunk *arenaFirst;
     NetArenaChunk *arenaCurrent;
+    /* Использованные байты оставшихся кусков и уже выданный приложению префикс. */
     uint64_t arenaBytes;
+    uint64_t arenaConsumed;
     uint32_t eventHead;
     uint32_t eventCount;
     uint32_t eventCapacity;

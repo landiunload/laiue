@@ -10,7 +10,7 @@
  * всё по порядку, либо закрывается с понятной причиной. Серия идёт и с
  * CUBIC, и с BBR: соединению BBR память нужна и под модель пути. */
 
-#include "net/net.h"
+#include "net/net_internal.h"
 #include "platform/system.h"
 #include "test_runtime.h"
 
@@ -25,7 +25,8 @@
 #define SCENARIO_MICROSECONDS UINT64_C(20000000)
 #define FAILURE_LIMIT 4000u
 
-static uint32_t allocateCalls, failAllocateCall, liveAllocations;
+static uint32_t allocateCalls, failAllocateCall, liveAllocations, reallocateCalls;
+static size_t largestReallocation;
 static bool failPersistently;
 static uint8_t scratch[80000];
 
@@ -61,6 +62,9 @@ void *NetTestAllocate(size_t size, bool zero)
 
 void *NetTestReallocate(void *memory, size_t size, bool zeroNew)
 {
+    ++reallocateCalls;
+    if (size > largestReallocation)
+        largestReallocation = size;
     if (Fails())
         return NULL;
     void *grown = PlatformReallocate(memory, size, zeroNew);
@@ -300,8 +304,252 @@ static bool RunScenario(uint32_t control, uint32_t failAt, bool persistent)
     return !reached;
 }
 
+static int32_t DiscardSend(void *context, const LaiueNetAddress *to, const void *bytes, uint32_t size)
+{
+    (void)context;
+    (void)to;
+    (void)bytes;
+    (void)size;
+    return 0;
+}
+
+static int32_t EmptyReceive(void *context, LaiueNetAddress *from, void *bytes, uint32_t capacity)
+{
+    (void)context;
+    (void)from;
+    (void)bytes;
+    (void)capacity;
+    return 0;
+}
+
+static void WriteCount(size_t value)
+{
+    char text[24];
+    size_t index = sizeof(text) - 1u;
+    text[index] = '\0';
+    do
+    {
+        text[--index] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    LaiueTestRuntimeWrite(text + index);
+}
+
+/* The application consumes one event at a time but always leaves a small
+ * backlog. Its event table must not grow with the lifetime of the endpoint. */
+static void TestPartialEventDrain(void)
+{
+    enum { backlog = 16, rounds = 1024 };
+    uint64_t random = UINT64_C(0x9E3779B97F4A7C15);
+    const LaiueNetDriverV1 driver = {
+        .structSize = sizeof(driver),
+        .send = DiscardSend,
+        .receive = EmptyReceive,
+    };
+    const LaiueNetEndpointDesc desc = {
+        .structSize = sizeof(desc),
+        .driver = &driver,
+        .protocolId = PROTOCOL,
+        .maxPeers = 2u,
+        .random = TestRandom,
+        .randomContext = &random,
+    };
+    LaiueNetEndpoint *endpoint = NULL;
+    LaiueNetConnectDesc connectDesc = {.structSize = sizeof(connectDesc)};
+    LaiueNetPeer held = 0u, ring[backlog];
+    uint32_t warm = 0u;
+    size_t warmBytes = 0u;
+    failAllocateCall = 0u;
+    reallocateCalls = 0u;
+    largestReallocation = 0u;
+    Expect(LaiueNetEndpointCreate(&desc, &endpoint) == LAIUE_NET_OK &&
+               LaiueNetAddressParse("10.0.0.2:5000", &connectDesc.address) == LAIUE_NET_OK &&
+               LaiueNetConnect(endpoint, &connectDesc, &held) == LAIUE_NET_OK,
+           "a live connecting peer has a reserved terminal event");
+    for (uint32_t i = 0u; i < rounds; ++i)
+    {
+        LaiueNetPeer peer = 0u;
+        Expect(LaiueNetConnect(endpoint, &connectDesc, &peer) == LAIUE_NET_OK &&
+                   LaiueNetDisconnect(endpoint, peer, i, 0u) == LAIUE_NET_OK,
+               "another connection starts and ends");
+        if (i >= backlog)
+        {
+            LaiueNetEvent event = {.structSize = sizeof(event)};
+            Expect(LaiueNetPollEvent(endpoint, &event) && event.type == LAIUE_NET_EVENT_DISCONNECTED &&
+                       event.reason == LAIUE_NET_REASON_LOCAL && event.code == i - backlog &&
+                       event.peer == ring[i % backlog], "partial event consumption preserves order");
+        }
+        ring[i % backlog] = peer;
+        Expect(LaiueNetUpdate(endpoint, (uint64_t)(i + 1u) * TICK) == LAIUE_NET_OK,
+               "update with a nonempty backlog");
+        if (i + 1u == backlog)
+        {
+            warm = reallocateCalls;
+            warmBytes = largestReallocation;
+        }
+    }
+    Expect(LaiueNetDisconnect(endpoint, held, rounds, 0u) == LAIUE_NET_OK,
+           "reserved terminal event survives compaction");
+    for (uint32_t i = rounds - backlog; i <= rounds; ++i)
+    {
+        LaiueNetEvent event = {.structSize = sizeof(event)};
+        Expect(LaiueNetPollEvent(endpoint, &event) && event.type == LAIUE_NET_EVENT_DISCONNECTED &&
+                   event.reason == LAIUE_NET_REASON_LOCAL && event.code == i &&
+                   event.peer == (i == rounds ? held : ring[i % backlog]),
+               "drain remaining events in order");
+    }
+    LaiueNetEvent event = {.structSize = sizeof(event)};
+    Expect(!LaiueNetPollEvent(endpoint, &event), "no lost or extra events");
+    LaiueTestRuntimeWrite("Partial event drain: reallocations ");
+    WriteCount(warm);
+    LaiueTestRuntimeWrite(" -> ");
+    WriteCount(reallocateCalls);
+    LaiueTestRuntimeWrite(", largest allocation ");
+    WriteCount(warmBytes);
+    LaiueTestRuntimeWrite(" -> ");
+    WriteCount(largestReallocation);
+    LaiueTestRuntimeWrite(" bytes.\n");
+    Expect(reallocateCalls == warm, "no event table growth under a steady small backlog");
+    LaiueNetEndpointDestroy(endpoint);
+    Expect(liveAllocations == 0u, "all allocations are freed");
+}
+
+/* Two messages remain queued throughout a long, otherwise healthy exchange.
+ * Waiting for the reliable queue to be acknowledged before polling prevents
+ * the simulation from silently falling into the fully-drained case. */
+static void StepPair(LaiueNetSimulator *simulator, Side *sides, uint64_t *now)
+{
+    *now += TICK;
+    Expect(LaiueNetSimulatorAdvance(simulator, *now) == LAIUE_NET_OK, "advance payload test");
+    for (uint32_t index = 0u; index < 2u; ++index)
+        Expect(LaiueNetUpdate(sides[index].endpoint, *now) == LAIUE_NET_OK, "update payload test");
+}
+
+static void CheckPayloadEvent(const LaiueNetEvent *event, LaiueNetPeer peer, uint32_t sequence,
+                              uint32_t size)
+{
+    Expect(event->type == LAIUE_NET_EVENT_MESSAGE && event->peer == peer &&
+               event->delivery == LAIUE_NET_RELIABLE && event->channel == 0u &&
+               event->size == size && event->data != NULL, "ordered payload event");
+    const uint8_t *bytes = event->data;
+    for (uint32_t index = 0u; index < size; ++index)
+        Expect(bytes[index] == Pattern(0u, 0u, sequence, index), "payload remains intact");
+}
+
+static uint32_t PayloadSize(uint32_t sequence, bool small)
+{
+    if (small)
+        return 512u;
+    /* Interleave small, empty and larger-than-arena-chunk messages. */
+    return sequence % 19u == 0u ? 70000u : (sequence % 13u == 0u ? 0u : 4096u);
+}
+
+static void TestPartialPayloadDrain(bool small)
+{
+    const uint32_t messages = small ? 256u : 128u;
+    LaiueNetSimulator *simulator = NULL;
+    const LaiueNetSimulatorDesc simDesc = {.structSize = sizeof(simDesc), .seed = 13u};
+    Side sides[2] = {0};
+    uint64_t now = 0u;
+    size_t maxArenaCapacity = 0u;
+    failAllocateCall = 0u;
+    Expect(LaiueNetSimulatorCreate(&simDesc, &simulator) == LAIUE_NET_OK, "payload simulator");
+    for (uint32_t index = 0u; index < 2u; ++index)
+    {
+        Side *side = &sides[index];
+        const LaiueNetEndpointDesc desc = {
+            .structSize = sizeof(desc), .driver = &side->driver, .protocolId = PROTOCOL,
+            .flags = index == 0u ? LAIUE_NET_ENDPOINT_ACCEPT : 0u,
+            .eventBacklogBytes = small ? 4096u : 256u * 1024u, .random = TestRandom,
+            .randomContext = &side->randomState,
+        };
+        side->randomState = UINT64_C(0x9E3779B97F4A7C15) * (index + 1u);
+        Expect(LaiueNetAddressParse(index == 0u ? "10.0.0.1:4000" : "10.0.0.2:5000",
+                                    &side->address) == LAIUE_NET_OK &&
+                   LaiueNetSimulatorOpen(simulator, &side->address, &side->driver) == LAIUE_NET_OK &&
+                   LaiueNetEndpointCreate(&desc, &side->endpoint) == LAIUE_NET_OK, "payload port");
+    }
+    LaiueNetConnectDesc connect = {.structSize = sizeof(connect), .address = sides[0].address};
+    Expect(LaiueNetConnect(sides[1].endpoint, &connect, &sides[1].peer) == LAIUE_NET_OK, "connect payload test");
+    for (uint32_t tick = 0u; tick < 2000u && (!sides[0].connected || !sides[1].connected); ++tick)
+    {
+        StepPair(simulator, sides, &now);
+        Poll(&sides[0], 0u);
+        Poll(&sides[1], 1u);
+    }
+    Expect(sides[0].connected && sides[1].connected, "payload test connected");
+    for (uint32_t sequence = 0u; sequence < messages; ++sequence)
+    {
+        const uint32_t size = PayloadSize(sequence, small);
+        for (uint32_t index = 0u; index < size; ++index)
+            scratch[index] = Pattern(0u, 0u, sequence, index);
+        Expect(LaiueNetSend(sides[1].endpoint, sides[1].peer, 0u, LAIUE_NET_RELIABLE,
+                           scratch, size) == LAIUE_NET_OK, "enqueue next payload");
+        LaiueNetPeerInfo info = {.structSize = sizeof(info)};
+        for (uint32_t tick = 0u; tick < 2000u; ++tick)
+        {
+            StepPair(simulator, sides, &now);
+            Expect(LaiueNetPeerGetInfo(sides[1].endpoint, sides[1].peer, &info) == LAIUE_NET_OK &&
+                       info.state == LAIUE_NET_PEER_CONNECTED, "connection remains healthy");
+            if (info.queuedReliableBytes == 0u)
+                break;
+        }
+        if (info.queuedReliableBytes != 0u)
+        {
+            LaiueTestRuntimeWrite("Partial payload drain stalled at message ");
+            WriteCount(sequence);
+            LaiueTestRuntimeWrite(".\n");
+        }
+        Expect(info.queuedReliableBytes == 0u, "new message delivered with two unread events");
+        size_t capacity = 0u;
+        for (const NetArenaChunk *chunk = sides[0].endpoint->arenaFirst;
+             chunk != NULL; chunk = chunk->next)
+            capacity += chunk->capacity;
+        if (capacity > maxArenaCapacity)
+            maxArenaCapacity = capacity;
+        Expect(capacity <= (small ? 2u * NET_ARENA_CHUNK : 4u * 70000u),
+               "payload chunks remain bounded under partial drain");
+        if (sequence >= 2u)
+        {
+            LaiueNetEvent event = {.structSize = sizeof(event)};
+            const uint32_t expected = sequence - 2u;
+            Expect(LaiueNetPollEvent(sides[0].endpoint, &event), "poll previously delivered payload");
+            if (PayloadSize(expected, small) == 0u)
+                Expect(event.type == LAIUE_NET_EVENT_MESSAGE && event.size == 0u &&
+                           event.peer == sides[0].peer && event.delivery == LAIUE_NET_RELIABLE &&
+                           event.channel == 0u, "empty message remains ordered");
+            else
+                CheckPayloadEvent(&event, sides[0].peer, expected, PayloadSize(expected, small));
+        }
+    }
+    /* The final two borrowed pointers both survive more polls in this frame. */
+    LaiueNetEvent first = {.structSize = sizeof(first)}, second = {.structSize = sizeof(second)};
+    Expect(LaiueNetPollEvent(sides[0].endpoint, &first) &&
+               LaiueNetPollEvent(sides[0].endpoint, &second), "drain final payloads");
+    CheckPayloadEvent(&first, sides[0].peer, messages - 2u, PayloadSize(messages - 2u, small));
+    CheckPayloadEvent(&second, sides[0].peer, messages - 1u, PayloadSize(messages - 1u, small));
+    LaiueNetEvent none = {.structSize = sizeof(none)};
+    Expect(!LaiueNetPollEvent(sides[0].endpoint, &none), "no extra payloads");
+    StepPair(simulator, sides, &now);
+    Expect(sides[0].endpoint->arenaBytes == 0u && sides[0].endpoint->arenaConsumed == 0u &&
+               sides[0].endpoint->arenaFirst == sides[0].endpoint->arenaCurrent,
+           "fully drained arena is reset on update");
+    LaiueNetEndpointDestroy(sides[0].endpoint);
+    LaiueNetEndpointDestroy(sides[1].endpoint);
+    LaiueNetSimulatorDestroy(simulator);
+    Expect(liveAllocations == 0u, "payload allocations freed");
+    LaiueTestRuntimeWrite("Partial payload drain: ");
+    WriteCount(messages);
+    LaiueTestRuntimeWrite(" messages delivered in order, peak arena capacity ");
+    WriteCount(maxArenaCapacity);
+    LaiueTestRuntimeWrite(" bytes.\n");
+}
+
 LAIUE_TEST_ENTRY(NetFailureTestEntryPoint)
 {
+    TestPartialEventDrain();
+    TestPartialPayloadDrain(false);
+    TestPartialPayloadDrain(true);
     for (uint32_t control = LAIUE_NET_CONGESTION_CUBIC; control <= LAIUE_NET_CONGESTION_BBR;
          ++control)
     {
