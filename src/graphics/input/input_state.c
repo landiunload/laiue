@@ -227,6 +227,9 @@ void InputStateTouchMove(Input *input, int32_t id, float x, float y)
         if (dx * dx + dy * dy <= input->touchSlop * input->touchSlop)
             return;
         input->touchMode = INPUT_TOUCH_DRAG;
+        // A new drag can begin before the previous tap's frame ends. Its
+        // held button must not be released by that tap's deferred release.
+        input->tapReleasePending = false;
         InputStateButton(input, INPUT_MOUSE_BUTTON_LEFT, true);
     }
     if (input->touchMode == INPUT_TOUCH_DRAG)
