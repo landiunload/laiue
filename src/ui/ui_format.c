@@ -34,13 +34,18 @@ void UiTextBuilderAppendChar(UiTextBuilder* builder, wchar_t character)
 
 void UiTextBuilderAppend(UiTextBuilder* builder, const wchar_t* text)
 {
-    if (text == NULL)
+    if (text == NULL || *text == L'\0' ||
+        builder->destination == NULL || builder->capacity == 0u)
     {
         return;
     }
-    while (*text != L'\0')
+    const uint32_t limit = builder->capacity - 1u;
+    while (builder->length < limit)
     {
-        UiTextBuilderAppendChar(builder, *text++);
+        builder->destination[builder->length++] = *text++;
+        builder->destination[builder->length] = L'\0';
+        if (*text == L'\0')
+            break;
     }
 }
 
