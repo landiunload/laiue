@@ -356,6 +356,15 @@ bool UiButton(UiContext* ui, uint32_t id, float x, float y,
 bool UiSliderInt(UiContext* ui, uint32_t id, float x, float y,
     float width, int32_t minimum, int32_t maximum, int32_t* value)
 {
+    if (!(width > 0.0f))
+    {
+        if (ui->activeId == id)
+            ui->activeId = 0u;
+        return false;
+    }
+
+    // The difference between int32 endpoints may require 33 signed bits.
+    const int64_t span = (int64_t)maximum - (int64_t)minimum;
     float height = UiScaled(ui, 20.0f);
     float trackHeight = UiScaled(ui, 5.0f);
     float knobRadius = UiScaled(ui, 8.0f);
@@ -369,11 +378,16 @@ bool UiSliderInt(UiContext* ui, uint32_t id, float x, float y,
     bool active = ui->activeId == id;
 
     bool changed = false;
-    if (active && ui->mouseDown && maximum > minimum)
+    if (active && ui->mouseDown && span > 0)
     {
-        float t = ScalarClamp((ui->mouseX - x) / width, 0.0f, 1.0f);
-        int32_t next = minimum
-            + (int32_t)(t * (float)(maximum - minimum) + 0.5f);
+        const double fraction = ((double)ui->mouseX - (double)x) / (double)width;
+        int32_t next;
+        if (!(fraction > 0.0))
+            next = minimum;
+        else if (fraction >= 1.0)
+            next = maximum;
+        else
+            next = (int32_t)((int64_t)minimum + (int64_t)(fraction * (double)span + 0.5));
         if (next != *value)
         {
             *value = next;
@@ -381,8 +395,8 @@ bool UiSliderInt(UiContext* ui, uint32_t id, float x, float y,
         }
     }
 
-    float t = maximum > minimum
-        ? ((float)(*value - minimum) / (float)(maximum - minimum)) : 0.0f;
+    float t = span > 0
+        ? (float)((double)((int64_t)*value - minimum) / (double)span) : 0.0f;
     t = ScalarClamp(t, 0.0f, 1.0f);
 
     float trackY = y + (height - trackHeight) * 0.5f;

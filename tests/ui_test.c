@@ -516,6 +516,104 @@ static void TestClippedImagesAndInteraction(UiContext *ui)
           "clearing clip restores ordinary hit testing");
 }
 
+static void TestSliderFullRange(UiContext *ui)
+{
+    UiClearClip(ui);
+    ui->scale = 1.0f;
+    ui->mouseY = 10.0f;
+    ui->mouseDown = true;
+    ui->mousePressed = false;
+    ui->activeId = 50u;
+    int32_t value = 17;
+
+    const float mouseX[] = {-4.0f, 0.0f, 32.0f, 64.0f, 96.0f, 128.0f, 132.0f};
+    const int32_t expected[] = {INT32_MIN, INT32_MIN, -1073741824, 0,
+                               1073741823, INT32_MAX, INT32_MAX};
+    for (uint32_t index = 0u; index < sizeof(mouseX) / sizeof(mouseX[0]); ++index)
+    {
+        const int32_t previous = value;
+        ui->mouseX = mouseX[index];
+        ui->quadCount = 0u;
+        const bool changed = UiSliderInt(ui, 50u, 0.0f, 0.0f, 128.0f,
+                                         INT32_MIN, INT32_MAX, &value);
+        CHECK(value == expected[index] && changed == (previous != expected[index]),
+              "full int32 slider range maps correctly across its track");
+    }
+
+    // Compare every integer position of the track against exact rational
+    // rounding, including narrow ranges adjacent to either int32 limit.
+    const int32_t ranges[][2] = {{0, 100}, {-50, 50}, {INT32_MIN, INT32_MAX},
+                                  {0, INT32_MAX}, {INT32_MIN, INT32_MIN + 17},
+                                  {INT32_MAX - 17, INT32_MAX}};
+    bool allPositions = true;
+    for (uint32_t range = 0u; range < sizeof(ranges) / sizeof(ranges[0]); ++range)
+    {
+        const int32_t low = ranges[range][0];
+        const int32_t high = ranges[range][1];
+        const int64_t span = (int64_t)high - low;
+        value = high;
+        for (int32_t position = -1; position <= 129; ++position)
+        {
+            const int32_t bounded = position < 0 ? 0 : (position > 128 ? 128 : position);
+            const int32_t reference = (int32_t)((int64_t)low +
+                (span * bounded * 2 + 128) / 256);
+            const int32_t previous = value;
+            ui->mouseX = (float)position;
+            ui->quadCount = 0u;
+            const bool changed = UiSliderInt(ui, 50u, 0.0f, 0.0f, 128.0f,
+                                             low, high, &value);
+            if (value != reference || changed != (previous != reference))
+                allPositions = false;
+        }
+    }
+    CHECK(allPositions, "all 786 sampled slider positions match exact integer rounding");
+
+    // Even a nonnegative range entirely inside int32 can round past the signed
+    // maximum if the span is first converted to binary32.
+    ui->mouseX = 128.0f;
+    value = 0;
+    CHECK(UiSliderInt(ui, 50u, 0.0f, 0.0f, 128.0f, 0, INT32_MAX, &value) &&
+              value == INT32_MAX,
+          "largest positive endpoint is represented exactly");
+    ui->mouseX = 127.0f;
+    value = 0;
+    CHECK(UiSliderInt(ui, 50u, 0.0f, 0.0f, 128.0f, 0, INT32_MAX, &value) &&
+              value == 2130706431,
+          "wide positive range rounds to nearest without binary32 span rounding");
+
+    // An externally provided value beyond a narrow valid range clamps only
+    // its visual position, without modifying the value on an inactive frame.
+    ui->activeId = 0u;
+    ui->mouseDown = false;
+    ui->quadCount = 0u;
+    value = INT32_MAX;
+    CHECK(!UiSliderInt(ui, 50u, 0.0f, 0.0f, 128.0f, INT32_MIN, INT32_MIN + 10, &value)
+              && value == INT32_MAX && ui->quadCount == 3u && ui->quads[1].rect[2] == 128.0f,
+          "external value above range draws a fully filled track without overflow");
+    ui->quadCount = 0u;
+    value = INT32_MIN;
+    CHECK(!UiSliderInt(ui, 50u, 0.0f, 0.0f, 128.0f, INT32_MAX - 10, INT32_MAX, &value)
+              && value == INT32_MIN && ui->quadCount == 2u,
+          "external value below range draws an empty track without overflow");
+
+    // A collapsed slider cannot capture or divide by a zero track width.
+    ui->mouseX = 0.0f;
+    ui->mouseDown = true;
+    ui->mousePressed = true;
+    ui->activeId = 0u;
+    ui->quadCount = 0u;
+    value = 25;
+    CHECK(!UiSliderInt(ui, 50u, 0.0f, 0.0f, 0.0f, 0, 100, &value) &&
+              value == 25 && ui->activeId == 0u && ui->quadCount == 0u,
+          "zero-width slider does not capture or change its value");
+    ui->activeId = 50u;
+    CHECK(!UiSliderInt(ui, 50u, 0.0f, 0.0f, -1.0f, 0, 100, &value) &&
+              value == 25 && ui->activeId == 0u,
+          "a collapsed active slider releases its own capture");
+    ui->mouseDown = false;
+    ui->mousePressed = false;
+}
+
 LAIUE_TEST_ENTRY(UiTestEntryPoint)
 {
     UiContext* ui = (UiContext*)PlatformAllocate(sizeof(UiContext), true);
@@ -538,6 +636,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestQuads(ui);
     TestTextPixelPlacement(ui);
     TestClippedImagesAndInteraction(ui);
+    TestSliderFullRange(ui);
 
     WriteText("checks=");
     WriteUnsigned(gChecks);
