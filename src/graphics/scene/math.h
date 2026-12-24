@@ -7,7 +7,7 @@
 // Матрицы и пирамида видимости остаются частью публичного SDK; скалярная
 // математика вынесена во внутреннюю math/scalar.h и не экспортируется.
 
-// out = left * right (матрицы 4x4, row-major).
+// out = left * right (матрицы 4x4, row-major). out может перекрываться с любой входной матрицей.
 LAIUE_SCENE_MATH_API void Matrix4Multiply(
     const float left[16], const float right[16], float out[16]);
 

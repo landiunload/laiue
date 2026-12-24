@@ -2,9 +2,12 @@
 #include "math/scalar.h"
 
 #include <stdint.h>
+#include <string.h>
 
 void Matrix4Multiply(const float left[16], const float right[16], float out[16])
 {
+    /* Keep both inputs intact until every product has been calculated. */
+    float result[16];
     for (int32_t row = 0; row < 4; ++row)
     {
         for (int32_t column = 0; column < 4; ++column)
@@ -14,9 +17,10 @@ void Matrix4Multiply(const float left[16], const float right[16], float out[16])
             {
                 sum += left[row * 4 + element] * right[element * 4 + column];
             }
-            out[row * 4 + column] = sum;
+            result[row * 4 + column] = sum;
         }
     }
+    memcpy(out, result, sizeof(result));
 }
 
 // Комбинация столбца j: dot(вершина, столбец j) = x*m[j] + y*m[4+j] + z*m[8+j] + m[12+j].
