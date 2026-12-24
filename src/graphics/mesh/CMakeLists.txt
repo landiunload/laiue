@@ -1,4 +1,5 @@
 laiue_add_module(mesher
+    PRECISE_FP
     RUNTIME_ROLE GRAPHICS
     SOURCES
         chunk_mesher.c
