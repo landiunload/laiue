@@ -19,7 +19,11 @@ float ScalarSin(float radians)
 {
     float x = ScalarWrap(radians);
     float x2 = x * x;
-    float series = -2.50521084e-08f;
+    // Taylor expansion through x^15 keeps the full wrapped interval accurate
+    // without adding a quadrant-dependent branch to the hot path.
+    float series = -7.64716373e-13f;
+    series = series * x2 + 1.60590438e-10f;
+    series = series * x2 - 2.50521084e-08f;
     series = series * x2 + 2.75573192e-06f;
     series = series * x2 - 1.98412698e-04f;
     series = series * x2 + 8.33333333e-03f;
@@ -32,7 +36,11 @@ float ScalarCos(float radians)
 {
     float x = ScalarWrap(radians);
     float x2 = x * x;
-    float series = -2.75573192e-07f;
+    // Extend through x^16 for a unit-length direction even near a half-turn.
+    float series = 4.77947733e-14f;
+    series = series * x2 - 1.14707456e-11f;
+    series = series * x2 + 2.08767570e-09f;
+    series = series * x2 - 2.75573192e-07f;
     series = series * x2 + 2.48015873e-05f;
     series = series * x2 - 1.38888889e-03f;
     series = series * x2 + 4.16666667e-02f;

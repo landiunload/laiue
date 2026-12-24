@@ -7,6 +7,7 @@
 
 #include "scene/panorama.h"
 #include "scene/math.h"
+#include "scene/camera.h"
 #include "test_runtime.h"
 
 #include <stdbool.h>
@@ -150,6 +151,46 @@ static void CheckRebuildDeterminism(RenderProjection projection, float fov,
         "cleared cache rebuilt different geometry");
 }
 
+static bool NearUnit(float value, float expected)
+{
+    const float error = value - expected;
+    return error > -2e-6f && error < 2e-6f;
+}
+
+static void CheckCameraOrientation(void)
+{
+    // At a half-turn, the direction and view basis must remain unit length.
+    const float yaw[] = {0.0f, 1.570796327f, 2.617993878f, 3.141592654f,
+                         -2.617993878f, -3.141592654f};
+    const float forwardX[] = {0.0f, 1.0f, 0.5f, 0.0f, -0.5f, 0.0f};
+    const float forwardY[] = {1.0f, 0.0f, -0.866025404f, -1.0f, -0.866025404f, -1.0f};
+    for (uint32_t i = 0u; i < sizeof(yaw) / sizeof(yaw[0]); ++i)
+    {
+        Camera camera;
+        CameraInit(&camera, 0.0, 0.0, 0.0, yaw[i], 0.523598776f);
+        float forward[3];
+        CameraGetForwardVector(&camera, forward);
+        PanoramaExpect(NearUnit(forward[0], forwardX[i] * 0.866025404f) &&
+                           NearUnit(forward[1], forwardY[i] * 0.866025404f) &&
+                           NearUnit(forward[2], 0.5f),
+                       "camera direction remains accurate across yaw quadrants");
+        const float eye[3] = {0.0f, 0.0f, 0.0f};
+        float view[16];
+        CameraGetViewMatrix(&camera, eye, view);
+        for (uint32_t first = 0u; first < 3u; ++first)
+        {
+            for (uint32_t second = first; second < 3u; ++second)
+            {
+                const float dot = view[first] * view[second] +
+                    view[4u + first] * view[4u + second] +
+                    view[8u + first] * view[8u + second];
+                PanoramaExpect(NearUnit(dot, first == second ? 1.0f : 0.0f),
+                               "camera view basis remains orthonormal across yaw quadrants");
+            }
+        }
+    }
+}
+
 LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
 {
     PanoramaSetSceneMathService(&sceneMath);
@@ -204,6 +245,7 @@ LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
             "fov above 360 must clamp to 360");
     }
 
+    CheckCameraOrientation();
     LaiueTestRuntimeWrite("panorama checks passed: ");
     {
         char digits[12];
