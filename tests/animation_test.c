@@ -76,10 +76,55 @@ static LaiueAnimationV1 *MakeClip(const LaiueAnimationServiceV1 *service)
     return clip;
 }
 
+static void CheckLoopBoundaries(const LaiueAnimationServiceV1 *service)
+{
+    /* Exact binary32 cases, including non-power-of-two and subnormal
+     * durations. Expected normalized time comes from integer remainders. */
+    static const uint32_t cases[][3] = {
+        {0x40500000u, 0x41ae0000u, 0x3f313b14u},
+        {0x40500000u, 0xc1ae0000u, 0x3e9d89d9u},
+        {0x40500000u, 0x404fffffu, 0x3f7fffffu},
+        {0x40500000u, 0x40500000u, 0x00000000u},
+        {0x40500000u, 0x40500001u, 0x339d89d9u},
+        {0x40500000u, 0xc04fffffu, 0x339d89d9u},
+        {0x40500000u, 0xc0500001u, 0x3f7fffffu},
+        {0x40500000u, 0x80000001u, 0x00000000u},
+        {0x41300000u, 0x7f7fffffu, 0x3f51745du},
+        {0x41300000u, 0xff7fffffu, 0x3e3a2e8cu},
+        {0x3cf5c28fu, 0x7f7fffffu, 0x3f07ffd8u},
+        {0x3cf5c28fu, 0xff7fffffu, 0x3ef0004fu},
+        {0x0000000bu, 0x7f7fffffu, 0x3f68ba2fu},
+        {0x0000000bu, 0xff7fffffu, 0x3dba2e8cu},
+        {0x00000003u, 0x00000001u, 0x3eaaaaabu},
+        {0x00000003u, 0x80000001u, 0x3f2aaaabu},
+        {0x7f7fffffu, 0x7f7ffffeu, 0x3f7fffffu},
+    };
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        float duration, time;
+        memcpy(&duration, &cases[i][0], sizeof(duration));
+        memcpy(&time, &cases[i][1], sizeof(time));
+        AnimationChannel channel = {ANIMATION_SCALAR, 0u, ANIMATION_LINEAR, 0u, 2u};
+        AnimationKey keys[2] = {{0.0f, {0.0f}, 0u}, {duration, {1.0f}, 0u}};
+        const AnimationData data = {&channel, 1u, keys, 2u, NULL, 0u, duration};
+        uint32_t written = 0u;
+        Expect(AnimationEncode(&data, g_bytes, sizeof(g_bytes), &written) == ANIMATION_OK,
+               "loop boundary fixture encodes");
+        LaiueAnimationV1 *clip = service->loadMemory(g_bytes, written, NULL);
+        LaiueAnimationValueV1 value = {0};
+        Expect(clip && service->sampleChannel(clip, 0u, time, 1u, &value), "loop boundary sample");
+        uint32_t actual;
+        memcpy(&actual, &value.value[0], sizeof(actual));
+        Expect(actual == cases[i][2], "exact normalized loop boundary");
+        service->release(clip);
+    }
+}
+
 LAIUE_TEST_ENTRY(AnimationTestEntryPoint)
 {
     const LaiueAnimationServiceV1 *service = LaiueAnimationGetStaticServiceV1();
     Expect(service->abiVersion == 1u && service->structSize == sizeof(*service), "versioned table");
+    CheckLoopBoundaries(service);
     LaiueAnimationV1 *clip = MakeClip(service);
     LaiueAnimationViewV1 view = {.structSize = sizeof(view)};
     Expect(service->getView(clip, &view) != 0u && view.duration == 2.0f && view.jointCount == 2u,

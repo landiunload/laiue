@@ -16,12 +16,25 @@ static float ClipTime(float time, float duration, uint32_t loop)
         return 0.0f;
     if (loop == 0u)
         return time < 0.0f ? 0.0f : (time > duration ? duration : time);
+    if (time >= 0.0f && time < duration)
+        return time;
     /* Remainder via binary long division: at most 278 iterations across
      * the full finite binary32 range, no overflowing float->integer cast. */
     double remaining = time < 0.0f ? -(double)time : (double)time;
     double divisor = duration;
-    while (divisor <= remaining * 0.5)
-        divisor *= 2.0;
+    if (remaining >= divisor)
+    {
+        /* Finite binary32 magnitudes are normal binary64 values. Align the
+         * exponents directly, then correct for the significands. */
+        uint64_t remainingBits, divisorBits;
+        memcpy(&remainingBits, &remaining, sizeof(remainingBits));
+        memcpy(&divisorBits, &divisor, sizeof(divisorBits));
+        const uint64_t shift = (remainingBits >> 52u) - (divisorBits >> 52u);
+        divisorBits += shift << 52u;
+        memcpy(&divisor, &divisorBits, sizeof(divisor));
+        if (divisor > remaining)
+            divisor *= 0.5;
+    }
     while (divisor >= (double)duration)
     {
         if (remaining >= divisor)
