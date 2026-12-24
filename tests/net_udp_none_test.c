@@ -40,6 +40,12 @@ LAIUE_TEST_ENTRY(NetUdpNoneTestEntryPoint)
     Expect(LaiueNetResolve("203.0.113.7", 4000u, addresses, 2u, &count) == LAIUE_NET_OK &&
                count == 1u && addresses[0].port == 4000u,
            "the given port replaces a missing one");
+    /* Without a native UDP driver the literal is just a transport address. */
+    Expect(LaiueNetResolve("[::ffff:127.0.0.1]:7", 0u, addresses, 2u, &count) == LAIUE_NET_OK &&
+               count == 1u && addresses[0].family == LAIUE_NET_FAMILY_IPV6 &&
+               addresses[0].ip[10] == 0xFFu && addresses[0].ip[12] == 127u &&
+               addresses[0].port == 7u,
+           "a custom driver retains the literal address family");
     Expect(LaiueNetResolve("example.com", 1u, addresses, 2u, &count) == LAIUE_NET_UNSUPPORTED &&
                count == 0u,
            "names need a resolver the platform does not have");

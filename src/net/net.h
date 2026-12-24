@@ -397,6 +397,8 @@ LAIUE_NET_API LaiueNetStatus LaiueNetUdpGetLocalAddress(const LaiueNetUdp *udp,
                                                         LaiueNetAddress *outAddress);
 /* Разрешает имя узла или текстовый адрес. Имя спрашивается у системного
  * резолвера, и вызов блокирует поток: его место — в фоновой задаче.
+ * Сокеты возвращают отображённый IPv4 обычным IPv4, в том числе для
+ * текстового адреса; Parse сам по себе сохраняет исходное семейство.
  * outCount — сколько адресов записано, каждому проставлен port. */
 LAIUE_NET_API LaiueNetStatus LaiueNetResolve(const char *host, uint16_t port,
                                              LaiueNetAddress *outAddresses, uint32_t capacity,

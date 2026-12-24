@@ -95,7 +95,7 @@ bool NetEventPush(LaiueNetEndpoint *endpoint, const NetPeer *peer, LaiueNetEvent
     return true;
 }
 
-/* Ненадёжные сообщения этим тестом не проверяются. */
+/* Предел для изолированных проверок кодирования кадров. */
 uint32_t NetPeerMaxUnreliable(const NetPeer *peer)
 {
     (void)peer;
@@ -284,10 +284,149 @@ static void TestRandomNetworks(void)
         RunRandomNetwork(seed);
 }
 
+/* An independent FIFO model covers both storage boundaries and the public
+ * drop/expiry semantics. The model never reads the queue's record memory. */
+typedef struct UnreliableExpected
+{
+    uint32_t index;
+    uint32_t size;
+    uint64_t sequence;
+    uint64_t deadline;
+} UnreliableExpected;
+
+#define UNRELIABLE_CASES 16000u
+#define UNRELIABLE_HEADER_BYTES 24u
+static UnreliableExpected expected[UNRELIABLE_CASES];
+static uint32_t expectedHead, expectedTail, expectedBytes;
+static uint64_t expectedDrops, expectedSequence;
+
+static void UnreliableCheck(const NetPeer *peer)
+{
+    Expect(NetPeerQueuedUnreliable(peer) == expectedBytes &&
+               peer->unreliableDropped == expectedDrops &&
+               peer->unreliableCapacity <= NET_UNRELIABLE_QUEUE_BYTES,
+           "unreliable bytes, drops and capacity agree with the FIFO model");
+}
+
+static void UnreliableModelDrop(void)
+{
+    expectedBytes -= UNRELIABLE_HEADER_BYTES + expected[expectedHead++].size;
+    ++expectedDrops;
+}
+
+static void UnreliableEnqueue(LaiueNetEndpoint *endpoint, NetPeer *peer, uint32_t size)
+{
+    Expect(expectedTail < UNRELIABLE_CASES && size <= FRAME_LIMIT, "known test message size");
+    const uint32_t index = expectedTail;
+    const bool sequenced = (index & 1u) != 0u;
+    const uint32_t need = UNRELIABLE_HEADER_BYTES + size;
+    while (expectedBytes + need > NET_UNRELIABLE_QUEUE_BYTES)
+        UnreliableModelDrop();
+    for (uint32_t i = 0u; i < size; ++i)
+        message[i] = Pattern(index, i);
+    const uint64_t seq = sequenced ? ++expectedSequence : 0u;
+    expected[expectedTail++] =
+        (UnreliableExpected){index, size, seq, endpoint->now + endpoint->unreliableLifetime};
+    expectedBytes += need;
+    Expect(NetPeerQueueUnreliable(endpoint, peer, 0u, sequenced, message, size) == LAIUE_NET_OK,
+           "an unreliable message queues");
+    UnreliableCheck(peer);
+}
+
+static void UnreliableDequeue(NetPeer *peer)
+{
+    if (expectedHead == expectedTail)
+    {
+        Expect(NetPeerWriteUnreliable(peer, packet, sizeof(packet)) == 0u, "queue is empty");
+        return;
+    }
+    const UnreliableExpected *record = &expected[expectedHead];
+    Expect(NetPeerWriteUnreliable(peer, packet, 2u) == 0u, "short frame does not consume queue");
+    UnreliableCheck(peer);
+    const uint32_t used = NetPeerWriteUnreliable(peer, packet, sizeof(packet));
+    Expect(used >= 3u && packet[1] == 0u &&
+               packet[0] == (record->sequence != 0u ? NET_FRAME_SEQUENCED : NET_FRAME_DATAGRAM),
+           "unreliable frame kind and channel are intact");
+    const uint8_t *cursor = packet + 2u;
+    const uint8_t *end = packet + used;
+    uint64_t sequence = 0u, size = 0u;
+    if (record->sequence != 0u)
+        Expect(NetVarintRead(&cursor, end, &sequence) && sequence == record->sequence,
+               "unreliable sequence number is intact");
+    Expect(NetVarintRead(&cursor, end, &size) && size == record->size &&
+               (uint64_t)(end - cursor) == size,
+           "unreliable length is intact");
+    for (uint32_t i = 0u; i < record->size; ++i)
+        Expect(cursor[i] == Pattern(record->index, i), "unreliable payload is intact");
+    expectedBytes -= UNRELIABLE_HEADER_BYTES + record->size;
+    ++expectedHead;
+    UnreliableCheck(peer);
+}
+
+static void TestUnreliableQueue(void)
+{
+    LaiueNetEndpoint endpoint = {0};
+    NetPeer peer = {0};
+    NetChannel channel = {0};
+    peer.channels = &channel;
+    peer.channelCount = 1u;
+    endpoint.unreliableLifetime = 180u;
+    expectedHead = expectedTail = expectedBytes = 0u;
+    expectedDrops = expectedSequence = 0u;
+    /* Position the initial header across the physical AND uint32_t cursor
+     * boundary. Then grow from wrapped, nonempty storage. */
+    UnreliableEnqueue(&endpoint, &peer, 1u);
+    UnreliableDequeue(&peer);
+    peer.unreliableHead = peer.unreliableTail = UINT32_MAX - 10u;
+    UnreliableEnqueue(&endpoint, &peer, 0u);
+    UnreliableEnqueue(&endpoint, &peer, 7u);
+    UnreliableDequeue(&peer);
+    UnreliableDequeue(&peer);
+    peer.unreliableHead = peer.unreliableTail = UINT32_MAX - 10u;
+    UnreliableEnqueue(&endpoint, &peer, 1100u);
+    UnreliableEnqueue(&endpoint, &peer, 800u);
+    UnreliableEnqueue(&endpoint, &peer, 1100u);
+    Expect(peer.unreliableCapacity == 4096u, "wrapped nonempty queue grows");
+    UnreliableDequeue(&peer);
+    UnreliableDequeue(&peer);
+    UnreliableDequeue(&peer);
+    UnreliableDequeue(&peer);
+
+    /* Mix empty frames, single and multi-byte lengths, uncertain available
+     * space, forced eviction by byte capacity and expiration by age. */
+    static const uint32_t payloadSizes[] = {0u, 1u, 7u, 23u, 24u, 64u, 127u, 128u, 999u, 1150u};
+    uint64_t capacityDrops = 0u, expiryDrops = 0u;
+    for (uint32_t i = 0u; i < 12000u; ++i)
+    {
+        endpoint.now = i;
+        const uint64_t previousDrops = expectedDrops;
+        UnreliableEnqueue(&endpoint, &peer, payloadSizes[i % 10u]);
+        capacityDrops += expectedDrops - previousDrops;
+        if (i > 700u && i % 3u != 0u)
+            UnreliableDequeue(&peer);
+        if (i > 800u && i % 127u == 0u)
+        {
+            const uint64_t beforeExpiry = expectedDrops;
+            while (expectedHead != expectedTail && expected[expectedHead].deadline < endpoint.now)
+                UnreliableModelDrop();
+            expiryDrops += expectedDrops - beforeExpiry;
+            NetPeerExpireUnreliable(&peer, endpoint.now);
+            UnreliableCheck(&peer);
+        }
+    }
+    Expect(capacityDrops > 0u && expiryDrops > 0u, "capacity and age both evict messages");
+    while (expectedHead != expectedTail)
+        UnreliableDequeue(&peer);
+    UnreliableDequeue(&peer);
+    Expect(peer.unreliableHead == 0u && peer.unreliableTail == 0u, "empty ring resets cursors");
+    PlatformFree(peer.unreliable);
+}
+
 LAIUE_TEST_ENTRY(NetChannelTestEntryPoint)
 {
     TestOverflowingAcknowledgements();
     TestRandomNetworks();
+    TestUnreliableQueue();
     LaiueTestRuntimeWrite("net channel: passed\n");
     LAIUE_TEST_SUCCESS();
 }
