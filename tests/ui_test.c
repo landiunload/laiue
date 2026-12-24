@@ -442,6 +442,80 @@ static void TestTextPixelPlacement(UiContext *ui)
     ui->font = savedFont;
 }
 
+static void TestClippedImagesAndInteraction(UiContext *ui)
+{
+    ui->quadCount = 0u;
+    UiSetClip(ui, 8.0f, 4.0f, 8.0f, 8.0f);
+    UiImage(ui, 0.0f, 0.0f, 32.0f, 16.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0xFF112233u);
+    CHECK(ui->quadCount == 1u, "partially clipped image is retained");
+    if (ui->quadCount == 1u)
+    {
+        const LaiueGraphicsUiQuadV1 *quad = &ui->quads[0];
+        CHECK(quad->rect[0] == 8.0f && quad->rect[1] == 4.0f &&
+                  quad->rect[2] == 16.0f && quad->rect[3] == 12.0f,
+              "image rect intersects the clip");
+        CHECK(quad->uv[0] == 0.75f && quad->uv[1] == 0.25f &&
+                  quad->uv[2] == 0.5f && quad->uv[3] == 0.75f,
+              "clipped image UVs preserve reversed horizontal orientation");
+        CHECK(quad->flags == RENDERER_UI_QUAD_IMAGE && quad->colorRGBA == 0xFF112233u,
+              "clipped image keeps flags and color");
+    }
+    UiImage(ui, 16.0f, 4.0f, 8.0f, 8.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    CHECK(ui->quadCount == 1u, "image touching the outer edge is not drawn");
+    ui->quadCount = 0u;
+    UiImage(ui, 9.0f, 5.0f, 2.0f, 2.0f, 1.0f, 0.0f, 0.00000001f, 1.0f, 0xFFFFFFFFu);
+    CHECK(ui->quadCount == 1u, "fully contained image is retained");
+    if (ui->quadCount == 1u)
+    {
+        CHECK(ui->quads[0].uv[2] == 0.00000001f, "untouched endpoint retains exact UV");
+    }
+    ui->quadCount = 0u;
+    UiImage(ui, 0.0f, 4.0f, 16.0f, 8.0f, 1.0f, 0.0f, 0.00000001f, 1.0f, 0xFFFFFFFFu);
+    CHECK(ui->quadCount == 1u && ui->quads[0].uv[2] == 0.00000001f &&
+              ui->quads[0].rect[0] == 8.0f && ui->quads[0].uv[0] == 0.5f,
+          "partial clip also preserves the untouched endpoint");
+
+    // Mouse is geometrically inside the widget but outside the clip.
+    ui->scale = 1.0f;
+    ui->activeId = 0u;
+    ui->mouseX = 25.0f;
+    ui->mouseY = 8.0f;
+    ui->mousePressed = true;
+    ui->mouseDown = true;
+    bool toggled = false;
+    int32_t value = 0;
+    CHECK(!UiButton(ui, 10u, 0.0f, 0.0f, 32.0f, 16.0f, L""),
+          "hidden button area cannot be clicked");
+    CHECK(!UiToggle(ui, 11u, 0.0f, 0.0f, &toggled) && !toggled,
+          "hidden toggle area cannot change state");
+    CHECK(!UiSliderInt(ui, 12u, 0.0f, 0.0f, 32.0f, 0, 100, &value) &&
+              ui->activeId == 0u && value == 0,
+          "hidden slider area cannot acquire mouse capture");
+    ui->activeId = 0u;
+    value = 0;
+    ui->mouseX = 16.0f;
+    CHECK(!UiButton(ui, 13u, 0.0f, 0.0f, 32.0f, 16.0f, L""),
+          "outer clip edge uses the same half-open hit test");
+    ui->mouseX = 8.0f;
+    CHECK(UiButton(ui, 14u, 0.0f, 0.0f, 32.0f, 16.0f, L""),
+          "visible button area is clickable");
+    CHECK(UiSliderInt(ui, 15u, 0.0f, 0.0f, 32.0f, 0, 100, &value) &&
+              ui->activeId == 15u && value == 25,
+          "visible slider area may acquire capture");
+    ui->mouseX = 32.0f;
+    ui->mousePressed = false;
+    CHECK(UiSliderInt(ui, 15u, 0.0f, 0.0f, 32.0f, 0, 100, &value) &&
+              value == 100,
+          "an already captured drag continues past the clip");
+    UiClearClip(ui);
+    ui->activeId = 0u;
+    ui->mouseDown = false;
+    ui->mousePressed = true;
+    ui->mouseX = 25.0f;
+    CHECK(UiButton(ui, 16u, 0.0f, 0.0f, 32.0f, 16.0f, L""),
+          "clearing clip restores ordinary hit testing");
+}
+
 LAIUE_TEST_ENTRY(UiTestEntryPoint)
 {
     UiContext* ui = (UiContext*)PlatformAllocate(sizeof(UiContext), true);
@@ -463,6 +537,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestBuilderAndFormat();
     TestQuads(ui);
     TestTextPixelPlacement(ui);
+    TestClippedImagesAndInteraction(ui);
 
     WriteText("checks=");
     WriteUnsigned(gChecks);

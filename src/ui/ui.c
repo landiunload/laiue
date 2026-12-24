@@ -123,10 +123,11 @@ static bool ClipQuad(const UiContext* ui, LaiueGraphicsUiQuadV1* quad)
         float v0 = quad->uv[1];
         float uSpan = quad->uv[2] - u0;
         float vSpan = quad->uv[3] - v0;
-        quad->uv[0] = u0 + uSpan * ((clippedX0 - x0) / width);
-        quad->uv[1] = v0 + vSpan * ((clippedY0 - y0) / height);
-        quad->uv[2] = u0 + uSpan * ((clippedX1 - x0) / width);
-        quad->uv[3] = v0 + vSpan * ((clippedY1 - y0) / height);
+        // Preserve the original UV exactly on edges that were not clipped.
+        if (clippedX0 != x0) quad->uv[0] = u0 + uSpan * ((clippedX0 - x0) / width);
+        if (clippedY0 != y0) quad->uv[1] = v0 + vSpan * ((clippedY0 - y0) / height);
+        if (clippedX1 != x1) quad->uv[2] = u0 + uSpan * ((clippedX1 - x0) / width);
+        if (clippedY1 != y1) quad->uv[3] = v0 + vSpan * ((clippedY1 - y0) / height);
     }
 
     quad->rect[0] = clippedX0;
@@ -190,6 +191,10 @@ void UiImage(UiContext* ui, float x, float y, float width, float height,
     quad->cornerRadius = 0.0f;
     quad->flags = LAIUE_GRAPHICS_UI_QUAD_IMAGE;
     quad->reserved = 0;
+    if (!ClipQuad(ui, quad))
+    {
+        --ui->quadCount;
+    }
 }
 
 void UiPanel(UiContext* ui, float x, float y, float width, float height)
@@ -323,7 +328,10 @@ static bool MouseInside(const UiContext* ui, float x, float y,
     float width, float height)
 {
     return ui->mouseX >= x && ui->mouseX < x + width
-        && ui->mouseY >= y && ui->mouseY < y + height;
+        && ui->mouseY >= y && ui->mouseY < y + height
+        && (!ui->clipEnabled || (ui->mouseX >= ui->clipRect[0] &&
+            ui->mouseX < ui->clipRect[2] && ui->mouseY >= ui->clipRect[1] &&
+            ui->mouseY < ui->clipRect[3]));
 }
 
 bool UiButton(UiContext* ui, uint32_t id, float x, float y,
