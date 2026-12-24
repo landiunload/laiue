@@ -602,6 +602,51 @@ static void TestDoubleConversion(void)
     CoordTestExpect(!InfiniteCoordTrySetFromDouble(&fromDouble, notANumber), "NaN отвергается");
 }
 
+static void TestDoubleHalfwayRounding(void)
+{
+    // Construct exact integer neighbours of binary64 midpoints.
+    const uint64_t significands[] = {
+        UINT64_C(0x10000000000000), UINT64_C(0x10000000000001),
+        UINT64_C(0x1FFFFFFFFFFFFE), UINT64_C(0x1FFFFFFFFFFFFF)
+    };
+    for (uint32_t exponent = 64u; exponent <= 1023u; ++exponent)
+    {
+        const uint32_t shift = exponent - 52u;
+        for (uint32_t s = 0u; s < 4u; ++s)
+            for (int32_t delta = -1; delta <= 1; ++delta)
+                for (int32_t sign = -1; sign <= 1; sign += 2)
+                {
+                    uint64_t limbs[16] = {0};
+                    const uint64_t significant = significands[s];
+                    for (uint32_t bit = 0u; bit < 53u; ++bit)
+                        if ((significant >> bit) & 1u)
+                            limbs[(bit + shift) / 64u] |= UINT64_C(1) << ((bit + shift) % 64u);
+                    if (delta < 0)
+                    {
+                        for (uint32_t bit = 0u; bit + 1u < shift; ++bit)
+                            limbs[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+                    }
+                    else
+                    {
+                        limbs[(shift - 1u) / 64u] |= UINT64_C(1) << ((shift - 1u) % 64u);
+                        if (delta > 0) limbs[0] |= 1u;
+                    }
+                    const InfiniteCoord value = {limbs, exponent / 64u + 1u, sign};
+                    uint64_t expected = ((uint64_t)(exponent + 1023u) << 52u) |
+                                        (significant & UINT64_C(0xFFFFFFFFFFFFF));
+                    if (delta > 0 || (delta == 0 && (significant & 1u)))
+                        ++expected;
+                    if (expected >= UINT64_C(0x7FF0000000000000))
+                        expected = UINT64_C(0x7FEFFFFFFFFFFFFF);
+                    if (sign < 0) expected |= UINT64_C(1) << 63u;
+                    const double result = InfiniteCoordToDoubleSaturating(&value);
+                    uint64_t actual;
+                    memcpy(&actual, &result, sizeof(actual));
+                    CoordTestExpect(actual == expected, "integer midpoint rounds once to binary64");
+                }
+    }
+}
+
 static void TestCompareOrder(void)
 {
     InfiniteCoord left;
@@ -1257,6 +1302,7 @@ LAIUE_TEST_ENTRY(CoordTestEntryPoint)
     TestAddAndNegate();
     TestMultiplyAndShiftLeft();
     TestDoubleConversion();
+    TestDoubleHalfwayRounding();
     TestCompareOrder();
     TestBitLengthConversion();
     TestSetFromDoubleLayout();

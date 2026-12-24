@@ -1406,6 +1406,23 @@ double InfiniteCoordToDoubleSaturating(const InfiniteCoord* value)
         }
     }
 
+    // If the retained 64 bits represent an even halfway tie, the
+    // discarded bits determine whether the exact integer is above it.
+    if (shift != 0u && (mantissa & UINT64_C(4095)) == UINT64_C(1024))
+    {
+        const uint32_t bitShift = shift % 64u;
+        uint32_t lower = topIndex;
+        bool sticky = false;
+        if (bitShift != 0u)
+        {
+            --lower;
+            sticky = (value->limbs[lower] & ((UINT64_C(1) << bitShift) - 1u)) != 0u;
+        }
+        for (uint32_t index = 0u; !sticky && index < lower; ++index)
+            sticky = value->limbs[index] != 0u;
+        if (sticky)
+            ++mantissa;
+    }
     double magnitude = (double)mantissa;
     if (shift != 0)
     {
