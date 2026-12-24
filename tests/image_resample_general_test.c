@@ -243,6 +243,12 @@ LAIUE_TEST_ENTRY(ImageResampleGeneralTestEntryPoint)
     CheckOne(8u, 512u, 512u, 8u, "mixed up/down must match the general path");
     ++cases;
 
+    // Distinct source rows and noninteger vertical ratios exercise repeated rows
+    // without assuming that every output row repeats the same number of times.
+    FillRandom(g_source, 17u * 11u * 4u, &state);
+    CheckOne(17u, 11u, 49u, 53u, "noninteger expansion must preserve repeated rows");
+    CheckOne(17u, 11u, 17u, 53u, "vertical-only expansion must preserve repeated rows");
+    CheckOne(17u, 11u, 49u, 11u, "horizontal-only expansion must not repeat rows");
     CheckMipChain();
 
     Expect(cases >= 20000u, "coverage must stay wide");
