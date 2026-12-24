@@ -2,6 +2,7 @@
 #include "test_runtime.h"
 
 #include <stdbool.h>
+#include <string.h>
 
 static void Expect(bool condition, const char *message)
 {
@@ -82,6 +83,37 @@ static void TestLookAt(void)
     Expect(!Matrix4LookAt(target, straightDown, up, view) && IsIdentity(view),
            "looking along the up vector is rejected");
     Expect(!Matrix4LookAt(eye, eye, up, view), "a zero-length view is rejected");
+}
+
+static void TestMultiplyOverlap(void)
+{
+    const float left[16] = {2, 1, 0, 0, 0, 3, 1, 0, 1, 0, 4, 0, 7, 8, 9, 1};
+    const float right[16] = {1, 2, 0, 0, 3, 1, 0, 0, 0, 2, 2, 0, 4, 5, 6, 1};
+    const float expected[16] = {5, 5, 0, 0, 9, 5, 2, 0, 1, 10, 8, 0, 35, 45, 24, 1};
+    float leftCopy[16];
+    float rightCopy[16];
+    float product[16];
+    Matrix4Multiply(left, right, product);
+    Expect(memcmp(product, expected, sizeof(product)) == 0, "matrix product reference");
+    memcpy(leftCopy, left, sizeof(leftCopy));
+    Matrix4Multiply(leftCopy, right, leftCopy);
+    Expect(memcmp(leftCopy, expected, sizeof(leftCopy)) == 0, "matrix product may replace left");
+    memcpy(rightCopy, right, sizeof(rightCopy));
+    Matrix4Multiply(left, rightCopy, rightCopy);
+    Expect(memcmp(rightCopy, expected, sizeof(rightCopy)) == 0, "matrix product may replace right");
+    float overlap[17];
+    memcpy(overlap, left, sizeof(left));
+    Matrix4Multiply(overlap, right, overlap + 1);
+    Expect(memcmp(overlap + 1, expected, sizeof(expected)) == 0 && overlap[0] == left[0],
+           "matrix product may partially overlap left");
+    memcpy(overlap + 1, right, sizeof(right));
+    Matrix4Multiply(left, overlap + 1, overlap);
+    Expect(memcmp(overlap, expected, sizeof(expected)) == 0 && overlap[16] == right[15],
+           "matrix product may partially overlap right");
+    Matrix4Multiply(left, left, product);
+    memcpy(leftCopy, left, sizeof(left));
+    Matrix4Multiply(leftCopy, leftCopy, leftCopy);
+    Expect(memcmp(leftCopy, product, sizeof(product)) == 0, "matrix product may square in place");
 }
 
 static void TestInvert(void)
@@ -167,6 +199,7 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
     TestLookAt();
+    TestMultiplyOverlap();
     TestInvert();
     TestViewRay();
     LAIUE_TEST_SUCCESS();
