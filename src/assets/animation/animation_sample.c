@@ -71,28 +71,28 @@ static void Sample(const AnimationData *data, const AnimationChannel *channel, f
     const AnimationKey *a = &keys[index];
     const AnimationKey *b = &keys[index + 1u];
     const double factor = ((double)time - a->time) / ((double)b->time - a->time);
-    double sign = 1.0;
-    if (channel->kind == ANIMATION_ROTATION)
+    if (channel->kind != ANIMATION_ROTATION)
     {
-        double dot = 0.0;
-        for (uint32_t component = 0u; component < 4u; ++component)
-            dot += (double)a->value[component] * b->value[component];
-        if (dot < 0.0)
-            sign = -1.0;
+        const uint32_t components = channel->kind == ANIMATION_SCALAR ? 1u : 3u;
+        for (uint32_t component = 0u; component < components; ++component)
+            out->value[component] =
+                (float)((1.0 - factor) * a->value[component] + factor * b->value[component]);
+        return;
     }
-    const uint32_t components = channel->kind == ANIMATION_SCALAR     ? 1u
-                                : channel->kind == ANIMATION_ROTATION ? 4u
-                                                                      : 3u;
-    double value[4] = {0.0, 0.0, 0.0, 0.0};
+    double dot = 0.0;
+    for (uint32_t component = 0u; component < 4u; ++component)
+        dot += (double)a->value[component] * b->value[component];
+    const double sign = dot < 0.0 ? -1.0 : 1.0;
+    double value[4];
     double length = 0.0;
-    for (uint32_t component = 0u; component < components; ++component)
+    for (uint32_t component = 0u; component < 4u; ++component)
     {
         value[component] =
             (1.0 - factor) * a->value[component] + factor * sign * b->value[component];
         length += value[component] * value[component];
     }
-    const double divisor = channel->kind == ANIMATION_ROTATION ? SquareRoot(length) : 1.0;
-    for (uint32_t component = 0u; component < components; ++component)
+    const double divisor = SquareRoot(length);
+    for (uint32_t component = 0u; component < 4u; ++component)
         out->value[component] = (float)(value[component] / divisor);
 }
 

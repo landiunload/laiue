@@ -120,11 +120,70 @@ static void CheckLoopBoundaries(const LaiueAnimationServiceV1 *service)
     }
 }
 
+static void CheckLinearComponents(const LaiueAnimationServiceV1 *service)
+{
+    const uint32_t kinds[] = {ANIMATION_SCALAR, ANIMATION_TRANSLATION, ANIMATION_SCALE};
+    const float values[][2] = {{-3.0f, 19.0f}, {FLT_MAX, -FLT_MAX}, {0x1p-100f, 0x1p100f},
+                               {-0.0f, 0.0f}, {-0.0f, -0.0f}, {1.0f, 3.0f}};
+    AnimationJoint joint = {0};
+    joint.parent = ANIMATION_NO_PARENT;
+    joint.bindLocal.rotation[3] = 1.0f;
+    for (uint32_t axis = 0u; axis < 3u; ++axis)
+    {
+        joint.bindLocal.scale[axis] = 1.0f;
+        joint.inverseBind[axis * 4u + axis] = 1.0f;
+    }
+    for (uint32_t kind = 0u; kind < 3u; ++kind)
+        for (uint32_t pair = 0u; pair < sizeof(values) / sizeof(values[0]); ++pair)
+        {
+            if (kinds[kind] == ANIMATION_SCALE &&
+                (values[pair][0] == 0.0f || values[pair][1] == 0.0f))
+                continue;
+            AnimationChannel channel = {kinds[kind], 0u, ANIMATION_LINEAR, 0u, 2u};
+            AnimationKey keys[2] = {0};
+            keys[1].time = 256.0f;
+            keys[0].frame = 17u;
+            keys[1].frame = UINT32_MAX;
+            for (uint32_t c = 0u; c < 4u; ++c)
+            {
+                keys[0].value[c] = values[pair][c & 1u];
+                keys[1].value[c] = values[pair][1u - (c & 1u)];
+            }
+            const AnimationData data = {&channel, 1u, keys, 2u, &joint, 1u, 256.0f};
+            uint32_t written = 0u;
+            Expect(AnimationEncode(&data, g_bytes, sizeof(g_bytes), &written) == ANIMATION_OK,
+                   "linear component fixture encodes");
+            LaiueAnimationV1 *clip = service->loadMemory(g_bytes, written, NULL);
+            Expect(clip != NULL, "linear component fixture loads");
+            const uint32_t components = kinds[kind] == ANIMATION_SCALAR ? 1u : 3u;
+            for (uint32_t i = 0u; i <= 256u; ++i)
+            {
+                LaiueAnimationValueV1 out = {0};
+                Expect(service->sampleChannel(clip, 0u, (float)i, 0u, &out),
+                       "linear component sample succeeds");
+                Expect(out.frame == (i == 256u ? UINT32_MAX : 17u), "linear frame is exact");
+                for (uint32_t c = 0u; c < 4u; ++c)
+                {
+                    float expected = keys[i == 256u].value[c];
+                    if (i < 256u && c < components)
+                        expected = (float)(((double)(256u - i) * keys[0].value[c] +
+                                            (double)i * keys[1].value[c]) / 256.0);
+                    uint32_t actualBits, expectedBits;
+                    memcpy(&actualBits, &out.value[c], sizeof(actualBits));
+                    memcpy(&expectedBits, &expected, sizeof(expectedBits));
+                    Expect(actualBits == expectedBits, "linear component exact binary32 result");
+                }
+            }
+            service->release(clip);
+        }
+}
+
 LAIUE_TEST_ENTRY(AnimationTestEntryPoint)
 {
     const LaiueAnimationServiceV1 *service = LaiueAnimationGetStaticServiceV1();
     Expect(service->abiVersion == 1u && service->structSize == sizeof(*service), "versioned table");
     CheckLoopBoundaries(service);
+    CheckLinearComponents(service);
     LaiueAnimationV1 *clip = MakeClip(service);
     LaiueAnimationViewV1 view = {.structSize = sizeof(view)};
     Expect(service->getView(clip, &view) != 0u && view.duration == 2.0f && view.jointCount == 2u,
