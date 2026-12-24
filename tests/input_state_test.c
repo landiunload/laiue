@@ -93,6 +93,43 @@ static void TestDrag(void)
     Expect(!InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT), "lifting ends the drag");
 }
 
+static void TestTapThenDragInOneFrame(void)
+{
+    Input input;
+    InputStateInitialize(&input, 10.0f);
+    InputStateTouchDown(&input, 1, 50.0f, 60.0f);
+    InputStateTouchUp(&input, 1);
+    InputStateTouchDown(&input, 2, 100.0f, 100.0f);
+    InputStateTouchMove(&input, 2, 130.0f, 90.0f);
+    Expect(InputWasMouseButtonPressed(&input, INPUT_MOUSE_BUTTON_LEFT) &&
+               InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT),
+           "tap then drag keeps the latch and held button in the current frame");
+    InputEndFrame(&input);
+    Expect(!InputWasMouseButtonPressed(&input, INPUT_MOUSE_BUTTON_LEFT) &&
+               InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT),
+           "previous tap release must not end the active drag");
+    InputStateTouchMove(&input, 2, 131.0f, 95.0f);
+    int32_t dx = 0;
+    int32_t dy = 0;
+    InputGetMouseDelta(&input, &dx, &dy);
+    Expect(dx == 1 && dy == 5 && InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT),
+           "drag continues with the button held across a frame boundary");
+    InputStateTouchUp(&input, 2);
+    Expect(!InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT), "lifting ends the new drag");
+
+    /* A new pending touch without a drag does not inherit the previous tap. */
+    InputStateTouchDown(&input, 3, 10.0f, 20.0f);
+    InputStateTouchUp(&input, 3);
+    InputStateTouchDown(&input, 4, 30.0f, 40.0f);
+    InputEndFrame(&input);
+    Expect(!InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT),
+           "a pending touch still permits the earlier tap release");
+    InputStateTouchMove(&input, 4, 50.0f, 40.0f);
+    Expect(InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT), "pending touch can start a drag");
+    InputStateTouchCancel(&input);
+    Expect(!InputIsMouseButtonDown(&input, INPUT_MOUSE_BUTTON_LEFT), "cancelling ends the drag");
+}
+
 static void TestGesture(void)
 {
     Input input;
@@ -142,6 +179,7 @@ LAIUE_TEST_ENTRY(InputStateTestEntryPoint)
     TestKeysAndButtons();
     TestTap();
     TestDrag();
+    TestTapThenDragInOneFrame();
     TestGesture();
     if (failureCount != 0u)
         LaiueTestRuntimeExit(1);
