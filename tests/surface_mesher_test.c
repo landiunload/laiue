@@ -1,6 +1,7 @@
 #include "mesh/surface_mesher.h"
 #include "test_runtime.h"
 
+#include <float.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -177,6 +178,41 @@ static void TestSurfaceMaterial(void)
     }
 }
 
+/* Multiplying a density field by a positive constant must not move its
+ * surface or erase the direction of its gradient. */
+static void TestScaledPlane(void)
+{
+    const float scales[] = {1.0f, FLT_MIN, FLT_MAX};
+    for (uint32_t axis = 0u; axis < 3u; ++axis)
+    {
+        for (uint32_t scale = 0u; scale < sizeof(scales) / sizeof(scales[0]); ++scale)
+        {
+            for (uint32_t z = 0u; z < COUNT; ++z)
+                for (uint32_t y = 0u; y < COUNT; ++y)
+                    for (uint32_t x = 0u; x < COUNT; ++x)
+                    {
+                        const uint32_t coordinate[3] = {x, y, z};
+                        const size_t index = x + (size_t)y * COUNT + (size_t)z * COUNT * COUNT;
+                        values[index] = coordinate[axis] <= 10u ? scales[scale] : -scales[scale];
+                        materials[index] = 7u;
+                    }
+            LaiueSurfaceMeshRequestV1 request = Request();
+            Expect(LaiueSurfaceMeshBuildV1(&request) == LAIUE_SURFACE_MESH_OK &&
+                       request.vertexCount == (COUNT - 1u) * (COUNT - 1u) &&
+                       request.indexCount == 6u * (COUNT - 2u) * (COUNT - 2u),
+                   "scaled plane keeps its topology");
+            for (uint32_t vertex = 0u; vertex < request.vertexCount; ++vertex)
+            {
+                Expect(vertices[vertex].position[axis] == 10.5f && vertices[vertex].material == 7u,
+                       "scaled plane keeps its exact midpoint and material");
+                for (uint32_t component = 0u; component < 3u; ++component)
+                    Expect(vertices[vertex].normal[component] == (component == axis ? 1.0f : 0.0f),
+                           "scaled plane keeps its unit outward normal");
+            }
+        }
+    }
+}
+
 static void TestLimits(void)
 {
     FillBall();
@@ -227,6 +263,7 @@ LAIUE_TEST_ENTRY(SurfaceMesherTestEntryPoint)
     TestBall();
     TestEmitRanges();
     TestSurfaceMaterial();
+    TestScaledPlane();
     TestLimits();
     LAIUE_TEST_SUCCESS();
 }

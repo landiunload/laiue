@@ -82,7 +82,9 @@ static uint32_t CellVertex(LaiueSurfaceMeshRequestV1 *request, const Grid *grid,
         {
             continue;
         }
-        float t = a / (a - b);
+        /* Opposite finite float values can have a difference larger than
+         * FLT_MAX. Compute the crossing before narrowing back to float. */
+        float t = (float)((double)a / ((double)a - b));
         t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
         for (uint32_t axis = 0u; axis < 3u; ++axis)
         {
@@ -95,16 +97,18 @@ static uint32_t CellVertex(LaiueSurfaceMeshRequestV1 *request, const Grid *grid,
 
     /* Trilinear gradient at the cell centre: the mean difference across each
      * axis. Matter is positive, so the outward normal points down the slope. */
-    const float gradient[3] = {
-        (corners[1] - corners[0]) + (corners[3] - corners[2]) + (corners[5] - corners[4]) +
-            (corners[7] - corners[6]),
-        (corners[2] - corners[0]) + (corners[3] - corners[1]) + (corners[6] - corners[4]) +
-            (corners[7] - corners[5]),
-        (corners[4] - corners[0]) + (corners[5] - corners[1]) + (corners[6] - corners[2]) +
-            (corners[7] - corners[3]),
+    /* Binary64 keeps all sums and squares of finite binary32 differences
+     * in range, including fields scaled close to either float limit. */
+    const double gradient[3] = {
+        ((double)corners[1] - corners[0]) + ((double)corners[3] - corners[2]) +
+            ((double)corners[5] - corners[4]) + ((double)corners[7] - corners[6]),
+        ((double)corners[2] - corners[0]) + ((double)corners[3] - corners[1]) +
+            ((double)corners[6] - corners[4]) + ((double)corners[7] - corners[5]),
+        ((double)corners[4] - corners[0]) + ((double)corners[5] - corners[1]) +
+            ((double)corners[6] - corners[2]) + ((double)corners[7] - corners[3]),
     };
-    const float length = ScalarSqrt(gradient[0] * gradient[0] + gradient[1] * gradient[1] +
-                                    gradient[2] * gradient[2]);
+    const double length = ScalarSqrtDouble(gradient[0] * gradient[0] + gradient[1] * gradient[1] +
+                                           gradient[2] * gradient[2]);
 
     LaiueSurfaceVertexV1 *vertex = &request->vertices[request->vertexCount];
     for (uint32_t axis = 0u; axis < 3u; ++axis)
@@ -112,7 +116,7 @@ static uint32_t CellVertex(LaiueSurfaceMeshRequestV1 *request, const Grid *grid,
         const float offset = crossings == 0u ? 0.5f : sum[axis] / (float)crossings;
         vertex->position[axis] = (float)cell[axis] + offset;
         vertex->normal[axis] =
-            length > 0.0f ? -gradient[axis] / length : (axis == 2u ? 1.0f : 0.0f);
+            length > 0.0 ? (float)(-gradient[axis] / length) : (axis == 2u ? 1.0f : 0.0f);
     }
     vertex->material = material;
     request->cellScratch[cellIndex] = request->vertexCount;
