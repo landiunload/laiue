@@ -277,6 +277,62 @@ static void TestBuilderAndFormat(void)
     CHECK(WideEqual(buffer, L"9"), "NULL suffix appends nothing");
 }
 
+static void TestBoundedBuilderAppend(void)
+{
+    wchar_t source[97];
+    for (uint32_t i = 0u; i < 96u; ++i)
+        source[i] = (wchar_t)(L'a' + (i % 26u));
+    source[96] = L'\0';
+    bool identical = true;
+    for (uint32_t capacity = 0u; capacity <= 32u; ++capacity)
+        for (uint32_t prefix = 0u; prefix <= 35u; ++prefix)
+            for (uint32_t length = 0u; length <= 96u; length += 8u)
+            {
+                const wchar_t saved = source[length];
+                source[length] = L'\0';
+                wchar_t actual[36], expected[36];
+                for (uint32_t i = 0u; i < 36u; ++i)
+                    actual[i] = expected[i] = L'#';
+                UiTextBuilder left, right;
+                UiTextBuilderInit(&left, actual, capacity);
+                UiTextBuilderInit(&right, expected, capacity);
+                for (uint32_t i = 0u; i < prefix; ++i)
+                {
+                    UiTextBuilderAppendChar(&left, L'x');
+                    UiTextBuilderAppendChar(&right, L'x');
+                }
+                UiTextBuilderAppend(&left, source);
+                for (const wchar_t* text = source; *text != L'\0'; ++text)
+                    UiTextBuilderAppendChar(&right, *text);
+                if (left.length != right.length)
+                    identical = false;
+                for (uint32_t i = 0u; i < 36u; ++i)
+                    if (actual[i] != expected[i])
+                        identical = false;
+                source[length] = saved;
+            }
+    CHECK(identical, "all 15444 bounded append combinations match character-by-character reference");
+
+    // Preserve the established forward-copy behaviour when the source lies
+    // inside the same destination, including early saturation.
+    wchar_t actual[32], expected[32];
+    for (uint32_t i = 0u; i < 32u; ++i)
+        actual[i] = expected[i] = L'#';
+    UiTextBuilder left, right;
+    UiTextBuilderInit(&left, actual, 32u);
+    UiTextBuilderInit(&right, expected, 32u);
+    UiTextBuilderAppend(&left, L"abc");
+    UiTextBuilderAppend(&right, L"abc");
+    UiTextBuilderAppend(&left, actual + 1);
+    for (const wchar_t* text = expected + 1; *text != L'\0'; ++text)
+        UiTextBuilderAppendChar(&right, *text);
+    bool aliasIdentical = left.length == right.length;
+    for (uint32_t i = 0u; i < 32u; ++i)
+        if (actual[i] != expected[i])
+            aliasIdentical = false;
+    CHECK(aliasIdentical, "aliased append retains forward-copy output");
+}
+
 static void TestQuads(UiContext* ui)
 {
     if (!UiBegin(ui, 640, 480, 0.0f, 0.0f, false, false, 0.0f, 0.0f))
@@ -633,6 +689,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestFontLookupLayout(ui);
     TestMeasure(ui);
     TestBuilderAndFormat();
+    TestBoundedBuilderAppend();
     TestQuads(ui);
     TestTextPixelPlacement(ui);
     TestClippedImagesAndInteraction(ui);
