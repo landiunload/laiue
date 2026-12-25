@@ -228,6 +228,67 @@ static void TestViewRay(void)
         }
 }
 
+/* Independent homogeneous clip outcodes: a conservative AABB rejection is
+ * valid only if all eight corners lie outside the same clip plane. */
+static bool FrustumCornerOracle(const float matrix[16], const float minimum[3],
+                                const float maximum[3])
+{
+    unsigned common = 63u;
+    for (unsigned corner = 0; corner < 8u; ++corner)
+    {
+        const float point[3] = {corner & 1u ? maximum[0] : minimum[0],
+                                corner & 2u ? maximum[1] : minimum[1],
+                                corner & 4u ? maximum[2] : minimum[2]};
+        float c[4];
+        Transform(matrix, point, c);
+        unsigned outside = 0u;
+        if (c[0] < -c[3]) outside |= 1u;
+        if (c[0] > c[3]) outside |= 2u;
+        if (c[1] < -c[3]) outside |= 4u;
+        if (c[1] > c[3]) outside |= 8u;
+        if (c[2] < 0.0f) outside |= 16u;
+        if (c[2] > c[3]) outside |= 32u;
+        common &= outside;
+    }
+    return common == 0u;
+}
+
+static void TestFrustumCornerOracle(void)
+{
+    /* Exactly representable integer matrices: identity, affine, perspective
+     * with w=z, and mixed axes. No floating tolerance masks plane errors. */
+    const float matrices[][16] = {
+        {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
+        {2,0,0,0, 0,1,0,0, 0,0,1,0, -1,2,-1,1},
+        {1,0,0,0, 0,1,0,0, 0,0,2,1, 0,0,-2,0},
+        {0,1,0,0, -1,0,1,1, 1,0,1,0, 1,-1,0,2},
+    };
+    unsigned visible = 0u, rejected = 0u;
+    for (unsigned m = 0; m < sizeof(matrices) / sizeof(matrices[0]); ++m)
+    {
+        float planes[6][4];
+        Matrix4ExtractFrustumPlanes(matrices[m], planes);
+        for (int x = -4; x <= 4; ++x)
+            for (int y = -4; y <= 4; ++y)
+                for (int z = -4; z <= 4; ++z)
+                    for (int dx = 0; dx <= 2; ++dx)
+                        for (int dy = 0; dy <= 2; ++dy)
+                            for (int dz = 0; dz <= 2; ++dz)
+                            {
+                                const float minimum[3] = {(float)x, (float)y, (float)z};
+                                const float maximum[3] = {(float)(x + dx), (float)(y + dy),
+                                                          (float)(z + dz)};
+                                const bool expected = FrustumCornerOracle(matrices[m], minimum, maximum);
+                                Expect(FrustumIntersectsBox((const float (*)[4])planes, minimum, maximum) == expected,
+                                       "frustum AABB agrees with homogeneous corner oracle");
+                                if (expected) ++visible;
+                                else ++rejected;
+                            }
+    }
+    Expect(visible + rejected == 78732u && visible > 0u && rejected > 0u,
+           "frustum oracle covers 78732 visible and rejected boxes");
+}
+
 LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
@@ -236,5 +297,6 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
     TestInvert();
     TestInvertRowPermutations();
     TestViewRay();
+    TestFrustumCornerOracle();
     LAIUE_TEST_SUCCESS();
 }
