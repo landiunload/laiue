@@ -279,7 +279,7 @@ static void TestFrustumCornerOracle(void)
                                 const float maximum[3] = {(float)(x + dx), (float)(y + dy),
                                                           (float)(z + dz)};
                                 const bool expected = FrustumCornerOracle(matrices[m], minimum, maximum);
-                                Expect(FrustumIntersectsBox(planes, minimum, maximum) == expected,
+                                Expect(FrustumIntersectsBox((const float (*)[4])planes, minimum, maximum) == expected,
                                        "frustum AABB agrees with homogeneous corner oracle");
                                 if (expected) ++visible;
                                 else ++rejected;
