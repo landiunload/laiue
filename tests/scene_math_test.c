@@ -142,6 +142,39 @@ static void TestInvert(void)
            "a singular matrix is rejected");
 }
 
+static void TestInvertRowPermutations(void)
+{
+    // Every row permutation and sign mask of a monomial matrix has a
+    // directly known inverse. Exercise required swaps and no-swap pivots.
+    for (uint32_t a = 0u; a < 4u; ++a)
+        for (uint32_t b = 0u; b < 4u; ++b)
+            for (uint32_t c = 0u; c < 4u; ++c)
+                for (uint32_t d = 0u; d < 4u; ++d)
+                {
+                    if (a == b || a == c || a == d || b == c || b == d || c == d)
+                        continue;
+                    const uint32_t rows[4] = {a, b, c, d};
+                    for (uint32_t mask = 0u; mask < 16u; ++mask)
+                    {
+                        float matrix[16] = {0}, expected[16] = {0}, out[16];
+                        for (uint32_t column = 0u; column < 4u; ++column)
+                        {
+                            float value = (float)(1u << column);
+                            if ((mask >> column) & 1u)
+                                value = -value;
+                            matrix[rows[column] * 4u + column] = value;
+                            expected[column * 4u + rows[column]] = 1.0f / value;
+                        }
+                        Expect(Matrix4Invert(matrix, out), "permuted scaled basis inverts");
+                        for (uint32_t i = 0u; i < 16u; ++i)
+                            Expect(out[i] == expected[i], "inverse matches exact monomial reference");
+                        Expect(Matrix4Invert(matrix, matrix), "inverse supports exact in-place input");
+                        for (uint32_t i = 0u; i < 16u; ++i)
+                            Expect(matrix[i] == expected[i], "in-place inverse matches reference");
+                    }
+                }
+}
+
 static void TestViewRay(void)
 {
     const float up[3] = {0.0f, 0.0f, 1.0f};
@@ -201,6 +234,7 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
     TestLookAt();
     TestMultiplyOverlap();
     TestInvert();
+    TestInvertRowPermutations();
     TestViewRay();
     LAIUE_TEST_SUCCESS();
 }
