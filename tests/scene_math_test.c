@@ -289,6 +289,56 @@ static void TestFrustumCornerOracle(void)
            "frustum oracle covers 78732 visible and rejected boxes");
 }
 
+/* An orthographic ray has a screen-dependent near-plane origin, but its
+ * direction is constant. Build each reciprocal affine transform directly. */
+static void TestOrthographicRayOracle(void)
+{
+    const int axes[6][3] = {{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+    const float scales[3][3] = {{1,1,1},{2,4,8},{0.5f,0.25f,2}};
+    const float offset[3] = {8,-4,2};
+    unsigned cases = 0u;
+    for (unsigned permutation = 0; permutation < 6u; ++permutation)
+        for (unsigned signs = 0; signs < 8u; ++signs)
+            for (unsigned scale = 0; scale < 3u; ++scale)
+            {
+                float inverse[16] = {0};
+                float projection[16] = {0};
+                float signedScale[3];
+                inverse[15] = projection[15] = 1.0f;
+                for (unsigned clipAxis = 0; clipAxis < 3u; ++clipAxis)
+                {
+                    const int worldAxis = axes[permutation][clipAxis];
+                    signedScale[clipAxis] = signs & (1u << clipAxis) ? -scales[scale][clipAxis] : scales[scale][clipAxis];
+                    inverse[clipAxis * 4u + (unsigned)worldAxis] = signedScale[clipAxis];
+                    projection[(unsigned)worldAxis * 4u + clipAxis] = 1.0f / signedScale[clipAxis];
+                    inverse[12 + worldAxis] = offset[worldAxis];
+                    projection[12u + clipAxis] = -offset[worldAxis] / signedScale[clipAxis];
+                }
+                for (int y = -4; y <= 4; ++y)
+                    for (int x = -4; x <= 4; ++x)
+                    {
+                        const float u = (float)x * 0.25f, v = (float)y * 0.25f;
+                        float expectedOrigin[3] = {offset[0],offset[1],offset[2]};
+                        float expectedDirection[3] = {0};
+                        expectedOrigin[axes[permutation][0]] += u * signedScale[0];
+                        expectedOrigin[axes[permutation][1]] += v * signedScale[1];
+                        expectedDirection[axes[permutation][2]] = signedScale[2] < 0.0f ? -1.0f : 1.0f;
+                        float directOrigin[3], directDirection[3], cachedOrigin[3], cachedDirection[3];
+                        Expect(ViewRayThroughScreenPoint(projection, u, v, directOrigin, directDirection) &&
+                                   ViewRayFromInverse(inverse, u, v, cachedOrigin, cachedDirection),
+                               "orthographic transforms produce a ray");
+                        for (unsigned axis = 0; axis < 3u; ++axis)
+                            Expect(Near(directOrigin[axis], expectedOrigin[axis]) &&
+                                       Near(cachedOrigin[axis], expectedOrigin[axis]) &&
+                                       Near(directDirection[axis], expectedDirection[axis]) &&
+                                       Near(cachedDirection[axis], expectedDirection[axis]),
+                                   "orthographic ray matches analytic origin and direction");
+                        ++cases;
+                    }
+            }
+    Expect(cases == 11664u, "orthographic oracle covers all affine cases");
+}
+
 LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
@@ -298,5 +348,6 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
     TestInvertRowPermutations();
     TestViewRay();
     TestFrustumCornerOracle();
+    TestOrthographicRayOracle();
     LAIUE_TEST_SUCCESS();
 }
