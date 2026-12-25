@@ -151,6 +151,28 @@ static void CheckRebuildDeterminism(RenderProjection projection, float fov,
         "cleared cache rebuilt different geometry");
 }
 
+static void CheckClipPlaneChanges(void)
+{
+    static const RenderProjection projections[] = {RENDER_PROJECTION_FISHEYE, RENDER_PROJECTION_CYLINDER};
+    static const float clips[][2] = {{0.05f, 4096.0f}, {0.5f, 4096.0f}, {0.5f, 512.0f}, {0.05f, 4096.0f}, {1.0f, 10.0f}};
+    for (uint32_t p = 0u; p < sizeof(projections) / sizeof(projections[0]); ++p)
+    {
+        PanoramaCache reused;
+        ClearCache(&reused);
+        for (uint32_t i = 0u; i < sizeof(clips) / sizeof(clips[0]); ++i)
+        {
+            PanoramaCache fresh;
+            ClearCache(&fresh);
+            RendererFrameSetup actual, expected;
+            PanoramaBuildFrameSetup(&reused, projections[p], 170.0f, 1920, 1080,
+                clips[i][0], clips[i][1], VIEW, &actual);
+            PanoramaBuildFrameSetup(&fresh, projections[p], 170.0f, 1920, 1080,
+                clips[i][0], clips[i][1], VIEW, &expected);
+            PanoramaExpect(BytesEqual(&actual, &expected, (uint32_t)sizeof(actual)),
+                "reused panorama cache must respect current clipping planes");
+        }
+    }
+}
 static bool NearUnit(float value, float expected)
 {
     const float error = value - expected;
@@ -245,6 +267,7 @@ LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
             "fov above 360 must clamp to 360");
     }
 
+    CheckClipPlaneChanges();
     CheckCameraOrientation();
     LaiueTestRuntimeWrite("panorama checks passed: ");
     {

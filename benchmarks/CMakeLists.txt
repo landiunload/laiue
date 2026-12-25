@@ -120,7 +120,7 @@ if(TARGET laiue_scene)
     laiue_add_harness(laiue_raycast_benchmark RaycastBenchmarkEntryPoint raycast_benchmark.c
         LIBRARIES laiue_scene laiue_scene_math laiue_world laiue_voxel_raycast laiue_numeric)
     laiue_add_harness(laiue_panorama_benchmark PanoramaBenchmarkEntryPoint panorama_benchmark.c
-        LIBRARIES laiue_scene)
+        LIBRARIES laiue_scene laiue_scene_math)
 endif()
 if(TARGET laiue_render)
     laiue_add_harness(laiue_renderer_submit_benchmark RendererSubmitBenchmarkEntryPoint
