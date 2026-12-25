@@ -154,6 +154,8 @@ static LaiueGraphicsUiQuadV1* PushQuad(UiContext* ui)
 void UiRect(UiContext* ui, float x, float y, float width, float height,
     float cornerRadius, uint32_t color)
 {
+    // Zero-area solid rectangles are not visible and must not consume draw slots.
+    if (width == 0.0f || height == 0.0f) return;
     LaiueGraphicsUiQuadV1* quad = PushQuad(ui);
     if (quad == NULL)
     {

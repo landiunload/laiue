@@ -376,6 +376,38 @@ static void TestBoundedBuilderAppend(void)
     CHECK(aliasIdentical, "aliased append retains forward-copy output");
 }
 
+static void TestEmptyRectangles(UiContext* ui)
+{
+    if (!UiBegin(ui, 640, 480, 0.0f, 0.0f, false, false, 0.0f, 0.0f))
+    {
+        CHECK(false, "UiBegin for empty rectangles");
+        return;
+    }
+    UiClearClip(ui);
+    for (uint32_t i = 0u; i < UI_MAX_DRAW_QUADS; ++i)
+    {
+        UiRect(ui, 10.0f, 10.0f, i % 2u ? 10.0f : 0.0f,
+            i % 2u ? 0.0f : 10.0f, 0.0f, 0xFFFFFFFFu);
+    }
+    CHECK(ui->quadCount == 0u, "empty solid rectangles do not consume draw slots");
+    UiRect(ui, 5.0f, 6.0f, 7.0f, 8.0f, 2.0f, 0xFF112233u);
+    CHECK(ui->quadCount == 1u, "valid rectangle remains after empty rectangles");
+    if (ui->quadCount == 1u)
+    {
+        const RendererUiQuad* quad = &ui->quads[0];
+        CHECK(quad->rect[0] == 5.0f && quad->rect[1] == 6.0f &&
+              quad->rect[2] == 12.0f && quad->rect[3] == 14.0f &&
+              quad->cornerRadius == 2.0f && quad->colorRGBA == 0xFF112233u,
+              "valid solid rectangle geometry and color stay exact");
+    }
+    if (UiBegin(ui, 640, 480, 0.0f, 0.0f, false, false, 0.0f, 0.0f))
+    {
+        UiSetClip(ui, 0.0f, 0.0f, 100.0f, 100.0f);
+        UiRect(ui, 10.0f, 10.0f, 0.0f, 10.0f, 0.0f, 0xFFFFFFFFu);
+        UiRect(ui, 10.0f, 10.0f, 10.0f, -0.0f, 0.0f, 0xFFFFFFFFu);
+        CHECK(ui->quadCount == 0u, "empty rectangle is also dropped with clip enabled");
+    }
+}
 static void TestQuads(UiContext* ui)
 {
     if (!UiBegin(ui, 640, 480, 0.0f, 0.0f, false, false, 0.0f, 0.0f))
@@ -750,6 +782,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestBoundedBuilderAppend();
     TestUnsignedBuilderBoundaries();
     TestQuads(ui);
+    TestEmptyRectangles(ui);
     TestTextPixelPlacement(ui);
     TestClippedImagesAndInteraction(ui);
     TestSliderFullRange(ui);
