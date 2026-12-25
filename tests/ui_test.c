@@ -277,6 +277,49 @@ static void TestBuilderAndFormat(void)
     CHECK(WideEqual(buffer, L"9"), "NULL suffix appends nothing");
 }
 
+static void TestUnsignedBuilderBoundaries(void)
+{
+    static const struct { uint64_t value; const wchar_t* digits; } samples[] = {
+        {0u, L"0"}, {1u, L"1"}, {9u, L"9"}, {10u, L"10"},
+        {99u, L"99"}, {100u, L"100"}, {999u, L"999"}, {1000u, L"1000"},
+        {9999u, L"9999"}, {10000u, L"10000"},
+        {UINT64_C(4294967295), L"4294967295"}, {UINT64_C(4294967296), L"4294967296"},
+        {UINT64_C(999999999999999999), L"999999999999999999"},
+        {UINT64_C(1000000000000000000), L"1000000000000000000"},
+        {UINT64_C(9223372036854775807), L"9223372036854775807"},
+        {UINT64_C(9223372036854775808), L"9223372036854775808"},
+        {UINT64_C(9999999999999999999), L"9999999999999999999"},
+        {UINT64_C(10000000000000000000), L"10000000000000000000"},
+        {UINT64_MAX - 1u, L"18446744073709551614"},
+        {UINT64_MAX, L"18446744073709551615"},
+    };
+    bool identical = true;
+    for (uint32_t capacity = 0u; capacity <= 32u; ++capacity)
+        for (uint32_t prefix = 0u; prefix <= 35u; ++prefix)
+            for (uint32_t value = 0u; value < sizeof(samples) / sizeof(samples[0]); ++value)
+            {
+                wchar_t actual[36], expected[36];
+                for (uint32_t i = 0u; i < 36u; ++i)
+                    actual[i] = expected[i] = L'#';
+                UiTextBuilder left, right;
+                UiTextBuilderInit(&left, actual, capacity);
+                UiTextBuilderInit(&right, expected, capacity);
+                for (uint32_t i = 0u; i < prefix; ++i)
+                {
+                    UiTextBuilderAppendChar(&left, L'x');
+                    UiTextBuilderAppendChar(&right, L'x');
+                }
+                UiTextBuilderAppendUnsigned(&left, samples[value].value);
+                for (const wchar_t* digit = samples[value].digits; *digit != L'\0'; ++digit)
+                    UiTextBuilderAppendChar(&right, *digit);
+                if (left.length != right.length)
+                    identical = false;
+                for (uint32_t i = 0u; i < 36u; ++i)
+                    if (actual[i] != expected[i])
+                        identical = false;
+            }
+    CHECK(identical, "all 23760 unsigned append boundary cases match expected decimal digits");
+}
 static void TestBoundedBuilderAppend(void)
 {
     wchar_t source[97];
@@ -705,6 +748,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestMeasure(ui);
     TestBuilderAndFormat();
     TestBoundedBuilderAppend();
+    TestUnsignedBuilderBoundaries();
     TestQuads(ui);
     TestTextPixelPlacement(ui);
     TestClippedImagesAndInteraction(ui);
