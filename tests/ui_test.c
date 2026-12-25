@@ -277,6 +277,45 @@ static void TestBuilderAndFormat(void)
     CHECK(WideEqual(buffer, L"9"), "NULL suffix appends nothing");
 }
 
+static bool ClockCaseMatches(uint32_t time, uint32_t capacity, const wchar_t expected[6])
+{
+    wchar_t buffer[10];
+    for (uint32_t i = 0u; i < 10u; ++i)
+        buffer[i] = (wchar_t)0x7777;
+    UiFormatClock(buffer, capacity, time);
+    uint32_t length = capacity > 0u ? capacity - 1u : 0u;
+    if (length > 5u) length = 5u;
+    for (uint32_t i = 0u; i < 10u; ++i)
+    {
+        const wchar_t value = capacity == 0u ? (wchar_t)0x7777 :
+            i < length ? expected[i] : i == length ? L'\0' : (wchar_t)0x7777;
+        if (buffer[i] != value) return false;
+    }
+    return true;
+}
+
+static void TestClockBoundaries(void)
+{
+    const uint32_t days[] = {0u, 1u, 7u, 2982615u};
+    bool identical = true;
+    for (uint32_t day = 0u; day < sizeof(days) / sizeof(days[0]); ++day)
+    {
+        uint32_t time = days[day] * 1440u;
+        for (uint32_t hour = 0u; hour < 24u; ++hour)
+            for (uint32_t minute = 0u; minute < 60u; ++minute, ++time)
+            {
+                const wchar_t expected[6] = {(wchar_t)(L'0' + hour / 10u),
+                    (wchar_t)(L'0' + hour % 10u), L':', (wchar_t)(L'0' + minute / 10u),
+                    (wchar_t)(L'0' + minute % 10u), L'\0'};
+                for (uint32_t capacity = 0u; capacity <= 8u; ++capacity)
+                    if (!ClockCaseMatches(time, capacity, expected)) identical = false;
+            }
+    }
+    for (uint32_t capacity = 0u; capacity <= 8u; ++capacity)
+        if (!ClockCaseMatches(UINT32_MAX, capacity, L"04:15")) identical = false;
+    CHECK(identical, "all 51849 clock cases match independent day, capacity and sentinel expectations");
+}
+
 static void TestUnsignedBuilderBoundaries(void)
 {
     static const struct { uint64_t value; const wchar_t* digits; } samples[] = {
@@ -781,6 +820,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestBuilderAndFormat();
     TestBoundedBuilderAppend();
     TestUnsignedBuilderBoundaries();
+    TestClockBoundaries();
     TestQuads(ui);
     TestEmptyRectangles(ui);
     TestTextPixelPlacement(ui);
