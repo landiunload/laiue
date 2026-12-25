@@ -240,7 +240,7 @@ void UiText(UiContext* ui, float x, float lineTopY, uint32_t color,
     bool hasBakedShape = UiFontHasBakedGlyphShape(font);
     for (const wchar_t* character = text; *character != L'\0'; ++character)
     {
-        const UiGlyph *glyph = UiFontLookupGlyph(font, (uint16_t)*character, hasBakedShape);
+        const UiGlyph *glyph = UiFontLookupGlyph(font, *character, hasBakedShape);
         if (glyph == NULL)
         {
             continue;

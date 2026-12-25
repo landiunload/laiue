@@ -118,13 +118,20 @@ static inline bool UiFontHasBakedGlyphShape(const UiFont *font)
 // Поиск без вызова экспортируемой функции для подходящего прямого индекса.
 // hasBakedShape вычисляется один раз на строку; для пользовательской
 // раскладки или несовпадения конкретного индекса используется бинарный поиск.
-static inline const UiGlyph *UiFontLookupGlyph(const UiFont *font, uint16_t codepoint,
+static inline const UiGlyph *UiFontLookupGlyph(const UiFont *font, wchar_t character,
                                                bool hasBakedShape)
 {
     if (font == NULL)
     {
         return NULL;
     }
+#if WCHAR_MAX > UINT16_MAX
+    // A wide character outside the BMP cannot be represented by this atlas.
+    // Do not truncate it to an unrelated BMP glyph on UTF-32 platforms.
+    if ((uint32_t)character > UINT16_MAX)
+        return NULL;
+#endif
+    const uint16_t codepoint = (uint16_t)character;
     if (hasBakedShape)
     {
         uint32_t index = UiGlyphLayoutIndex(codepoint);
