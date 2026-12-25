@@ -385,6 +385,21 @@ static void TestQuads(UiContext* ui)
         CHECK(ui->quadCount == 1u, "rect outside clip dropped");
     }
 
+    // Unsupported supplementary characters must not alias BMP glyphs.
+    if (UiBegin(ui, 640, 480, 0.0f, 0.0f, false, false, 0.0f, 0.0f))
+    {
+        const wchar_t* supplementary = L"\U00010041\U00010410\U00012014";
+        CHECK(UiFontMeasure(&ui->font, supplementary) == 0.0f,
+              "supplementary characters do not alias BMP glyph widths");
+        CHECK(UiFontMeasure(&ui->font, L"A\U00010041B") ==
+                  UiFontMeasure(&ui->font, L"AB"),
+              "supplementary text preserves adjacent BMP advances");
+        UiText(ui, 10.0f, 10.0f, 0xFFFFFFFFu, supplementary);
+        CHECK(ui->quadCount == 0u, "supplementary characters emit no BMP quads");
+        UiText(ui, 10.0f, 10.0f, 0xFFFFFFFFu, L"A\U00010041B");
+        CHECK(ui->quadCount == 2u, "supplementary text preserves adjacent BMP quads");
+    }
+
     // UiImage: флаг и UV.
     if (UiBegin(ui, 640, 480, 0.0f, 0.0f, false, false, 0.0f, 0.0f))
     {

@@ -420,7 +420,7 @@ float UiFontMeasure(const UiFont* font, const wchar_t* text)
     float width = 0.0f;
     for (const wchar_t* character = text; *character != L'\0'; ++character)
     {
-        const UiGlyph *glyph = UiFontLookupGlyph(font, (uint16_t)*character, hasBakedShape);
+        const UiGlyph *glyph = UiFontLookupGlyph(font, *character, hasBakedShape);
         if (glyph != NULL)
         {
             width += glyph->advance;
