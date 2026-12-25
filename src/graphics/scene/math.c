@@ -182,11 +182,14 @@ bool Matrix4Invert(const float matrix[16], float out[16])
             Matrix4Identity(out);
             return false;
         }
-        for (int32_t element = 0; element < 8; ++element)
+        if (pivot != column)
         {
-            const double swap = work[column][element];
-            work[column][element] = work[pivot][element];
-            work[pivot][element] = swap;
+            for (int32_t element = 0; element < 8; ++element)
+            {
+                const double swap = work[column][element];
+                work[column][element] = work[pivot][element];
+                work[pivot][element] = swap;
+            }
         }
         const double scale = 1.0 / work[column][column];
         for (int32_t element = 0; element < 8; ++element)
