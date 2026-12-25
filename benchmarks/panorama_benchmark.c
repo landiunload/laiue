@@ -12,6 +12,7 @@
 // хеши обязаны совпадать, иначе изменение геометрии уже не эквивалентно.
 
 #include "scene/panorama.h"
+#include "scene/math.h"
 #include "platform/system.h"
 #include "test_runtime.h"
 
@@ -287,10 +288,20 @@ static uint64_t VerifyBattery(void)
                 // и выдать побайтово то же описание кадра.
                 PanoramaBuildFrameSetup(&cache, projections[p], fovs[f],
                     sizes[s][0], sizes[s][1], 0.05f, 4096.0f, VIEW, &setup);
+                if (setup.passCount == 0u)
+                {
+                    WriteText("panorama benchmark: frame setup failed\n");
+                    LaiueTestRuntimeExit(1);
+                }
                 total = HashSetup(&setup) ^ (total << 1);
 
                 PanoramaBuildFrameSetup(&cache, projections[p], fovs[f],
                     sizes[s][0], sizes[s][1], 0.05f, 4096.0f, VIEW, &setup);
+                if (setup.passCount == 0u)
+                {
+                    WriteText("panorama benchmark: frame setup failed\n");
+                    LaiueTestRuntimeExit(1);
+                }
                 total = HashSetup(&setup) ^ (total << 1);
             }
         }
@@ -298,8 +309,19 @@ static uint64_t VerifyBattery(void)
     return total;
 }
 
+static void BenchmarkMatrixMultiply(const float left[16], const float right[16], float out[16])
+{
+    Matrix4Multiply(left, right, out);
+}
+
+static const LaiueSceneMathServiceV1 sceneMath = {
+    .structSize = sizeof(LaiueSceneMathServiceV1),
+    .abiVersion = LAIUE_SCENE_MATH_SERVICE_ABI_VERSION_1,
+    .matrix4Multiply = BenchmarkMatrixMultiply,
+};
 LAIUE_TEST_ENTRY(PanoramaBenchmarkEntryPoint)
 {
+    PanoramaSetSceneMathService(&sceneMath);
     WriteText("laiue panorama benchmark\n");
 
     uint64_t battery = VerifyBattery();

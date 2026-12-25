@@ -372,8 +372,7 @@ bool PanoramaIsActive(RenderProjection projection, float fovHorizontalDegrees)
 }
 
 static void RebuildCache(PanoramaCache* cache, RendererResolveMapping mapping,
-    float fovHalf, float verticalScale, uint32_t faceResolution,
-    float nearPlane, float farPlane)
+    float fovHalf, float verticalScale, uint32_t faceResolution)
 {
     FaceBounds bounds[6];
     ComputeFaceBounds(mapping, fovHalf, verticalScale, bounds);
@@ -411,12 +410,6 @@ static void RebuildCache(PanoramaCache* cache, RendererResolveMapping mapping,
         cache->rect[slot][1] = texMinY;
         cache->rect[slot][2] = texMaxX;
         cache->rect[slot][3] = texMaxY;
-
-        // Проекция строится по текселям, чтобы точно совпасть с viewport.
-        FaceRectProjection(
-            (float)texMinX / resolution, (float)texMinY / resolution,
-            (float)texMaxX / resolution, (float)texMaxY / resolution,
-            nearPlane, farPlane, cache->faceProjection[slot]);
     }
 }
 
@@ -491,7 +484,7 @@ void PanoramaBuildFrameSetup(PanoramaCache* cache,
         || cache->faceResolution != faceResolution)
     {
         RebuildCache(cache, mapping, fovHalf, verticalScale,
-            faceResolution, nearPlane, farPlane);
+            faceResolution);
         cache->valid = true;
         cache->mapping = mapping;
         cache->fovHorizontalRadians = fovRadians;
@@ -517,6 +510,14 @@ void PanoramaBuildFrameSetup(PanoramaCache* cache,
         pass->rectMaxX = cache->rect[slot][2];
         pass->rectMaxY = cache->rect[slot][3];
 
+        // Rectangles depend on the mapping and viewport, but projection also
+        // depends on the current clipping planes. Reuse the sampled rectangles
+        // without retaining a projection computed for an earlier camera range.
+        const float resolution = (float)faceResolution;
+        FaceRectProjection(
+            (float)pass->rectMinX / resolution, (float)pass->rectMinY / resolution,
+            (float)pass->rectMaxX / resolution, (float)pass->rectMaxY / resolution,
+            nearPlane, farPlane, cache->faceProjection[slot]);
         float faceBasis[16];
         float faceView[16];
         FaceBasisMatrix(cache->faceIndex[slot], faceBasis);
