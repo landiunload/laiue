@@ -799,6 +799,45 @@ static void TestSliderFullRange(UiContext *ui)
     ui->mousePressed = false;
 }
 
+static void TestFrameStateAndScale(UiContext* ui)
+{
+    const struct { int32_t width, height; float scale; } viewports[] = {
+        {400,1000,0.65f}, {640,440,1.0f}, {960,1000,1.5f},
+        {1920,660,1.5f}, {2560,1760,4.0f}, {5120,3520,4.0f},
+        {INT32_MAX,440,1.0f}, {640,INT32_MAX,1.0f},
+    };
+    for (uint32_t i = 0u; i < sizeof(viewports) / sizeof(viewports[0]); ++i)
+    {
+        const bool begun = UiBegin(ui, viewports[i].width, viewports[i].height,
+            2.0f, 3.0f, false, false, 0.0f, 0.0f);
+        // Release compilers may use a reciprocal, differing by one float ulp.
+        const float delta = ui->scale - viewports[i].scale;
+        const float scaledDelta = UiScaled(ui, 8.0f) - 8.0f * viewports[i].scale;
+        CHECK(begun && delta >= -1e-6f && delta <= 1e-6f &&
+              scaledDelta >= -8e-6f && scaledDelta <= 8e-6f,
+              "frame scale follows limiting dimension and clamp");
+    }
+    CHECK(UiBegin(ui, 640, 440, 0, 0, false, false, 0, 0), "standard frame begins");
+    ui->fontDirty = false;
+    ui->quadCount = 1u;
+    ui->activeId = 123u;
+    UiSetClip(ui, 1, 2, 3, 4);
+    CHECK(!UiBegin(ui, 0, 440, 99, 99, false, false, 0, 0) &&
+          !UiBegin(ui, 640, -1, 99, 99, false, false, 0, 0) &&
+          !UiBegin(NULL, 640, 440, 0, 0, false, false, 0, 0),
+          "invalid viewport or context rejects frame");
+    CHECK(ui->quadCount == 1u && ui->clipEnabled && ui->activeId == 123u &&
+          ui->mouseX == 0.0f && ui->mouseY == 0.0f && !ui->fontDirty,
+          "rejected frame preserves existing state");
+    CHECK(UiBegin(ui, 640, 440, 5, 7, true, true, 2, 0.25f) &&
+          ui->quadCount == 0u && !ui->clipEnabled && ui->activeId == 123u &&
+          ui->mouseX == 5.0f && ui->mouseY == 7.0f && ui->mouseDown && ui->mousePressed &&
+          ui->wheelSteps == 2.0f && ui->deltaSeconds == 0.25f && !ui->fontDirty,
+          "held valid frame resets draw state but preserves capture and baked font");
+    CHECK(UiBegin(ui, 640, 440, 0, 0, false, false, 0, 0) && ui->activeId == 0u,
+          "released frame clears capture");
+}
+
 LAIUE_TEST_ENTRY(UiTestEntryPoint)
 {
     UiContext* ui = (UiContext*)PlatformAllocate(sizeof(UiContext), true);
@@ -826,6 +865,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestTextPixelPlacement(ui);
     TestClippedImagesAndInteraction(ui);
     TestSliderFullRange(ui);
+    TestFrameStateAndScale(ui);
 
     WriteText("checks=");
     WriteUnsigned(gChecks);
