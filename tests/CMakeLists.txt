@@ -548,6 +548,8 @@ endif()
 if(TARGET laiue_render AND laiue_shared_modules)
     laiue_add_harness(laiue_frame_turn_test FrameTurnTestEntryPoint frame_turn_test.c
         TEST laiue.render.frame_turn)
+    laiue_add_harness(laiue_present_clock_test PresentClockTestEntryPoint present_clock_test.c
+        TEST laiue.render.present_clock)
     if(LAIUE_RENDER_HAS_VULKAN_TARGET)
         laiue_add_harness(laiue_graphics_geometry_vulkan_test GraphicsGeometryTestEntryPoint
             graphics_geometry_test.c BOOTSTRAP

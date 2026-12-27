@@ -1,5 +1,6 @@
 #include "render/renderer_internal.h"
 #include "render/frame_turn.h"
+#include "render/present_clock.h"
 #include "render/pipeline_cache.h"
 #include "platform/system.h"
 #include "render/renderer_offscreen.h"
@@ -330,6 +331,11 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     bool                        gpuTimingSupported;
     bool                        gpuTimingRecording;
     UINT                       frameIndex;
+    UINT                       targetIndex;
+    bool                       windowedMailbox;
+    PresentClock               presentClock;
+    INT64                      lastPresent;
+    INT64                      maxPresentGap;
     ID3D12RootSignature*       rootSignature;
     ID3D12RootSignature*       genericRootSignature;
     ID3D12PipelineState*       pipelineState;
@@ -645,8 +651,11 @@ static bool MoveToNextFrame(Renderer *renderer, bool *outWaitedForFence)
         FAILED(ID3D12CommandQueue_Signal(renderer->commandQueue, renderer->fence, currentValue)))
         return false;
     renderer->lastSignaledFenceValue = currentValue;
+    // A mailbox replacement reuses the writable back buffer, but not the
+    // allocator or upload memory of an in-flight command list.
+    renderer->frameIndex = (renderer->frameIndex + 1u) % FRAME_COUNT;
 
-    renderer->frameIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
+    renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
 
     const UINT64 completed = ID3D12Fence_GetCompletedValue(renderer->fence);
     if (completed == UINT64_MAX)
@@ -2259,6 +2268,14 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
     renderer->windowWidth = width;
     renderer->windowHeight = height;
     renderer->verticalSyncEnabled = true;
+    char mailbox[2];
+    LARGE_INTEGER frequency;
+    if (PlatformGetEnvironmentUtf8("LAIUE_D3D12_WINDOWED_MAILBOX", mailbox, sizeof(mailbox)) == 1u
+        && mailbox[0] == '1' && QueryPerformanceFrequency(&frequency))
+    {
+        renderer->windowedMailbox = true;
+        renderer->maxPresentGap = frequency.QuadPart / 10;
+    }
 
     if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void**)&renderer->factory)))
     {
@@ -2356,7 +2373,7 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
     (void)IDXGIFactory4_MakeWindowAssociation(renderer->factory, (HWND)windowHandle,
         DXGI_MWA_NO_ALT_ENTER);
 
-    renderer->frameIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
+    renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
 
     D3D12_DESCRIPTOR_HEAP_DESC renderTargetHeapDescription = {
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
@@ -3869,9 +3886,7 @@ static bool ApplyPendingResize(Renderer* renderer)
 
     WaitForGpu(renderer);
 
-    // После WaitForGpu GPU простаивает, поэтому курсоры чанков обоих слотов
-    // можно безопасно вернуть в начало: смена индекса back-буфера не должна
-    // оставлять слот с недосброшенным курсором и лишним чанком.
+    // После WaitForGpu можно безопасно вернуть курсоры всех слотов в начало.
     for (UINT i = 0; i < FRAME_COUNT; ++i)
     {
         renderer->instanceChunkIndex[i] = 0;
@@ -3894,12 +3909,12 @@ static bool ApplyPendingResize(Renderer* renderer)
         return false; // resizeRequested остаётся — повтор в следующем кадре
     }
     renderer->swapChainRebuilds++;
+    renderer->lastPresent = 0;
+    renderer->presentClock = (PresentClock){0};
 
-    // ResizeBuffers сбрасывает индекс back-буфера: чтобы подписи фенса
-    // остались монотонными, все слоты выравниваются по текущему значению
-    // (иначе ~каждый второй ресайз зависал бы навсегда).
+    // ResizeBuffers меняет индекс цели. Выравниваем уже свободные слоты.
     UINT64 currentFenceValue = renderer->fenceValues[renderer->frameIndex];
-    renderer->frameIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
+    renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
     for (UINT i = 0; i < FRAME_COUNT; ++i)
     {
         renderer->fenceValues[i] = currentFenceValue;
@@ -4027,7 +4042,7 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
     {
         return false;
     }
-    if (renderer->renderTargets[renderer->frameIndex] == NULL
+    if (renderer->renderTargets[renderer->targetIndex] == NULL
         || (frame->passCount != 0 && renderer->depthBuffer == NULL))
     {
         return false;
@@ -4098,7 +4113,7 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
     RecordTextureUploads(renderer);
     RetireTextureStaging(renderer);
 
-    D3D12_RESOURCE_BARRIER barrier = MakeTransitionBarrier(renderer->renderTargets[renderer->frameIndex],
+    D3D12_RESOURCE_BARRIER barrier = MakeTransitionBarrier(renderer->renderTargets[renderer->targetIndex],
         D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     ID3D12GraphicsCommandList_ResourceBarrier(renderer->commandList, 1, &barrier);
 
@@ -4113,7 +4128,7 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
         D3D12_CPU_DESCRIPTOR_HANDLE renderTargetViewHandle;
         ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(
             renderer->renderTargetViewHeap, &renderTargetViewHandle);
-        renderTargetViewHandle.ptr += (SIZE_T)renderer->frameIndex
+        renderTargetViewHandle.ptr += (SIZE_T)renderer->targetIndex
             * renderer->renderTargetViewSize;
         ID3D12GraphicsCommandList_OMSetRenderTargets(renderer->commandList,
             1, &renderTargetViewHandle, FALSE, NULL);
@@ -4195,7 +4210,7 @@ void RendererBeginScenePass_D3D12(Renderer* renderer, uint32_t passIndex)
     {
         ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(
             renderer->renderTargetViewHeap, &renderTargetViewHandle);
-        renderTargetViewHandle.ptr += (SIZE_T)renderer->frameIndex * renderer->renderTargetViewSize;
+        renderTargetViewHandle.ptr += (SIZE_T)renderer->targetIndex * renderer->renderTargetViewSize;
         ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(
             renderer->depthStencilViewHeap, &depthStencilViewHandle);
         viewport = renderer->viewport;
@@ -4228,7 +4243,7 @@ void RendererBeginScenePass_D3D12(Renderer* renderer, uint32_t passIndex)
 
 static bool RecordRequestedFrameCapture(Renderer *renderer)
 {
-    ID3D12Resource *source = renderer->renderTargets[renderer->frameIndex];
+    ID3D12Resource *source = renderer->renderTargets[renderer->targetIndex];
     if (source == NULL)
         return false;
     D3D12_RESOURCE_DESC sourceDescription;
@@ -4298,6 +4313,28 @@ static bool RecordRequestedFrameCapture(Renderer *renderer)
     return true;
 }
 
+// Coalesce only for continuous rendering. The first frame always consumes
+// the initial DXGI token. A lost signal must not suppress presentation forever.
+static bool DeferWindowPresent(Renderer *renderer)
+{
+    if (renderer->frameLatencyWait == NULL)
+        return false;
+
+    DXGI_FRAME_STATISTICS stats = {0};
+    if (FAILED(IDXGISwapChain3_GetFrameStatistics(renderer->swapChain, &stats)))
+        stats = (DXGI_FRAME_STATISTICS){0};
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    bool early = PresentClockEarly(&renderer->presentClock, now.QuadPart,
+        stats.SyncQPCTime.QuadPart, stats.SyncRefreshCount);
+    bool busy = early || WaitForSingleObject(renderer->frameLatencyWait, 0) == WAIT_TIMEOUT;
+    if (busy && renderer->lastPresent > 0
+        && now.QuadPart - renderer->lastPresent < renderer->maxPresentGap)
+        return true;
+    renderer->lastPresent = now.QuadPart;
+    return false;
+}
+
 bool RendererEndFrame_D3D12(Renderer* renderer)
 {
     if (renderer == NULL || !renderer->frameRecording)
@@ -4306,7 +4343,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
     D3D12_CPU_DESCRIPTOR_HANDLE renderTargetViewHandle;
     ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(
         renderer->renderTargetViewHeap, &renderTargetViewHandle);
-    renderTargetViewHandle.ptr += (SIZE_T)renderer->frameIndex * renderer->renderTargetViewSize;
+    renderTargetViewHandle.ptr += (SIZE_T)renderer->targetIndex * renderer->renderTargetViewSize;
 
     if (renderer->frame.panorama)
     {
@@ -4398,7 +4435,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
         recordedCapture = RecordRequestedFrameCapture(renderer);
     }
 
-    D3D12_RESOURCE_BARRIER barrier = MakeTransitionBarrier(renderer->renderTargets[renderer->frameIndex],
+    D3D12_RESOURCE_BARRIER barrier = MakeTransitionBarrier(renderer->renderTargets[renderer->targetIndex],
         D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     ID3D12GraphicsCommandList_ResourceBarrier(renderer->commandList, 1, &barrier);
 
@@ -4419,16 +4456,20 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
     ID3D12CommandList* commandLists[1] = { (ID3D12CommandList*)renderer->commandList };
     ID3D12CommandQueue_ExecuteCommandLists(renderer->commandQueue, 1, commandLists);
 
-    // Без vsync и с разрешёнными разрывами Present не ждёт ни обновления
-    // экрана, ни композиции: число кадров не ограничено, а окно во весь экран
-    // может показать разрыв. Без разрешения flip-модель показывает последний
-    // готовый кадр целиком, и кадров выходит до двух на обновление: из трёх
-    // буферов один на экране, а два других ждут композиции.
-    // Скрытому окну не нужна синхронизация показа с обновлением экрана.
     const bool visible = IsWindowVisible(renderer->window) != 0;
-    const bool tearing = !renderer->verticalSyncEnabled && renderer->tearingSupported;
+    // The engine's fullscreen window has no caption. Preserve its immediate
+    // presentation path, as well as ordinary on-demand and VSync rendering.
+    const bool mailbox = renderer->windowedMailbox && visible && !renderer->verticalSyncEnabled
+        && (GetWindowLongW(renderer->window, GWL_STYLE) & WS_CAPTION) != 0;
+    if (!mailbox && renderer->lastPresent != 0)
+    {
+        renderer->lastPresent = 0;
+        renderer->presentClock = (PresentClock){0};
+    }
+    const bool tearing = !mailbox && !renderer->verticalSyncEnabled && renderer->tearingSupported;
+    const bool defer = mailbox && DeferWindowPresent(renderer);
     UINT syncInterval = renderer->verticalSyncEnabled && visible ? 1u : 0u;
-    HRESULT presentResult = IDXGISwapChain3_Present(renderer->swapChain, syncInterval,
+    HRESULT presentResult = defer ? S_OK : IDXGISwapChain3_Present(renderer->swapChain, syncInterval,
         tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
     if (FAILED(presentResult))
     {
@@ -4468,7 +4509,6 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
     renderer->instanceChunkIndex[renderer->frameIndex] = 0;
     renderer->instanceChunkOffset[renderer->frameIndex] = 0;
     // Для скрытого окна достаточно синхронизации GPU фенсом слота.
-    // Без vsync и разрывов очередь сама заменяет ждущий кадр новым.
     if (visible && renderer->frameLatencyWait != NULL && (renderer->verticalSyncEnabled || tearing))
     {
         (void)WaitForSingleObjectEx(renderer->frameLatencyWait, FRAME_LATENCY_WAIT_MILLISECONDS,

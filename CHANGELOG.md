@@ -5,6 +5,9 @@ API and ABI may change between minor versions.
 
 ## Unreleased
 
+- Add [optional D3D12 windowed presentation](docs/graphics_geometry.md) for continuously
+  rendered games. It coalesces frames without requesting tearing or limiting the game loop.
+
 ## 0.2.0
 
 Download the SDK for Windows, Linux or macOS on x86_64 or ARM64.
