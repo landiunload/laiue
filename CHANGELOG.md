@@ -5,8 +5,26 @@ API and ABI may change between minor versions.
 
 ## Unreleased
 
-- Add [optional D3D12 windowed presentation](docs/graphics_geometry.md) for continuously
-  rendered games. It coalesces frames without requesting tearing or limiting the game loop.
+## 0.3.0
+
+Download the Windows, Linux or macOS SDK for x86_64 or ARM64. Keep the
+headers and libraries together and use `find_package(laiue 0.3.0 EXACT CONFIG REQUIRED)`
+to pin the release.
+
+- Windows keeps resize and paint events until the next frame. D3D12 reuses
+  render targets during small resizes. With VSync off, visible windows with
+  a title bar now coalesce frames without requesting tearing. VSync stays
+  on by default. Set `LAIUE_D3D12_WINDOWED_MAILBOX=0` before device creation
+  to restore immediate presentation.
+- Run services directly or in isolated processes and collect completed
+  background jobs without polling each ticket.
+- Add optional desktop modules for a durable journal, transactional key-value
+  storage with online backups, loopback HTTP, OS randomness and an Argon2id
+  provider interface. Numeric adds checked UInt128 and exact multiply-divide.
+- Fix clipping and hit testing, drag state, matrix aliasing and animation
+  sampling. Bound queues in the UDP transport.
+
+[Changes since 0.2.0](https://github.com/landiunload/laiue/compare/v0.2.0...v0.3.0)
 
 ## 0.2.0
 

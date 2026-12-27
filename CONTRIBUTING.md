@@ -35,8 +35,8 @@ the version in `CMakeLists.txt` and the entry in `CHANGELOG.md` through a
 pull request, then tags the merged commit:
 
 ```sh
-git tag -a v0.2.0 -m "laiue 0.2.0"
-git push origin v0.2.0
+git tag -a v0.3.0 -m "laiue 0.3.0"
+git push origin v0.3.0
 ```
 
 CI builds the SDKs and publishes the GitHub release. Tags are used only for

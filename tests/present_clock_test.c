@@ -33,6 +33,14 @@ static void CheckRefresh(int64_t period)
 
 LAIUE_TEST_ENTRY(PresentClockTestEntryPoint)
 {
+    Expect(!PresentClockMailbox('0', true, false), "explicit immediate mode");
+    Expect(PresentClockMailbox(0, true, false), "default windowed mode");
+    Expect(PresentClockMailbox('1', true, false), "explicit mailbox");
+    Expect(!PresentClockMailbox(0, false, false), "hidden");
+    Expect(!PresentClockMailbox(0, true, true), "VSync");
+    Expect(!PresentClockIdle(0, 1000, 100), "already presented");
+    Expect(!PresentClockIdle(901, 1000, 100), "keep the newest frame while rendering");
+    Expect(PresentClockIdle(900, 1000, 100), "submit the final frame on idle");
     CheckRefresh(333333);
     CheckRefresh(166667);
     CheckRefresh(69444);

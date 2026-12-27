@@ -1,6 +1,6 @@
 # Случайные байты и проверка пароля
 
-В настольном SDK после v0.2.0 подключите `laiue_use_modules(my_app auth)`
+В настольном SDK с версии 0.3.0 подключите `laiue_use_modules(my_app auth)`
 и запросите [LaiueAuthServiceV1](../src/auth/auth_service.h) у модуля `auth`.
 [Пример на C17](../tests/auth_provider/vector.c) использует установленный SDK.
 

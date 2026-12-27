@@ -180,10 +180,11 @@ typedef uint32_t (*LaiueGraphicsV2SubmitInstancesFn)(LaiueGraphicsDeviceV2 *,
  * beginFrame and stays until changed. A value outside the range or not finite
  * returns zero and keeps the previous colour. */
 typedef uint32_t (*LaiueGraphicsV2SetClearColorFn)(LaiueGraphicsDeviceV2 *, const float rgb[3]);
-/* Whether presenting waits for the display's refresh. On by default; off
- * renders without a cap and each refresh shows the newest whole frame, without
- * tearing where the platform can (IMMEDIATE only where Vulkan has no MAILBOX).
- * The setter returns zero when the device cannot change it; the getter
+/* Whether presenting waits for the display's refresh. On by default. When
+ * off, Vulkan prefers IMMEDIATE. Windowed D3D12 can coalesce frames on the
+ * window thread. Pump messages to submit the final frame on idle and destroy
+ * the device on the rendering thread. Set LAIUE_D3D12_WINDOWED_MAILBOX=0
+ * before device creation to opt out. The setter returns zero on failure. The getter
  * returns 1 when it is on and 0 when it is off or unknown. */
 typedef uint32_t (*LaiueGraphicsV2SetVerticalSyncFn)(LaiueGraphicsDeviceV2 *, uint32_t enabled);
 typedef uint32_t (*LaiueGraphicsV2GetVerticalSyncFn)(const LaiueGraphicsDeviceV2 *);

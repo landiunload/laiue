@@ -3,6 +3,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+static inline bool PresentClockMailbox(char option, bool visible, bool vsync)
+{
+    return option != '0' && visible && !vsync;
+}
+
+static inline bool PresentClockIdle(int64_t pending, int64_t now, int64_t delay)
+{
+    return pending > 0 && now - pending >= delay;
+}
+
 // All timestamps use the same performance counter. An empty clock never defers.
 typedef struct PresentClock
 {
