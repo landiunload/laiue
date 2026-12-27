@@ -40,6 +40,7 @@ struct Window
     // Тайм-аут сообщения округляется до системного тика, часто 15,6 мс, и
     // срок считает таймер высокого разрешения.
     bool frameDeferred;
+    bool frameInvalidated;
     double frameDeferSeconds;
     HANDLE frameDeferTimer;
     bool unseen;                         // учтено в g_unseenWindowCount
@@ -365,6 +366,7 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
                 window->clientWidth   = client.right;
                 window->clientHeight  = client.bottom;
                 window->resizePending = true;
+                window->frameInvalidated = true;
 
                 RefreshCursorClip(window);
             }
@@ -541,6 +543,7 @@ static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam
             if (window != NULL)
             {
                 window->redrawPending = true;
+                window->frameInvalidated = true;
             }
             ValidateRect(handle, NULL);
             return 0;
@@ -855,16 +858,22 @@ void WindowRunLoop(Window* window, FrameCallback onFrame, void* userData)
     {
         UpdateMouseLookState(window);
         window->frameDeferred = false;
+        window->frameInvalidated = false;
         RunFrame(window);
+        if (window->handle == NULL)
+            break;
         UpdateWindowSight(window);
 
         // Обычно ожидание кадра происходит в Present: дополнительный сон мешал
         // бы vsync и ограничивал режим без него.
         if (window->frameDeferred)
         {
-            WaitForDeferredFrame(window);
+            // Синхронные WM_SIZE и WM_PAINT внутри кадра уже обработаны.
+            // В очереди может не остаться сообщения, которое разбудило бы цикл.
+            if (!window->frameInvalidated || (!window->resizePending && !window->redrawPending))
+                WaitForDeferredFrame(window);
         }
-        else if (window->handle != NULL && FrameShouldRest(window))
+        else if (FrameShouldRest(window))
         {
             WaitForBackgroundFrame(window);
         }

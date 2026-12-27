@@ -388,6 +388,9 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     HWND                       window;
     int32_t                    windowWidth;
     int32_t                    windowHeight;
+    // Physical extent. Zero until all targets of a rebuild are usable.
+    int32_t                    bufferWidth;
+    int32_t                    bufferHeight;
     int32_t                    resizeWidth;
     int32_t                    resizeHeight;
     bool                       resizeRequested;
@@ -1977,11 +1980,6 @@ static bool EnsureCubeResources(Renderer* renderer, uint32_t resolution)
 
 static bool CreateDepthBuffer(Renderer* renderer, int32_t width, int32_t height)
 {
-    if (renderer->depthStencilViewHeap != NULL)
-    {
-        ID3D12DescriptorHeap_Release(renderer->depthStencilViewHeap);
-        renderer->depthStencilViewHeap = NULL;
-    }
     if (renderer->depthBuffer != NULL)
     {
         ID3D12Resource_Release(renderer->depthBuffer);
@@ -2018,8 +2016,9 @@ static bool CreateDepthBuffer(Renderer* renderer, int32_t width, int32_t height)
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
         .NumDescriptors = 1,
     };
-    if (FAILED(ID3D12Device_CreateDescriptorHeap(renderer->device, &heapDescription,
-        &IID_ID3D12DescriptorHeap, (void**)&renderer->depthStencilViewHeap)))
+    if (renderer->depthStencilViewHeap == NULL &&
+        FAILED(ID3D12Device_CreateDescriptorHeap(renderer->device, &heapDescription,
+            &IID_ID3D12DescriptorHeap, (void**)&renderer->depthStencilViewHeap)))
     {
         return false;
     }
@@ -2255,6 +2254,32 @@ static bool CreateShaderModel6Device(IUnknown *adapter, ID3D12Device **outDevice
     return true;
 }
 
+static bool CreateBackBufferViews(Renderer *renderer)
+{
+    // Swapchain остаётся UNORM (требование flip-модели), но RTV — sRGB:
+    // шейдеры работают в линейном свете, кодирование выполняет вывод.
+    D3D12_RENDER_TARGET_VIEW_DESC backBufferViewDescription;
+    memset(&backBufferViewDescription, 0, sizeof(backBufferViewDescription));
+    backBufferViewDescription.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    backBufferViewDescription.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+
+    D3D12_CPU_DESCRIPTOR_HANDLE renderTargetViewHandle;
+    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(renderer->renderTargetViewHeap,
+                                                            &renderTargetViewHandle);
+    for (UINT i = 0; i < FRAME_COUNT; ++i)
+    {
+        if (FAILED(IDXGISwapChain3_GetBuffer(renderer->swapChain, i, &IID_ID3D12Resource,
+                                             (void **)&renderer->renderTargets[i])))
+        {
+            return false;
+        }
+        ID3D12Device_CreateRenderTargetView(renderer->device, renderer->renderTargets[i],
+                                            &backBufferViewDescription, renderTargetViewHandle);
+        renderTargetViewHandle.ptr += renderer->renderTargetViewSize;
+    }
+    return true;
+}
+
 Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height)
 {
     Renderer* renderer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*renderer));
@@ -2265,6 +2290,8 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
 
     renderer->header.backend = RENDERER_BACKEND_D3D12;
     renderer->window = (HWND)windowHandle;
+    renderer->bufferWidth = width;
+    renderer->bufferHeight = height;
     renderer->windowWidth = width;
     renderer->windowHeight = height;
     renderer->verticalSyncEnabled = true;
@@ -2388,25 +2415,10 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
 
     renderer->renderTargetViewSize = ID3D12Device_GetDescriptorHandleIncrementSize(renderer->device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
-    // Swapchain остаётся UNORM (требование flip-модели), но RTV — sRGB:
-    // шейдеры работают в линейном свете, кодирование выполняет вывод.
-    D3D12_RENDER_TARGET_VIEW_DESC backBufferViewDescription;
-    memset(&backBufferViewDescription, 0, sizeof(backBufferViewDescription));
-    backBufferViewDescription.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-    backBufferViewDescription.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-
-    D3D12_CPU_DESCRIPTOR_HANDLE renderTargetViewHandle;
-    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(renderer->renderTargetViewHeap, &renderTargetViewHandle);
-    for (UINT i = 0; i < FRAME_COUNT; ++i)
+    if (!CreateBackBufferViews(renderer))
     {
-        if (FAILED(IDXGISwapChain3_GetBuffer(renderer->swapChain, i, &IID_ID3D12Resource, (void**)&renderer->renderTargets[i])))
-        {
-            RendererDestroy_D3D12(renderer);
-            return NULL;
-        }
-        ID3D12Device_CreateRenderTargetView(renderer->device, renderer->renderTargets[i],
-            &backBufferViewDescription, renderTargetViewHandle);
-        renderTargetViewHandle.ptr += renderer->renderTargetViewSize;
+        RendererDestroy_D3D12(renderer);
+        return NULL;
     }
 
     for (UINT i = 0; i < FRAME_COUNT; ++i)
@@ -2647,7 +2659,7 @@ bool RendererPrepareWorldFrom_D3D12(Renderer *renderer, LaiueContentCatalog *cat
         CreateResolveRootSignature(renderer) && CreateResolvePipelineState(renderer) &&
         CreateMeshUploadBuffers(renderer) && CreateBlockTexture(renderer, catalog) &&
         EnsureGenericFallbackTexture_D3D12(renderer) &&
-        CreateDepthBuffer(renderer, renderer->windowWidth, renderer->windowHeight);
+        CreateDepthBuffer(renderer, renderer->bufferWidth, renderer->bufferHeight);
     if (succeeded && renderer->wireframeEnabled)
         succeeded = RecreateChunkPipelineState(renderer);
     if (!succeeded)
@@ -3874,25 +3886,9 @@ static bool FlushUploads(Renderer *renderer)
     return true;
 }
 
-static bool ApplyPendingResize(Renderer* renderer)
+// The queue must be idle. Failed attempts never publish a partially built extent.
+static bool RebuildFrameTargets(Renderer *renderer, int32_t width, int32_t height)
 {
-    int32_t width = renderer->resizeWidth;
-    int32_t height = renderer->resizeHeight;
-    if (width <= 0 || height <= 0)
-    {
-        renderer->resizeRequested = false;
-        return true;
-    }
-
-    WaitForGpu(renderer);
-
-    // После WaitForGpu можно безопасно вернуть курсоры всех слотов в начало.
-    for (UINT i = 0; i < FRAME_COUNT; ++i)
-    {
-        renderer->instanceChunkIndex[i] = 0;
-        renderer->instanceChunkOffset[i] = 0;
-    }
-
     for (UINT i = 0; i < FRAME_COUNT; ++i)
     {
         if (renderer->renderTargets[i] != NULL)
@@ -3903,47 +3899,107 @@ static bool ApplyPendingResize(Renderer* renderer)
     }
 
     // Флаги swapchain при пересоздании буферов должны остаться прежними.
-    if (FAILED(IDXGISwapChain3_ResizeBuffers(renderer->swapChain, FRAME_COUNT, (UINT)width, (UINT)height,
-        DXGI_FORMAT_R8G8B8A8_UNORM, renderer->swapChainFlags)))
+    if (FAILED(IDXGISwapChain3_ResizeBuffers(renderer->swapChain, FRAME_COUNT, (UINT)width,
+                                             (UINT)height, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                             renderer->swapChainFlags)))
     {
         return false; // resizeRequested остаётся — повтор в следующем кадре
     }
     renderer->swapChainRebuilds++;
+    if ((width != renderer->resizeWidth || height != renderer->resizeHeight) &&
+        FAILED(IDXGISwapChain3_SetSourceSize(renderer->swapChain, (UINT)renderer->resizeWidth,
+                                             (UINT)renderer->resizeHeight)))
+        return false;
     renderer->lastPresent = 0;
     renderer->presentClock = (PresentClock){0};
 
-    // ResizeBuffers меняет индекс цели. Выравниваем уже свободные слоты.
-    UINT64 currentFenceValue = renderer->fenceValues[renderer->frameIndex];
+    // ResizeBuffers resets the target index, not the command ring. WaitForGpu
+    // completed every other slot. Only the recording slot owns the next signal.
     renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
-    for (UINT i = 0; i < FRAME_COUNT; ++i)
-    {
-        renderer->fenceValues[i] = currentFenceValue;
-    }
 
-    D3D12_RENDER_TARGET_VIEW_DESC backBufferViewDescription;
-    memset(&backBufferViewDescription, 0, sizeof(backBufferViewDescription));
-    backBufferViewDescription.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-    backBufferViewDescription.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-
-    D3D12_CPU_DESCRIPTOR_HANDLE renderTargetViewHandle;
-    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(renderer->renderTargetViewHeap, &renderTargetViewHandle);
-    for (UINT i = 0; i < FRAME_COUNT; ++i)
-    {
-        if (FAILED(IDXGISwapChain3_GetBuffer(renderer->swapChain, i, &IID_ID3D12Resource, (void**)&renderer->renderTargets[i])))
-        {
-            return false;
-        }
-        ID3D12Device_CreateRenderTargetView(renderer->device, renderer->renderTargets[i],
-            &backBufferViewDescription, renderTargetViewHandle);
-        renderTargetViewHandle.ptr += renderer->renderTargetViewSize;
-    }
-
-    if (renderer->worldReady
-        && !CreateDepthBuffer(renderer, width, height))
-    {
+    if (!CreateBackBufferViews(renderer) ||
+        (renderer->worldReady && !CreateDepthBuffer(renderer, width, height)))
         return false;
+
+    renderer->bufferWidth = width;
+    renderer->bufferHeight = height;
+    return true;
+}
+
+// Leave a little room on a growing axis during a drag. Large jumps such as
+// maximizing the window go straight to the requested extent.
+static int32_t GrowExtent(int32_t current, int32_t requested)
+{
+    if (requested <= current)
+        return current;
+    const int32_t limit = current + current / 8;
+    if (requested <= limit && limit <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+        return limit;
+    return requested;
+}
+
+// Keep at most one visible frame of spare pixels, capped at 32 MiB for
+// three RGBA8 buffers and D32 depth, excluding driver alignment.
+static bool FitsResizeBudget(int32_t width, int32_t height, int32_t capacityWidth,
+                             int32_t capacityHeight)
+{
+    const int64_t pixels = (int64_t)width * height;
+    const int64_t spare = (int64_t)capacityWidth * capacityHeight - pixels;
+    return spare <= pixels && spare <= INT64_C(2) * 1024 * 1024;
+}
+
+static bool WindowedMailbox(const Renderer *renderer, bool visible)
+{
+    return renderer->windowedMailbox && visible && !renderer->verticalSyncEnabled &&
+           (GetWindowLongW(renderer->window, GWL_STYLE) & WS_CAPTION) != 0;
+}
+
+static bool ResizeFrameTargets(Renderer *renderer, int32_t width, int32_t height)
+{
+    if (width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+        return false;
+    if (renderer->bufferWidth > 0 && width == renderer->windowWidth &&
+        height == renderer->windowHeight)
+        return true;
+
+    // On the immediate path a cropped swap chain can spend multiple refreshes
+    // in the latency wait on each resize. Keep its exact-size buffers.
+    const bool reuse = renderer->verticalSyncEnabled || !renderer->tearingSupported ||
+                       WindowedMailbox(renderer, IsWindowVisible(renderer->window) != 0);
+    const bool fits = width <= renderer->bufferWidth && height <= renderer->bufferHeight;
+    if (reuse && fits &&
+        FitsResizeBudget(width, height, renderer->bufferWidth, renderer->bufferHeight) &&
+        SUCCEEDED(IDXGISwapChain3_SetSourceSize(renderer->swapChain, (UINT)width, (UINT)height)))
+        return true;
+
+    if (!WaitForGpu(renderer))
+        return false;
+    const int32_t reserveWidth = GrowExtent(renderer->bufferWidth, width);
+    const int32_t reserveHeight = GrowExtent(renderer->bufferHeight, height);
+    renderer->bufferWidth = 0;
+    renderer->bufferHeight = 0;
+
+    // После WaitForGpu можно безопасно вернуть курсоры всех слотов в начало.
+    for (UINT i = 0; i < FRAME_COUNT; ++i)
+    {
+        renderer->instanceChunkIndex[i] = 0;
+        renderer->instanceChunkOffset[i] = 0;
     }
 
+    if (reuse && !fits && (reserveWidth != width || reserveHeight != height) &&
+        FitsResizeBudget(width, height, reserveWidth, reserveHeight) &&
+        RebuildFrameTargets(renderer, reserveWidth, reserveHeight))
+        return true;
+    return RebuildFrameTargets(renderer, width, height);
+}
+
+static bool ApplyPendingResize(Renderer *renderer)
+{
+    const int32_t width = renderer->resizeWidth;
+    const int32_t height = renderer->resizeHeight;
+    if (!ResizeFrameTargets(renderer, width, height))
+        return false;
     renderer->windowWidth = width;
     renderer->windowHeight = height;
     renderer->viewport.Width = (float)width;
@@ -4248,6 +4304,11 @@ static bool RecordRequestedFrameCapture(Renderer *renderer)
         return false;
     D3D12_RESOURCE_DESC sourceDescription;
     ID3D12Resource_GetDesc(source, &sourceDescription);
+    if ((UINT)renderer->windowWidth > sourceDescription.Width ||
+        (UINT)renderer->windowHeight > sourceDescription.Height)
+        return false;
+    sourceDescription.Width = (UINT)renderer->windowWidth;
+    sourceDescription.Height = (UINT)renderer->windowHeight;
     if (sourceDescription.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
         sourceDescription.Format != DXGI_FORMAT_R8G8B8A8_UNORM || sourceDescription.Width == 0u ||
         sourceDescription.Height == 0u || sourceDescription.Width > UINT32_MAX / 4u ||
@@ -4305,8 +4366,9 @@ static bool RecordRequestedFrameCapture(Renderer *renderer)
         .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
         .SubresourceIndex = 0u,
     };
+    const D3D12_BOX visible = {0u, 0u, 0u, renderer->captureWidth, renderer->captureHeight, 1u};
     ID3D12GraphicsCommandList_CopyTextureRegion(renderer->commandList, &destination, 0u, 0u, 0u,
-                                                &sourceLocation, NULL);
+                                                &sourceLocation, &visible);
     D3D12_RESOURCE_BARRIER restore = MakeTransitionBarrier(source, D3D12_RESOURCE_STATE_COPY_SOURCE,
                                                            D3D12_RESOURCE_STATE_RENDER_TARGET);
     ID3D12GraphicsCommandList_ResourceBarrier(renderer->commandList, 1u, &restore);
@@ -4459,8 +4521,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
     const bool visible = IsWindowVisible(renderer->window) != 0;
     // The engine's fullscreen window has no caption. Preserve its immediate
     // presentation path, as well as ordinary on-demand and VSync rendering.
-    const bool mailbox = renderer->windowedMailbox && visible && !renderer->verticalSyncEnabled
-        && (GetWindowLongW(renderer->window, GWL_STYLE) & WS_CAPTION) != 0;
+    const bool mailbox = WindowedMailbox(renderer, visible);
     if (!mailbox && renderer->lastPresent != 0)
     {
         renderer->lastPresent = 0;
