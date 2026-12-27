@@ -175,6 +175,43 @@ static void SwapChainRebuilds(const LaiueGraphicsDeviceServiceV2 *service,
     Expect((Diagnostics(device).flags & LAIUE_GRAPHICS_DIAGNOSTICS_DRAWS_INTO_SWAPCHAIN) != 0u,
            "a window of the frame size takes the frame without a copy");
     const uint32_t before = Diagnostics(device).swapchainRebuilds;
+    service->resize(device, FRAME_WIDTH, FRAME_HEIGHT);
+    Expect((Diagnostics(device).flags & LAIUE_GRAPHICS_DIAGNOSTICS_FRAME_VALID) == 0u,
+           "even a repeated size invalidates frame readback");
+    service->resize(device, FRAME_WIDTH - 1u, FRAME_HEIGHT);
+    service->resize(device, FRAME_WIDTH, FRAME_HEIGHT);
+    Expect(device->beginFrame(device, FRAME_WIDTH, FRAME_HEIGHT) != 0u &&
+               device->endFrame(device) != 0u && Diagnostics(device).swapchainRebuilds == before,
+           "returning to the current size before recording keeps the swap chain");
+#if LAIUE_GRAPHICS_TEST_D3D12
+    service->resize(device, INT32_MAX, FRAME_HEIGHT);
+    Expect(!device->beginFrame(device, INT32_MAX, FRAME_HEIGHT) &&
+               Diagnostics(device).swapchainRebuilds == before,
+           "an impossible extent does not discard working targets");
+    const uint32_t width = FRAME_WIDTH - 7u;
+    const uint32_t height = FRAME_HEIGHT - 3u;
+    service->resize(device, width, height);
+    Expect(device->requestFrameReadback(device) != 0u &&
+               device->beginFrame(device, width, height) != 0u && device->endFrame(device) != 0u,
+           "draw inside a larger swap chain");
+    const uint32_t bytes = width * height * 4u;
+    memset(pixels, 0xa5, sizeof(pixels));
+    LaiueGraphicsFrameReadbackV2 capture = {
+        .structSize = sizeof(capture),
+        .expectedFrameIndex = Diagnostics(device).frameIndex,
+        .pixels = pixels + GUARD_BYTES,
+        .capacityBytes = bytes,
+    };
+    Expect(device->readbackFrame(device, &capture) != 0u && capture.width == width &&
+               capture.height == height && capture.rowPitchBytes == width * 4u &&
+               capture.writtenBytes == bytes && pixels[GUARD_BYTES + bytes - 1u] == 255u &&
+               pixels[GUARD_BYTES + bytes] == 0xa5,
+           "readback copies exactly the visible part including the last pixel");
+    service->resize(device, FRAME_WIDTH, FRAME_HEIGHT);
+    Expect(device->beginFrame(device, FRAME_WIDTH, FRAME_HEIGHT) != 0u &&
+               device->endFrame(device) != 0u && Diagnostics(device).swapchainRebuilds == before,
+           "a small shrink and restore reuse the swap chain");
+#endif
     service->resize(device, FRAME_WIDTH / 2u, FRAME_HEIGHT / 2u);
     for (uint32_t frame = 0u; frame < 3u; ++frame)
         Expect(device->beginFrame(device, FRAME_WIDTH / 2u, FRAME_HEIGHT / 2u) != 0u &&
@@ -182,6 +219,23 @@ static void SwapChainRebuilds(const LaiueGraphicsDeviceServiceV2 *service,
                "frames draw after the resize");
     Expect(Diagnostics(device).swapchainRebuilds == before + 1u,
            "a resize rebuilds the swap chain once, and frames after it do not");
+#if LAIUE_GRAPHICS_TEST_D3D12
+    // Both axes cross their previous capacities on different frames.
+    for (uint32_t delta = 1u; delta <= 10u; ++delta)
+    {
+        const uint32_t w = FRAME_WIDTH / 2u + delta;
+        const uint32_t h = FRAME_HEIGHT / 2u + delta / 2u;
+        service->resize(device, (int32_t)w, (int32_t)h);
+        Expect(device->beginFrame(device, w, h) != 0u && device->endFrame(device) != 0u,
+               "the growing viewport stays usable");
+    }
+    Expect(Diagnostics(device).swapchainRebuilds <= before + 4u,
+           "growing one axis preserves spare capacity on the other");
+    service->resize(device, FRAME_WIDTH, FRAME_HEIGHT);
+    Expect(device->beginFrame(device, FRAME_WIDTH, FRAME_HEIGHT) != 0u &&
+               device->endFrame(device) != 0u,
+           "a larger jump returns to an exact-size frame");
+#endif
 }
 #endif
 

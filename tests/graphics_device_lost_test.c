@@ -186,6 +186,10 @@ LAIUE_TEST_ENTRY(GraphicsDeviceLostTestEntryPoint)
         LaiueTestRuntimeExit(SKIP_EXIT_CODE);
     }
     Expect(Lost(device), "a removed device reports the loss");
+    service->resize(device, FRAME_WIDTH * 2, FRAME_HEIGHT * 2);
+    Expect(!device->beginFrame(device, FRAME_WIDTH * 2, FRAME_HEIGHT * 2) && Lost(device),
+           "a resize cannot revive a removed device");
+    service->resize(device, FRAME_WIDTH, FRAME_HEIGHT);
     Expect(!DrawFrame(device) && Lost(device), "a lost device stays lost and draws nothing");
     service->destroyDevice(device);
 

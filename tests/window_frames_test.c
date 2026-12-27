@@ -10,6 +10,8 @@
 #include <stdint.h>
 
 #if defined(_WIN32)
+#include <windows.h>
+
 #define WINDOW_MODULE_NAME L"laiue_window.dll"
 #elif defined(__APPLE__)
 #define WINDOW_MODULE_NAME L"liblaiue_window.dylib"
@@ -31,6 +33,10 @@ typedef enum Stage
     STAGE_DEADLINE,
     STAGE_WAKE_FROM_THREAD,
     STAGE_WAKE_DURING_FRAME,
+#if defined(_WIN32)
+    STAGE_RESIZED,
+    STAGE_REPAINTED,
+#endif
     STAGE_CLOSE_WHILE_DEFERRED,
     STAGE_DONE,
 } Stage;
@@ -123,6 +129,30 @@ static void Frame(void *context)
         windows->deferNextFrame(run->window, -1.0);
         return;
     case STAGE_WAKE_DURING_FRAME:
+#if defined(_WIN32)
+    {
+        HWND handle = windows->getNativeHandle(run->window);
+        RECT rect;
+        (void)windows->consumeResize(run->window);
+        Expect(GetWindowRect(handle, &rect) &&
+                   SetWindowPos(handle, NULL, 0, 0, rect.right - rect.left + 8,
+                                rect.bottom - rect.top + 8,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW),
+               "a synchronous resize succeeds inside a frame");
+        run->stage = STAGE_RESIZED;
+        windows->deferNextFrame(run->window, -1.0);
+        return;
+    }
+    case STAGE_RESIZED:
+        Expect(windows->consumeResize(run->window), "a resize during a frame wakes the loop");
+        (void)windows->consumeRedraw(run->window);
+        SendMessageW(windows->getNativeHandle(run->window), WM_PAINT, 0, 0);
+        run->stage = STAGE_REPAINTED;
+        windows->deferNextFrame(run->window, -1.0);
+        return;
+    case STAGE_REPAINTED:
+        Expect(windows->consumeRedraw(run->window), "a paint during a frame wakes the loop");
+#endif
         run->stage = STAGE_CLOSE_WHILE_DEFERRED;
         // Без единого события этот кадр идёт только по сроку.
         windows->deferNextFrame(run->window, 0.0);
