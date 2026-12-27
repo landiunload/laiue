@@ -7,6 +7,7 @@
 
 #define COBJMACROS
 #include <windows.h>
+#include <commctrl.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
@@ -332,7 +333,10 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     bool                        gpuTimingRecording;
     UINT                       frameIndex;
     UINT                       targetIndex;
-    bool                       windowedMailbox;
+    char                       mailboxOption;
+    bool                       mailboxAttached;
+    bool                       mailboxTimer;
+    INT64                      pendingPresent;
     PresentClock               presentClock;
     INT64                      lastPresent;
     INT64                      maxPresentGap;
@@ -2297,12 +2301,10 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
     renderer->verticalSyncEnabled = true;
     char mailbox[2];
     LARGE_INTEGER frequency;
-    if (PlatformGetEnvironmentUtf8("LAIUE_D3D12_WINDOWED_MAILBOX", mailbox, sizeof(mailbox)) == 1u
-        && mailbox[0] == '1' && QueryPerformanceFrequency(&frequency))
-    {
-        renderer->windowedMailbox = true;
+    if (PlatformGetEnvironmentUtf8("LAIUE_D3D12_WINDOWED_MAILBOX", mailbox, sizeof(mailbox)) == 1u)
+        renderer->mailboxOption = mailbox[0];
+    if (QueryPerformanceFrequency(&frequency))
         renderer->maxPresentGap = frequency.QuadPart / 10;
-    }
 
     if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void**)&renderer->factory)))
     {
@@ -2681,12 +2683,53 @@ bool RendererIsWorldReady_D3D12(const Renderer* renderer)
     return renderer != NULL && renderer->worldReady;
 }
 
+// A burst can end on a replacement frame. Dispatch its final Present on
+// the window thread, never concurrently with recording or GPU teardown.
+static LRESULT CALLBACK MailboxProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
+                                    UINT_PTR id, DWORD_PTR data)
+{
+    Renderer *renderer = (Renderer *)data;
+    if (message == WM_NCDESTROY)
+    {
+        RemoveWindowSubclass(window, MailboxProc, id);
+        renderer->mailboxAttached = false;
+        renderer->mailboxTimer = false;
+        renderer->pendingPresent = 0;
+    }
+    if (message != WM_TIMER || wParam != id || !renderer->mailboxTimer)
+        return DefSubclassProc(window, message, wParam, lParam);
+
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (renderer->pendingPresent != 0 &&
+        !PresentClockIdle(renderer->pendingPresent, now.QuadPart, renderer->maxPresentGap / 10))
+        return 0;
+
+    KillTimer(window, id);
+    renderer->mailboxTimer = false;
+    if (renderer->pendingPresent != 0)
+    {
+        renderer->pendingPresent = 0;
+        renderer->lastPresent = now.QuadPart;
+        if (FAILED(IDXGISwapChain3_Present(renderer->swapChain, 0, 0)))
+            renderer->frameFailed = true;
+        else
+            renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
+    }
+    return 0;
+}
+
 void RendererDestroy_D3D12(Renderer* renderer)
 {
     if (renderer == NULL)
     {
         return;
     }
+
+    if (renderer->mailboxTimer)
+        KillTimer(renderer->window, (UINT_PTR)renderer);
+    if (renderer->mailboxAttached)
+        RemoveWindowSubclass(renderer->window, MailboxProc, (UINT_PTR)renderer);
 
     if (renderer->swapChain != NULL)
     {
@@ -3950,7 +3993,7 @@ static bool FitsResizeBudget(int32_t width, int32_t height, int32_t capacityWidt
 
 static bool WindowedMailbox(const Renderer *renderer, bool visible)
 {
-    return renderer->windowedMailbox && visible && !renderer->verticalSyncEnabled &&
+    return PresentClockMailbox(renderer->mailboxOption, visible, renderer->verticalSyncEnabled) &&
            (GetWindowLongW(renderer->window, GWL_STYLE) & WS_CAPTION) != 0;
 }
 
@@ -4092,6 +4135,8 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
 
     renderer->captureValid = false;
 
+    // The new recording replaces any unpublished frame, including on resize.
+    renderer->pendingPresent = 0;
     // Отложенный resize: применяется, когда GPU дошёл до этого кадра.
     // При неудаче кадр пропускается, попытка повторится в следующем.
     if (renderer->resizeRequested && !ApplyPendingResize(renderer))
@@ -4377,10 +4422,10 @@ static bool RecordRequestedFrameCapture(Renderer *renderer)
 
 // Coalesce only for continuous rendering. The first frame always consumes
 // the initial DXGI token. A lost signal must not suppress presentation forever.
-static bool DeferWindowPresent(Renderer *renderer)
+static INT64 DeferWindowPresent(Renderer *renderer)
 {
-    if (renderer->frameLatencyWait == NULL)
-        return false;
+    if (renderer->frameLatencyWait == NULL || renderer->maxPresentGap == 0)
+        return 0;
 
     DXGI_FRAME_STATISTICS stats = {0};
     if (FAILED(IDXGISwapChain3_GetFrameStatistics(renderer->swapChain, &stats)))
@@ -4392,9 +4437,21 @@ static bool DeferWindowPresent(Renderer *renderer)
     bool busy = early || WaitForSingleObject(renderer->frameLatencyWait, 0) == WAIT_TIMEOUT;
     if (busy && renderer->lastPresent > 0
         && now.QuadPart - renderer->lastPresent < renderer->maxPresentGap)
-        return true;
+    {
+        // SetWindowSubclass requires the window thread. If the application
+        // renders elsewhere or the timer is unavailable, submit immediately.
+        if (!renderer->mailboxAttached &&
+            GetWindowThreadProcessId(renderer->window, NULL) == GetCurrentThreadId())
+            renderer->mailboxAttached = SetWindowSubclass(renderer->window, MailboxProc,
+                (UINT_PTR)renderer, (DWORD_PTR)renderer) != 0;
+        if (renderer->mailboxAttached && !renderer->mailboxTimer)
+            renderer->mailboxTimer = SetTimer(renderer->window, (UINT_PTR)renderer,
+                USER_TIMER_MINIMUM, NULL) != 0;
+        if (renderer->mailboxTimer)
+            return now.QuadPart;
+    }
     renderer->lastPresent = now.QuadPart;
-    return false;
+    return 0;
 }
 
 bool RendererEndFrame_D3D12(Renderer* renderer)
@@ -4520,7 +4577,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
 
     const bool visible = IsWindowVisible(renderer->window) != 0;
     // The engine's fullscreen window has no caption. Preserve its immediate
-    // presentation path, as well as ordinary on-demand and VSync rendering.
+    // presentation path, as well as ordinary VSync rendering.
     const bool mailbox = WindowedMailbox(renderer, visible);
     if (!mailbox && renderer->lastPresent != 0)
     {
@@ -4528,7 +4585,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
         renderer->presentClock = (PresentClock){0};
     }
     const bool tearing = !mailbox && !renderer->verticalSyncEnabled && renderer->tearingSupported;
-    const bool defer = mailbox && DeferWindowPresent(renderer);
+    const INT64 defer = mailbox ? DeferWindowPresent(renderer) : 0;
     UINT syncInterval = renderer->verticalSyncEnabled && visible ? 1u : 0u;
     HRESULT presentResult = defer ? S_OK : IDXGISwapChain3_Present(renderer->swapChain, syncInterval,
         tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -4582,6 +4639,8 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
         SwitchToThread();
     }
     renderer->frameRecording = false;
+    if (renderer->mailboxTimer)
+        renderer->pendingPresent = defer;
     renderer->captureValid = recordedCapture;
     return true;
 }
