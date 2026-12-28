@@ -885,6 +885,12 @@ static void InvalidGeometry(LaiueGraphicsDeviceV2 *device, LaiueGraphicsDeviceV2
     item.indexBuffer = stale;
     Reject(device, &item, "destroyed index handle remains invalid after slot reuse");
     item.indexBuffer = ib;
+    item.vertexBuffer = 0u;
+    Reject(device, &item, "indexed geometry requires a vertex buffer");
+    item.vertexBuffer = foreign;
+    Reject(device, &item, "a foreign vertex handle is rejected before slot lookup");
+    item.vertexBuffer = stale;
+    Reject(device, &item, "a stale vertex handle cannot reuse a live slot");
     item.vertexBuffer = replacement;
     Reject(device, &item, "index-only buffer cannot become a vertex buffer");
     item.vertexBuffer = vb;
@@ -1043,6 +1049,36 @@ static void DestroyRecordedResources(LaiueGraphicsDeviceV2 *device)
 }
 
 #if LAIUE_GRAPHICS_TEST_D3D12
+static void MixedUploadAndInstances(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHandle ib)
+{
+    Stage("a fresh mesh and two instance batches share a D3D12 frame slot");
+    // The batches alone fill the upload ring. The mesh also occupies its
+    // start, so the second batch cannot fit beside the first one.
+    enum
+    {
+        count = 32768
+    };
+    static LaiueGraphicsInstanceV2 placements[count];
+    _Static_assert(sizeof(placements) == (size_t)1024u * 1024u, "one D3D12 upload ring");
+    for (uint32_t i = 0u; i < count; ++i)
+        placements[i] = (LaiueGraphicsInstanceV2){.originRelative = {4.0f}, .scale = 1.0f};
+    placements[0].originRelative[0] = -0.625f;
+    placements[count - 1u].originRelative[0] = 0.375f;
+
+    const LaiueGraphicsHandle vb =
+        Buffer(device, LAIUE_GRAPHICS_BUFFER_USAGE_VERTEX, vertices, sizeof(vertices));
+    LaiueGraphicsDrawItemV2 item = Item(vb, ib, 0u, 0, 0.0f, -0.125f, 1.0f);
+    Begin(device);
+    Expect(device->submitInstances(device, &item, placements, 1u) != 0u, "first instance fits");
+    item.firstIndex = 6u;
+    Expect(device->submitInstances(device, &item, placements + 1, count - 1u) != 0u,
+           "the large batch can spill out of the occupied ring");
+    Capture(device, 2u);
+    ColorAt(-0.5f, -0.0625f, UINT32_C(0xff0000ff), "the mesh and first instance survive the spill");
+    ColorAt(0.5f, 0.0625f, UINT32_C(0xff00ff00), "the last spilled instance keeps its position");
+    device->destroyHandle(device, vb);
+}
+
 static void ReuseDescriptorSlots(LaiueGraphicsDeviceV2 *device)
 {
     Stage("D3D12 descriptors can fill, retire and refill");
@@ -1486,6 +1522,9 @@ LAIUE_TEST_ENTRY(GraphicsGeometryTestEntryPoint)
                    firstStats.geometryPoolUsedBytes <= UINT64_C(3) * 256u,
                "first indexed frame uploads only its original VB and two native IB resources");
         AlternatingRanges(device, vb, ia, ib);
+#if LAIUE_GRAPHICS_TEST_D3D12
+        MixedUploadAndInstances(device, ia);
+#endif
         LargeRawIndices(device, vb);
         PartialIndexUpload(device, vb, ib);
         WholeVertexUpload(device);
