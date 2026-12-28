@@ -411,6 +411,7 @@ if(LAIUE_NATIVE_MODS_ENABLED)
     if(TARGET laiue_window AND laiue_shared_modules)
         laiue_add_harness(laiue_window_frames_test WindowFramesTestEntryPoint
             window_frames_test.c BOOTSTRAP LIBRARIES $<$<PLATFORM_ID:Windows>:user32>
+            $<$<PLATFORM_ID:Windows>:comctl32>
             DEPENDS laiue_window
             TEST laiue.platform.window_frames TIMEOUT 30)
         set_tests_properties(laiue.platform.window_frames PROPERTIES SKIP_RETURN_CODE 125)

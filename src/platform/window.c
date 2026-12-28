@@ -1,4 +1,5 @@
 #include "platform/window.h"
+#include "platform/window_messages.h"
 #include "platform/efficiency_windows.h"
 
 #include <windows.h>
@@ -43,6 +44,7 @@ struct Window
     bool frameInvalidated;
     double frameDeferSeconds;
     HANDLE frameDeferTimer;
+    UINT beforeWait;
     bool unseen;                         // учтено в g_unseenWindowCount
     bool redrawPending;
     uint32_t modalDepth;                 // вложенность модальных циклов
@@ -643,6 +645,7 @@ Window* WindowCreate(const WindowConfiguration* configuration)
     const DWORD windowStyleExtended = WS_EX_APPWINDOW;
     AdjustWindowRectExForDpi(&windowRect, windowStyle, FALSE, windowStyleExtended, dpi);
 
+    window->beforeWait = RegisterWindowMessageW(LAIUE_BEFORE_FRAME_WAIT);
     window->handle = CreateWindowExW(
         windowStyleExtended,
         WINDOW_CLASS_NAME,
@@ -868,6 +871,12 @@ void WindowRunLoop(Window* window, FrameCallback onFrame, void* userData)
         // бы vsync и ограничивал режим без него.
         if (window->frameDeferred)
         {
+            // Let providers submit pending work and disarm idle timers before
+            // sleeping. A synchronous handler can repaint or close the window.
+            if (window->beforeWait != 0 && window->frameDeferSeconds != 0.0)
+                SendMessageW(window->handle, window->beforeWait, 0, 0);
+            if (window->handle == NULL)
+                break;
             // Синхронные WM_SIZE и WM_PAINT внутри кадра уже обработаны.
             // В очереди может не остаться сообщения, которое разбудило бы цикл.
             if (!window->frameInvalidated || (!window->resizePending && !window->redrawPending))

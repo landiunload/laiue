@@ -3,6 +3,7 @@
 #include "render/present_clock.h"
 #include "render/pipeline_cache.h"
 #include "platform/system.h"
+#include "platform/window_messages.h"
 #include "render/renderer_offscreen.h"
 
 #define COBJMACROS
@@ -10,6 +11,7 @@
 #include <commctrl.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include "render/d3d12_fence.h"
 
 #include "render/generated/d3d12/chunk_vs.h"
 #include "render/generated/d3d12/chunk_ps.h"
@@ -336,6 +338,7 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     char                       mailboxOption;
     bool                       mailboxAttached;
     bool                       mailboxTimer;
+    UINT                       beforeWait;
     INT64                      pendingPresent;
     PresentClock               presentClock;
     INT64                      lastPresent;
@@ -636,15 +639,8 @@ static bool WaitForGpu(Renderer *renderer)
         FAILED(ID3D12CommandQueue_Signal(renderer->commandQueue, renderer->fence, targetValue)))
         return false;
     renderer->lastSignaledFenceValue = targetValue;
-    UINT64 completedValue = ID3D12Fence_GetCompletedValue(renderer->fence);
-    if (completedValue == UINT64_MAX)
-        return false;
-    if (completedValue < targetValue &&
-        (FAILED(ID3D12Fence_SetEventOnCompletion(renderer->fence, targetValue,
-                                                 renderer->fenceEvent)) ||
-         WaitForSingleObject(renderer->fenceEvent, INFINITE) != WAIT_OBJECT_0))
-        return false;
-    if (FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
+    if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, targetValue, INFINITE, NULL) ||
+        FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
         return false;
     renderer->fenceValues[renderer->frameIndex]++;
     return true;
@@ -664,20 +660,11 @@ static bool MoveToNextFrame(Renderer *renderer, bool *outWaitedForFence)
 
     renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
 
-    const UINT64 completed = ID3D12Fence_GetCompletedValue(renderer->fence);
-    if (completed == UINT64_MAX)
+    if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent,
+                           renderer->fenceValues[renderer->frameIndex], INFINITE,
+                           outWaitedForFence) ||
+        (*outWaitedForFence && FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device))))
         return false;
-    if (completed < renderer->fenceValues[renderer->frameIndex])
-    {
-        if (FAILED(ID3D12Fence_SetEventOnCompletion(renderer->fence,
-                                                    renderer->fenceValues[renderer->frameIndex],
-                                                    renderer->fenceEvent)) ||
-            WaitForSingleObject(renderer->fenceEvent, INFINITE) != WAIT_OBJECT_0 ||
-            FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
-            return false;
-        *outWaitedForFence = true;
-    }
-
     renderer->fenceValues[renderer->frameIndex] = currentValue + 1;
     return true;
 }
@@ -2696,12 +2683,13 @@ static LRESULT CALLBACK MailboxProc(HWND window, UINT message, WPARAM wParam, LP
         renderer->mailboxTimer = false;
         renderer->pendingPresent = 0;
     }
-    if (message != WM_TIMER || wParam != id || !renderer->mailboxTimer)
+    const bool beforeWait = message != 0 && message == renderer->beforeWait;
+    if (!renderer->mailboxTimer || (!beforeWait && (message != WM_TIMER || wParam != id)))
         return DefSubclassProc(window, message, wParam, lParam);
 
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (renderer->pendingPresent != 0 &&
+    if (!beforeWait && renderer->pendingPresent != 0 &&
         !PresentClockIdle(renderer->pendingPresent, now.QuadPart, renderer->maxPresentGap / 10))
         return 0;
 
@@ -2712,11 +2700,16 @@ static LRESULT CALLBACK MailboxProc(HWND window, UINT message, WPARAM wParam, LP
         renderer->pendingPresent = 0;
         renderer->lastPresent = now.QuadPart;
         if (FAILED(IDXGISwapChain3_Present(renderer->swapChain, 0, 0)))
+        {
             renderer->frameFailed = true;
+            // Let the owner observe device loss even on an indefinite wait.
+            if (beforeWait)
+                PostMessageW(window, WM_NULL, 0, 0);
+        }
         else
             renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
     }
-    return 0;
+    return beforeWait ? DefSubclassProc(window, message, wParam, lParam) : 0;
 }
 
 void RendererDestroy_D3D12(Renderer* renderer)
@@ -4442,8 +4435,12 @@ static INT64 DeferWindowPresent(Renderer *renderer)
         // renders elsewhere or the timer is unavailable, submit immediately.
         if (!renderer->mailboxAttached &&
             GetWindowThreadProcessId(renderer->window, NULL) == GetCurrentThreadId())
-            renderer->mailboxAttached = SetWindowSubclass(renderer->window, MailboxProc,
-                (UINT_PTR)renderer, (DWORD_PTR)renderer) != 0;
+        {
+            renderer->beforeWait = RegisterWindowMessageW(LAIUE_BEFORE_FRAME_WAIT);
+            renderer->mailboxAttached =
+                SetWindowSubclass(renderer->window, MailboxProc, (UINT_PTR)renderer,
+                                  (DWORD_PTR)renderer) != 0;
+        }
         if (renderer->mailboxAttached && !renderer->mailboxTimer)
             renderer->mailboxTimer = SetTimer(renderer->window, (UINT_PTR)renderer,
                 USER_TIMER_MINIMUM, NULL) != 0;
@@ -4709,20 +4706,10 @@ bool RendererCaptureFrame_D3D12(Renderer *renderer, void *outPixels, uint32_t ca
         required > UINTPTR_MAX - (uintptr_t)outPixels || renderer->captureFenceValue == 0u ||
         renderer->captureFenceValue == UINT64_MAX)
         return false;
-    UINT64 completed = ID3D12Fence_GetCompletedValue(renderer->fence);
-    if (completed == UINT64_MAX || FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
-        return false;
-    if (completed < renderer->captureFenceValue)
-    {
-        if (FAILED(ID3D12Fence_SetEventOnCompletion(renderer->fence, renderer->captureFenceValue,
-                                                    renderer->fenceEvent)) ||
-            WaitForSingleObject(renderer->fenceEvent, 5000u) != WAIT_OBJECT_0)
-            return false;
-        completed = ID3D12Fence_GetCompletedValue(renderer->fence);
-        if (completed == UINT64_MAX || completed < renderer->captureFenceValue)
-            return false;
-    }
-    if (FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
+    if (FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)) ||
+        !WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, renderer->captureFenceValue,
+                           5000u, NULL) ||
+        FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
         return false;
     const D3D12_RANGE readRange = {.Begin = 0u, .End = (SIZE_T)renderer->captureReadbackBytes};
     uint8_t *mapped = NULL;

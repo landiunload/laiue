@@ -11,6 +11,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <commctrl.h>
+#include "platform/window_messages.h"
 
 #define WINDOW_MODULE_NAME L"laiue_window.dll"
 #elif defined(__APPLE__)
@@ -36,6 +38,7 @@ typedef enum Stage
 #if defined(_WIN32)
     STAGE_RESIZED,
     STAGE_REPAINTED,
+    STAGE_BEFORE_WAIT,
 #endif
     STAGE_CLOSE_WHILE_DEFERRED,
     STAGE_DONE,
@@ -83,6 +86,23 @@ static bool Join(wchar_t output[LAIUE_PLATFORM_PATH_CAPACITY], const wchar_t *ro
     output[index] = L'\0';
     return true;
 }
+
+#if defined(_WIN32)
+// Stand in for a provider finishing work when the application stops drawing.
+static bool notified;
+static LRESULT CALLBACK BeforeWait(HWND handle, UINT message, WPARAM wParam, LPARAM lParam,
+                                   UINT_PTR id, DWORD_PTR data)
+{
+    if (message == (UINT)data)
+    {
+        notified = true;
+        RemoveWindowSubclass(handle, BeforeWait, id);
+        SendMessageW(handle, WM_PAINT, 0, 0);
+        return 0;
+    }
+    return DefSubclassProc(handle, message, wParam, lParam);
+}
+#endif
 
 static uint32_t WakeAfterDelay(void *context)
 {
@@ -151,7 +171,19 @@ static void Frame(void *context)
         windows->deferNextFrame(run->window, -1.0);
         return;
     case STAGE_REPAINTED:
+    {
         Expect(windows->consumeRedraw(run->window), "a paint during a frame wakes the loop");
+        const UINT message = RegisterWindowMessageW(LAIUE_BEFORE_FRAME_WAIT);
+        Expect(message && SetWindowSubclass(windows->getNativeHandle(run->window), BeforeWait, 1u,
+                                            message),
+               "a provider can observe deferred waits");
+        run->stage = STAGE_BEFORE_WAIT;
+        windows->deferNextFrame(run->window, -1.0);
+        return;
+    }
+    case STAGE_BEFORE_WAIT:
+        Expect(notified && windows->consumeRedraw(run->window),
+               "providers finish before sleep and can invalidate the window");
 #endif
         run->stage = STAGE_CLOSE_WHILE_DEFERRED;
         // Без единого события этот кадр идёт только по сроку.
