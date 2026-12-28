@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include "render/d3d12_fence.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -93,6 +94,28 @@ static ID3D12Device5 *ModuleDevice(void)
     return device;
 }
 
+static void CheckLateFenceSignal(ID3D12Device5 *device)
+{
+    ID3D12Fence *fence = NULL;
+    HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Expect(event != NULL && SUCCEEDED(ID3D12Device5_CreateFence(device, 0, D3D12_FENCE_FLAG_NONE,
+                                                                &IID_ID3D12Fence, (void **)&fence)),
+           "a separate fence and auto-reset event are available");
+    Expect(!WaitForD3D12Fence(fence, event, 1, 0, NULL), "capture times out");
+    // Observe and restore the late signal to force the race without relying on scheduling.
+    Expect(SUCCEEDED(ID3D12Fence_Signal(fence, 1)) &&
+               WaitForSingleObject(event, 1000) == WAIT_OBJECT_0 && SetEvent(event),
+           "the timed-out registration still signals");
+    bool waited = false;
+    Expect(!WaitForD3D12Fence(fence, event, 2, 0, &waited) && waited,
+           "a late capture signal cannot release another allocator");
+    Expect(SUCCEEDED(ID3D12Fence_Signal(fence, 2)) &&
+               WaitForD3D12Fence(fence, event, 2, INFINITE, &waited) && !waited,
+           "a completed target requires no wait");
+    ID3D12Fence_Release(fence);
+    CloseHandle(event);
+}
+
 static bool Lost(LaiueGraphicsDeviceV2 *device)
 {
     LaiueGraphicsDiagnosticsV2 diagnostics = {.structSize = sizeof(diagnostics)};
@@ -118,7 +141,7 @@ static void FinishFrame(LaiueGraphicsDeviceV2 *device)
 {
     static uint8_t pixels[FRAME_BYTES];
     LaiueGraphicsFrameReadbackV2 capture = {
-        .structSize = sizeof(capture), .pixels = pixels, .capacityBytes = FRAME_BYTES};
+        .structSize = sizeof(capture), .pixels = pixels, .capacityBytes = sizeof(pixels)};
     if (device->structSize >= LAIUE_GRAPHICS_DEVICE_V2_READBACK_REQUEST_SIZE &&
         device->requestFrameReadback != NULL)
         Expect(device->requestFrameReadback(device) != 0u, "capture requested before recording");
@@ -178,6 +201,7 @@ LAIUE_TEST_ENTRY(GraphicsDeviceLostTestEntryPoint)
         LaiueTestRuntimeWrite("This system cannot remove a device; skipping\n");
         LaiueTestRuntimeExit(SKIP_EXIT_CODE);
     }
+    CheckLateFenceSignal(native);
     ID3D12Device5_RemoveDevice(native);
     ID3D12Device5_Release(native);
     if (!Lost(device) && DrawsOn(device))
