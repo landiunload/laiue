@@ -1,6 +1,7 @@
 #include "render/graphics_service.h"
 #include "render/content_provider.h"
 #include "render/chunk_geometry.h"
+#include "render/renderer_internal.h"
 #include "render/renderer_offscreen.h"
 #include "graphics/graphics_device_service.h"
 
@@ -48,7 +49,11 @@ typedef struct LaiueGraphicsDeviceState
     const LaiueModuleHostV1 *host;
     Renderer *renderer;
     uint32_t handleNamespace;
-    uint32_t generations[DEVICE_HANDLE_CAPACITY];
+    uint32_t handleCount;
+    uint32_t freeCount;
+    uint64_t cpuShadowBytes;
+    uint16_t generations[DEVICE_HANDLE_CAPACITY];
+    uint16_t freeSlots[DEVICE_HANDLE_CAPACITY];
     uint64_t sizes[DEVICE_HANDLE_CAPACITY];
     uint32_t usageFlags[DEVICE_HANDLE_CAPACITY];
     LaiueGraphicsTextureDescV1 textures[DEVICE_HANDLE_CAPACITY];
@@ -61,7 +66,6 @@ typedef struct LaiueGraphicsDeviceState
     void *backendResources[DEVICE_HANDLE_CAPACITY];
     RendererMesh *meshes[DEVICE_HANDLE_CAPACITY];
     uint8_t kinds[DEVICE_HANDLE_CAPACITY];
-    uint8_t live[DEVICE_HANDLE_CAPACITY];
     /* destroyHandle came while the resource was in use; see
      * DeviceDestroyHandle. frameReleaseCount counts the textures and
      * samplers among them, released when the frame ends. */
@@ -124,23 +128,23 @@ static uint32_t DeviceAllocateHandle(LaiueGraphicsDeviceState *state,
                                      uint8_t kind, uint64_t size,
                                      LaiueGraphicsHandle *outHandle)
 {
-    if (state == NULL || outHandle == NULL || kind == 0u)
+    if (state == NULL || outHandle == NULL || kind == 0u ||
+        state->handleCount == DEVICE_HANDLE_CAPACITY)
         return 0u;
-    for (uint32_t index = 0u; index < DEVICE_HANDLE_CAPACITY; ++index)
-        if (state->live[index] == 0u)
-        {
-            uint32_t generation = (state->generations[index] + 1u) & UINT32_C(0xffff);
-            if (generation == 0u)
-                generation = 1u;
-            state->generations[index] = generation;
-            state->sizes[index] = size;
-            state->kinds[index] = kind;
-            state->live[index] = 1u;
-            *outHandle = ((uint64_t)state->handleNamespace << 32u) |
-                         ((uint64_t)generation << 16u) | (uint64_t)(index + 1u);
-            return 1u;
-        }
-    return 0u;
+    // Issued slots form a dense prefix of handleCount + freeCount entries.
+    // Reuse a hole before extending it. Kind zero marks an unoccupied slot.
+    const uint32_t index =
+        state->freeCount != 0u ? state->freeSlots[--state->freeCount] : state->handleCount;
+    ++state->handleCount;
+    uint16_t generation = (uint16_t)(state->generations[index] + 1u);
+    if (generation == 0u)
+        generation = 1u;
+    state->generations[index] = generation;
+    state->sizes[index] = size;
+    state->kinds[index] = kind;
+    *outHandle = ((uint64_t)state->handleNamespace << 32u) | ((uint64_t)generation << 16u) |
+                 (uint64_t)(index + 1u);
+    return 1u;
 }
 
 static uint32_t DeviceHandleIsLive(const LaiueGraphicsDeviceState *state,
@@ -151,8 +155,7 @@ static uint32_t DeviceHandleIsLive(const LaiueGraphicsDeviceState *state,
     return state != NULL && state->handleNamespace != 0u &&
                    DeviceHandleNamespace(handle) == state->handleNamespace && index != 0u &&
                    index <= DEVICE_HANDLE_CAPACITY && generation != 0u &&
-                   state->live[index - 1u] != 0u &&
-                   (state->generations[index - 1u] & UINT32_C(0xffff)) == generation &&
+                   state->kinds[index - 1u] != 0u && state->generations[index - 1u] == generation &&
                    (expectedKind == 0u || state->kinds[index - 1u] == expectedKind)
                ? 1u
                : 0u;
@@ -180,6 +183,7 @@ static uint32_t DeviceUploadBuffer(LaiueGraphicsDeviceV1 *,
 static uint32_t DeviceUploadTexture(LaiueGraphicsDeviceV1 *,
                                     const LaiueGraphicsTextureUploadV1 *);
 static void DeviceDestroyHandle(LaiueGraphicsDeviceV1 *, LaiueGraphicsHandle);
+static void DeviceReleaseSlot(LaiueGraphicsDeviceState *state, uint32_t index);
 static uint32_t DeviceBeginFrame(LaiueGraphicsDeviceV1 *, uint32_t, uint32_t);
 static uint32_t DeviceSubmit(LaiueGraphicsDeviceV1 *,
                              const LaiueGraphicsDrawItemV1 *, uint32_t);
@@ -258,6 +262,18 @@ static void DeviceFree(const LaiueGraphicsDeviceState *state, void *memory)
         state->host->free(state->host->context, memory);
     else
         PlatformFree(memory);
+}
+
+static bool DeviceAllocateShadow(LaiueGraphicsDeviceState *state, uint32_t index, bool clear)
+{
+    const uint64_t size = state->sizes[index];
+    if (size > UINT64_MAX - state->cpuShadowBytes)
+        return false;
+    state->storage[index] = DeviceAllocate(state, (size_t)size, clear);
+    if (state->storage[index] == NULL)
+        return false;
+    state->cpuShadowBytes += size;
+    return true;
 }
 
 static bool DeviceBufferIsGeneric(const LaiueGraphicsDeviceState *state,
@@ -508,7 +524,8 @@ static void DeviceDestroy(LaiueGraphicsDeviceV1 *device)
         (LaiueGraphicsDeviceState *)device->context;
     if (state == NULL)
         return;
-    for (uint32_t index = 0u; index < DEVICE_HANDLE_CAPACITY; ++index)
+    const uint32_t issued = state->handleCount + state->freeCount;
+    for (uint32_t index = 0u; index < issued; ++index)
     {
         if (state->meshes[index] != NULL)
             RendererDestroyMesh(state->renderer, state->meshes[index]);
@@ -591,14 +608,12 @@ static uint32_t DeviceCreateBuffer(LaiueGraphicsDeviceV1 *device,
      * a draw validates its range against them. */
     const bool indices = (description->usageFlags & LAIUE_GRAPHICS_BUFFER_USAGE_INDEX) != 0u;
     const bool copied = indices || geometryFlags == 0u;
-    if (copied)
-        state->storage[index] = DeviceAllocate(state, (size_t)description->sizeBytes, true);
-    if (indices)
+    const bool ready = !copied || DeviceAllocateShadow(state, index, true);
+    if (indices && ready)
         state->backendResources[index] = DeviceAllocate(state, sizeof(DeviceIndexState), true);
-    if ((copied && state->storage[index] == NULL) ||
-        (indices && state->backendResources[index] == NULL))
+    if (!ready || (indices && state->backendResources[index] == NULL))
     {
-        DeviceDestroyHandle(device, *outBuffer);
+        DeviceReleaseSlot(state, index);
         *outBuffer = 0u;
         return 0u;
     }
@@ -627,7 +642,8 @@ static uint32_t DeviceCreateTexture(LaiueGraphicsDeviceV1 *device,
         description->mipLevels, description->format);
     if (backendTexture == NULL)
     {
-        DeviceDestroyHandle(device, *outTexture);
+        // An unpublished slot has no recorded draws and must not wait for endFrame.
+        DeviceReleaseSlot(state, index);
         *outTexture = 0u;
         return 0u;
     }
@@ -656,7 +672,7 @@ static uint32_t DeviceCreateSampler(LaiueGraphicsDeviceV1 *device,
         description->addressModeU, description->addressModeV, description->addressModeW);
     if (backendSampler == NULL)
     {
-        DeviceDestroyHandle(device, *outSampler);
+        DeviceReleaseSlot(state, index);
         *outSampler = 0u;
         return 0u;
     }
@@ -709,10 +725,10 @@ static uint32_t DeviceCreateShader(LaiueGraphicsDeviceV1 *device,
                               outShader))
         return 0u;
     const uint32_t index = DeviceHandleSlot(*outShader) - 1u;
-    state->storage[index] = DeviceAllocate(state, (size_t)description->codeSizeBytes, false);
-    if (state->storage[index] == NULL)
+    if (!DeviceAllocateShadow(state, index, false))
     {
-        DeviceDestroyHandle(device, *outShader);
+        DeviceReleaseSlot(state, index);
+        *outShader = 0u;
         return 0u;
     }
     memcpy(state->storage[index], description->code, (size_t)description->codeSizeBytes);
@@ -840,8 +856,6 @@ static uint32_t DeviceUploadTexture(LaiueGraphicsDeviceV1 *device,
                : 0u;
 }
 
-static void DeviceReleaseSlot(LaiueGraphicsDeviceState *state, uint32_t index);
-
 /* Draws recorded in the current frame may reference these through their
  * descriptors. */
 static bool DeviceKindIsFrameBound(uint8_t kind)
@@ -926,9 +940,14 @@ static void DeviceReleaseSlot(LaiueGraphicsDeviceState *state, uint32_t index)
         DeviceFree(state, indices);
     }
     state->backendResources[index] = NULL;
-    DeviceFree(state, state->storage[index]);
-    state->storage[index] = NULL;
-    state->live[index] = 0u;
+    if (state->storage[index] != NULL)
+    {
+        state->cpuShadowBytes -= state->sizes[index];
+        DeviceFree(state, state->storage[index]);
+        state->storage[index] = NULL;
+    }
+    --state->handleCount;
+    state->freeSlots[state->freeCount++] = (uint16_t)index;
     state->sizes[index] = 0u;
     state->usageFlags[index] = 0u;
     memset(&state->textures[index], 0, sizeof(state->textures[index]));
@@ -1571,6 +1590,15 @@ static uint32_t DeviceV2GetDiagnostics(LaiueGraphicsDeviceV2 *device,
         RendererStats stats = {0};
         RendererGetStats(state->renderer, &stats);
         result.flags |= LAIUE_GRAPHICS_DIAGNOSTICS_FRAME_VALID;
+        const RendererHeader *header = (const RendererHeader *)state->renderer;
+        if (header->backend == RENDERER_BACKEND_D3D12)
+        {
+            result.flags |= LAIUE_GRAPHICS_DIAGNOSTICS_PACING_VALID;
+            if (header->slotWaited)
+                result.flags |= LAIUE_GRAPHICS_DIAGNOSTICS_SLOT_WAITED;
+            if (header->presentDeferred)
+                result.flags |= LAIUE_GRAPHICS_DIAGNOSTICS_PRESENT_DEFERRED;
+        }
         result.frameIndex = state->completedFrameIndex;
         result.drawCalls = stats.drawCalls;
         result.drawnQuads = stats.drawnQuads;
@@ -1599,21 +1627,8 @@ static uint32_t DeviceV2GetDiagnostics(LaiueGraphicsDeviceV2 *device,
             result.gpuDurationNanoseconds = timing.durationNanoseconds;
         }
     }
-    for (uint32_t index = 0u; index < DEVICE_HANDLE_CAPACITY; ++index)
-        if (state->live[index] != 0u)
-        {
-            ++result.resourceHandleCount;
-            if (state->storage[index] != NULL)
-            {
-                if (state->sizes[index] > UINT64_MAX - result.cpuShadowBytes)
-                {
-                    *outDiagnostics =
-                        (LaiueGraphicsDiagnosticsV2){.structSize = sizeof(*outDiagnostics)};
-                    return 0u;
-                }
-                result.cpuShadowBytes += state->sizes[index];
-            }
-        }
+    result.resourceHandleCount = state->handleCount;
+    result.cpuShadowBytes = state->cpuShadowBytes;
     *outDiagnostics = result;
     return 1u;
 }
