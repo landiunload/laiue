@@ -321,7 +321,7 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     ID3D12DescriptorHeap*      depthStencilViewHeap;
     ID3D12Fence*               fence;
     HANDLE                     fenceEvent;
-    UINT64                     fenceValues[FRAME_COUNT];
+    UINT64 slotFences[FRAME_COUNT];
     UINT64                     lastSignaledFenceValue;
     ID3D12QueryHeap*            gpuTimingQueryHeap;
     ID3D12Resource*             gpuTimingReadback;
@@ -645,37 +645,48 @@ static void SetRootSignatureCached(Renderer *renderer, ID3D12RootSignature *root
 
 static bool WaitForGpu(Renderer *renderer)
 {
-    UINT64 targetValue = renderer->fenceValues[renderer->frameIndex];
-    if (targetValue == UINT64_MAX ||
-        FAILED(ID3D12CommandQueue_Signal(renderer->commandQueue, renderer->fence, targetValue)))
+    if (!SignalD3D12Fence(renderer->commandQueue, renderer->fence,
+                          &renderer->lastSignaledFenceValue))
         return false;
-    renderer->lastSignaledFenceValue = targetValue;
-    if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, targetValue, INFINITE, NULL) ||
-        FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)))
-        return false;
-    renderer->fenceValues[renderer->frameIndex]++;
-    return true;
+    const UINT64 target = renderer->lastSignaledFenceValue;
+    if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, target, INFINITE, NULL))
+    {
+        // A live device may have failed to register the event. Use a
+        // synchronous drain only for this already submitted target.
+        if (FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device)) ||
+            FAILED(ID3D12Fence_SetEventOnCompletion(renderer->fence, target, NULL)) ||
+            ID3D12Fence_GetCompletedValue(renderer->fence) < target)
+            return false;
+    }
+    return SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device));
+}
+
+static UINT64 ResourceFence(const Renderer *renderer)
+{
+    // A failed submission may have reached the queue without a signal.
+    // Keep its resources until a full drain or device teardown.
+    const bool pending = renderer->frameRecording || renderer->frameFailed;
+    return renderer->lastSignaledFenceValue + (pending ? 1u : 0u);
 }
 
 static bool MoveToNextFrame(Renderer *renderer, bool presented, bool *waited)
 {
-    UINT64 currentValue = renderer->fenceValues[renderer->frameIndex];
-    if (currentValue == UINT64_MAX ||
-        FAILED(ID3D12CommandQueue_Signal(renderer->commandQueue, renderer->fence, currentValue)))
+    if (!SignalD3D12Fence(renderer->commandQueue, renderer->fence,
+                          &renderer->lastSignaledFenceValue))
         return false;
-    renderer->lastSignaledFenceValue = currentValue;
+    renderer->slotFences[renderer->frameIndex] = renderer->lastSignaledFenceValue;
     // A mailbox replacement reuses the writable back buffer, but not the
     // allocator or upload memory of an in-flight command list.
-    renderer->frameIndex = (renderer->frameIndex + 1u) % FRAME_COUNT;
+    const UINT next = (renderer->frameIndex + 1u) % FRAME_COUNT;
 
     if (presented)
         renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
 
-    if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent,
-                           renderer->fenceValues[renderer->frameIndex], INFINITE, waited) ||
+    if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, renderer->slotFences[next],
+                           INFINITE, waited) ||
         (*waited && FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device))))
         return false;
-    renderer->fenceValues[renderer->frameIndex] = currentValue + 1;
+    renderer->frameIndex = next;
     return true;
 }
 
@@ -990,7 +1001,7 @@ static void DeferResourceRelease(Renderer* renderer, ID3D12Resource* resource)
     uint32_t slot = (renderer->deferredResourceHead + renderer->deferredResourceCount) %
                     DEFERRED_RESOURCE_CAPACITY;
     renderer->deferredResources[slot].resource = resource;
-    renderer->deferredResources[slot].safeFenceValue = renderer->fenceValues[renderer->frameIndex];
+    renderer->deferredResources[slot].safeFenceValue = ResourceFence(renderer);
     renderer->deferredResourceCount++;
 }
 
@@ -1134,9 +1145,7 @@ static void FreeDynamicSamplerSlot(Renderer *renderer, uint32_t slot)
     const uint32_t tail =
         (renderer->dynamicSamplerHead + renderer->dynamicSamplerFreeCount) % SAMPLER_SLOT_COUNT;
     renderer->dynamicSamplerFree[tail] = slot;
-    renderer->dynamicSamplerReady[tail] = renderer->frameRecording
-                                              ? renderer->fenceValues[renderer->frameIndex]
-                                              : renderer->lastSignaledFenceValue;
+    renderer->dynamicSamplerReady[tail] = ResourceFence(renderer);
     ++renderer->dynamicSamplerFreeCount;
 }
 
@@ -1909,7 +1918,8 @@ static bool EnsureCubeResources(Renderer* renderer, uint32_t resolution)
         return true;
     }
 
-    WaitForGpu(renderer);
+    if (!WaitForGpu(renderer))
+        return false;
     DrainDeferredReleases(renderer, true);
 
     if (renderer->cubeColor != NULL)
@@ -2465,10 +2475,9 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
         RendererDestroy_D3D12(renderer);
         return NULL;
     }
-    ID3D12GraphicsCommandList_Close(renderer->commandList);
-
-    if (FAILED(ID3D12Device_CreateFence(renderer->device, 0, D3D12_FENCE_FLAG_NONE,
-        &IID_ID3D12Fence, (void**)&renderer->fence)))
+    if (FAILED(ID3D12GraphicsCommandList_Close(renderer->commandList)) ||
+        FAILED(ID3D12Device_CreateFence(renderer->device, 0, D3D12_FENCE_FLAG_NONE,
+                                        &IID_ID3D12Fence, (void **)&renderer->fence)))
     {
         RendererDestroy_D3D12(renderer);
         return NULL;
@@ -2531,21 +2540,14 @@ Renderer* RendererCreate_D3D12(void* windowHandle, int32_t width, int32_t height
     renderer->scissorRect.right = width;
     renderer->scissorRect.bottom = height;
 
-    WaitForGpu(renderer);
-
     return renderer;
 }
 
-void RendererReleaseWorld_D3D12(Renderer* renderer)
+// The owner has drained the queue or is tearing down the entire device.
+static void ReleaseWorldResources(Renderer *renderer)
 {
-    if (renderer == NULL) return;
-    if (renderer->commandQueue != NULL && renderer->fence != NULL
-        && renderer->fenceEvent != NULL)
-    {
-        WaitForGpu(renderer);
+    if (renderer->fence != NULL)
         DrainDeferredReleases(renderer, true);
-    }
-
     renderer->pendingUploadCount = 0;
     for (UINT i = 0; i < FRAME_COUNT; ++i)
         ReleaseStagingOverflow(renderer, i);
@@ -2582,7 +2584,10 @@ void RendererReleaseWorld_D3D12(Renderer* renderer)
     ReleaseInstancePool(renderer);
 
     if (renderer->genericFallbackTexture != NULL)
+    {
         RendererDestroyTexture_D3D12(renderer, renderer->genericFallbackTexture);
+        DrainRetiredTextures(renderer, UINT64_MAX);
+    }
     renderer->genericFallbackTexture = NULL;
 
     if (renderer->blockTextureUpload != NULL)
@@ -2638,7 +2643,18 @@ void RendererReleaseWorld_D3D12(Renderer* renderer)
     renderer->depthBuffer = NULL;
     renderer->depthStencilViewHeap = NULL;
     renderer->worldReady = false;
-    renderer->frameFailed = false;
+}
+
+void RendererReleaseWorld_D3D12(Renderer *renderer)
+{
+    if (renderer == NULL || renderer->frameRecording)
+        return;
+    if (!WaitForGpu(renderer))
+    {
+        renderer->frameFailed = true;
+        return;
+    }
+    ReleaseWorldResources(renderer);
 }
 
 static bool EnsureGenericFallbackTexture_D3D12(Renderer *renderer)
@@ -2664,9 +2680,11 @@ static bool EnsureGenericFallbackTexture_D3D12(Renderer *renderer)
 
 bool RendererPrepareWorldFrom_D3D12(Renderer *renderer, LaiueContentCatalog *catalog)
 {
-    if (renderer == NULL)
+    if (renderer == NULL || renderer->frameFailed)
         return false;
     if (renderer->worldReady) return true;
+    if (renderer->frameRecording)
+        return false;
 
     D3D12_DESCRIPTOR_HEAP_DESC cubeRtvHeapDescription = {
         .Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
@@ -2781,53 +2799,25 @@ void RendererDestroy_D3D12(Renderer* renderer)
             (void)RendererSavePipelineCache_D3D12(renderer);
     }
 
-    if (renderer->fence != NULL)
-    {
-        DrainDeferredReleases(renderer, true);
-    }
-
     if (renderer->captureReadback != NULL)
     {
         ID3D12Resource_Release(renderer->captureReadback);
         renderer->captureReadback = NULL;
     }
 
-    RendererReleaseWorld_D3D12(renderer);
+    ReleaseWorldResources(renderer);
     ReleaseStagingChain(&renderer->textureStaging);
     if (renderer->pendingUploads != NULL)
         HeapFree(GetProcessHeap(), 0, renderer->pendingUploads);
 
-    for (uint32_t i = 0; i < renderer->poolBlockCount; ++i)
-    {
-        if (renderer->poolBlocks[i].buffer != NULL) ID3D12Resource_Release(renderer->poolBlocks[i].buffer);
-        if (renderer->poolBlocks[i].freeRanges != NULL) HeapFree(GetProcessHeap(), 0, renderer->poolBlocks[i].freeRanges);
-    }
-
-    if (renderer->blockTextureUpload != NULL) ID3D12Resource_Release(renderer->blockTextureUpload);
-    if (renderer->blockTexture != NULL) ID3D12Resource_Release(renderer->blockTexture);
-    if (renderer->blockNormalUpload != NULL) ID3D12Resource_Release(renderer->blockNormalUpload);
-    if (renderer->blockNormalTexture != NULL) ID3D12Resource_Release(renderer->blockNormalTexture);
     if (renderer->srvHeap != NULL) ID3D12DescriptorHeap_Release(renderer->srvHeap);
     if (renderer->samplerHeap != NULL) ID3D12DescriptorHeap_Release(renderer->samplerHeap);
-
-    if (renderer->cubeColor != NULL) ID3D12Resource_Release(renderer->cubeColor);
-    if (renderer->cubeDepth != NULL) ID3D12Resource_Release(renderer->cubeDepth);
-    if (renderer->cubeRtvHeap != NULL) ID3D12DescriptorHeap_Release(renderer->cubeRtvHeap);
-    if (renderer->cubeDsvHeap != NULL) ID3D12DescriptorHeap_Release(renderer->cubeDsvHeap);
-    if (renderer->resolvePipelineState != NULL) ID3D12PipelineState_Release(renderer->resolvePipelineState);
-    if (renderer->resolveRootSignature != NULL) ID3D12RootSignature_Release(renderer->resolveRootSignature);
 
     for (UINT i = 0; i < FRAME_COUNT; ++i)
     {
         if (renderer->uiQuadBuffers[i] != NULL)
         {
             ID3D12Resource_Release(renderer->uiQuadBuffers[i]);
-        }
-        if (renderer->meshUploadBuffers[i] != NULL)
-        {
-            if (renderer->meshUploadMapped[i] != NULL)
-                ID3D12Resource_Unmap(renderer->meshUploadBuffers[i], 0, NULL);
-            ID3D12Resource_Release(renderer->meshUploadBuffers[i]);
         }
     }
     if (renderer->fontTextureUpload != NULL) ID3D12Resource_Release(renderer->fontTextureUpload);
@@ -2849,10 +2839,6 @@ void RendererDestroy_D3D12(Renderer* renderer)
         if (renderer->commandAllocators[i] != NULL) ID3D12CommandAllocator_Release(renderer->commandAllocators[i]);
     }
 
-    if (renderer->pipelineState != NULL) ID3D12PipelineState_Release(renderer->pipelineState);
-    if (renderer->rootSignature != NULL) ID3D12RootSignature_Release(renderer->rootSignature);
-    if (renderer->depthBuffer != NULL) ID3D12Resource_Release(renderer->depthBuffer);
-    if (renderer->depthStencilViewHeap != NULL) ID3D12DescriptorHeap_Release(renderer->depthStencilViewHeap);
     if (renderer->renderTargetViewHeap != NULL) ID3D12DescriptorHeap_Release(renderer->renderTargetViewHeap);
     if (renderer->commandList != NULL) ID3D12GraphicsCommandList_Release(renderer->commandList);
     ReleaseGpuTimingResources(renderer);
@@ -3491,9 +3477,7 @@ void RendererDestroyTexture_D3D12(Renderer *renderer, RendererTexture *texture)
             if (renderer->pendingTextures[i].texture != texture)
                 renderer->pendingTextures[kept++] = renderer->pendingTextures[i];
         renderer->pendingTextureCount = kept;
-        const UINT64 safeFenceValue = renderer->frameRecording
-                                          ? renderer->fenceValues[renderer->frameIndex]
-                                          : renderer->lastSignaledFenceValue;
+        const UINT64 safeFenceValue = ResourceFence(renderer);
         if (renderer->fence != NULL &&
             safeFenceValue > ID3D12Fence_GetCompletedValue(renderer->fence))
         {
@@ -3555,9 +3539,7 @@ static void DestroyGeometryAllocation(Renderer *renderer, GeometryAllocation *al
 
     if (renderer->deferredRangeCount == DEFERRED_RELEASE_CAPACITY)
         DrainDeferredReleases(renderer, false);
-    const UINT64 safeFenceValue = renderer->frameRecording
-                                      ? renderer->fenceValues[renderer->frameIndex]
-                                      : renderer->lastSignaledFenceValue;
+    const UINT64 safeFenceValue = ResourceFence(renderer);
     if (renderer->deferredRangeCount == DEFERRED_RELEASE_CAPACITY)
     {
         allocation->safeFenceValue = safeFenceValue;
@@ -3983,9 +3965,10 @@ static bool FlushUploads(Renderer *renderer)
 {
     if (renderer->pendingUploadCount != 0u || renderer->pendingTextureCount != 0u)
     {
-        if (!WaitForGpu(renderer) ||
-            FAILED(ID3D12CommandAllocator_Reset(
-                renderer->commandAllocators[renderer->frameIndex])) ||
+        // MoveToNextFrame already waited for this allocator. Each flush
+        // below also waits before reusing its staging memory.
+        if (FAILED(
+                ID3D12CommandAllocator_Reset(renderer->commandAllocators[renderer->frameIndex])) ||
             FAILED(ID3D12GraphicsCommandList_Reset(
                 renderer->commandList, renderer->commandAllocators[renderer->frameIndex], NULL)))
             return false;
@@ -3998,11 +3981,17 @@ static bool FlushUploads(Renderer *renderer)
         RecordPendingUploads(renderer);
         RecordTextureUploads(renderer);
         if (FAILED(ID3D12GraphicsCommandList_Close(renderer->commandList)))
+        {
+            renderer->frameFailed = true;
             return false;
+        }
         ID3D12CommandList *commandLists[1] = {(ID3D12CommandList *)renderer->commandList};
         ID3D12CommandQueue_ExecuteCommandLists(renderer->commandQueue, 1u, commandLists);
         if (!WaitForGpu(renderer))
+        {
+            renderer->frameFailed = true;
             return false;
+        }
     }
     ReleaseStagingChain(&renderer->textureStaging);
     renderer->textureStagingBytes = 0u;
@@ -4038,8 +4027,7 @@ static bool RebuildFrameTargets(Renderer *renderer, int32_t width, int32_t heigh
     renderer->lastPresent = 0;
     renderer->presentClock = (PresentClock){0};
 
-    // ResizeBuffers resets the target index, not the command ring. WaitForGpu
-    // completed every other slot. Only the recording slot owns the next signal.
+    // ResizeBuffers resets the target index. WaitForGpu completed all slots.
     renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
 
     if (!CreateBackBufferViews(renderer) ||
@@ -4686,19 +4674,6 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
         return false;
     }
 
-    if (hasGpuTimingSample
-        && renderer->gpuTimingNextFrameIndex != UINT64_MAX)
-    {
-        renderer->gpuTimingFrameIndices[submittedSlot] =
-            ++renderer->gpuTimingNextFrameIndex;
-        renderer->gpuTimingFenceValues[submittedSlot] =
-            renderer->fenceValues[submittedSlot];
-        renderer->gpuTimingPending[submittedSlot] = true;
-    }
-
-    renderer->lastStats = renderer->currentStats;
-    renderer->captureFenceValue = renderer->fenceValues[submittedSlot];
-
     bool waited;
     if (!MoveToNextFrame(renderer, !defer, &waited))
     {
@@ -4707,6 +4682,18 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
         renderer->gpuTimingPending[submittedSlot] = false;
         return false;
     }
+
+    if (hasGpuTimingSample
+        && renderer->gpuTimingNextFrameIndex != UINT64_MAX)
+    {
+        renderer->gpuTimingFrameIndices[submittedSlot] =
+            ++renderer->gpuTimingNextFrameIndex;
+        renderer->gpuTimingFenceValues[submittedSlot] = renderer->slotFences[submittedSlot];
+        renderer->gpuTimingPending[submittedSlot] = true;
+    }
+
+    renderer->lastStats = renderer->currentStats;
+    renderer->captureFenceValue = renderer->slotFences[submittedSlot];
     // MoveToNextFrame уже дождался фенса этого слота, поэтому его чанки GPU
     // больше не читает: курсор можно вернуть в начало. Сами чанки остаются,
     // а дополнительные staging-блоки, нужные только всплеску, отдаются.
@@ -5150,7 +5137,7 @@ static bool CreateUiPipelineStateForShaders(Renderer *renderer,
 
 bool RendererReloadTexturePackFrom_D3D12(Renderer *renderer, LaiueContentCatalog *catalog)
 {
-    if (renderer == NULL)
+    if (renderer == NULL || renderer->frameRecording || renderer->frameFailed)
     {
         return false;
     }
@@ -5169,7 +5156,11 @@ bool RendererReloadTexturePackFrom_D3D12(Renderer *renderer, LaiueContentCatalog
         return false;
     }
 
-    WaitForGpu(renderer);
+    if (!WaitForGpu(renderer))
+    {
+        ReleaseBlockTextureReplacement(&replacement);
+        return false;
+    }
     DrainDeferredReleases(renderer, true);
     if (renderer->blockTextureUpload != NULL)
         ID3D12Resource_Release(renderer->blockTextureUpload);
@@ -5197,15 +5188,17 @@ RendererContentStatus RendererGetTexturePackLoadStatus_D3D12(
 
 void RendererSetWireframe_D3D12(Renderer* renderer, bool enabled)
 {
-    if (renderer == NULL || renderer->wireframeEnabled == enabled)
+    if (renderer == NULL || renderer->wireframeEnabled == enabled || renderer->frameRecording ||
+        renderer->frameFailed)
     {
         return;
     }
+    if (renderer->worldReady && !WaitForGpu(renderer))
+        return;
     renderer->wireframeEnabled = enabled;
 
     if (!renderer->worldReady) return;
 
-    WaitForGpu(renderer);
     (void)RecreateChunkPipelineState(renderer);
     (void)RecreateGenericPipelineState(renderer);
 }
@@ -5223,7 +5216,7 @@ static void ReleaseShaderArray(void *shaders[LAIUE_SHADER_SLOT_COUNT])
 
 bool RendererReloadShaderSet_D3D12(Renderer *renderer, const LaiueShaderSet *shaderSet)
 {
-    if (renderer == NULL)
+    if (renderer == NULL || renderer->frameRecording || renderer->frameFailed)
     {
         return false;
     }
@@ -5273,7 +5266,7 @@ bool RendererReloadShaderSet_D3D12(Renderer *renderer, const LaiueShaderSet *sha
     pipelinesCreated =
         pipelinesCreated && CreateUiPipelineStateForShaders(renderer, replacementShaders,
                                                             replacementLengths, &replacementUi);
-    if (!pipelinesCreated)
+    if (!pipelinesCreated || !WaitForGpu(renderer))
     {
         if (replacementChunk != NULL)
             ID3D12PipelineState_Release(replacementChunk);
@@ -5285,7 +5278,6 @@ bool RendererReloadShaderSet_D3D12(Renderer *renderer, const LaiueShaderSet *sha
         return false;
     }
 
-    WaitForGpu(renderer);
     DrainDeferredReleases(renderer, true);
     if (renderer->worldReady)
     {
@@ -5389,8 +5381,8 @@ _Static_assert(sizeof(RendererUiQuad) == UI_QUAD_BYTES,
 bool RendererUiSetFontAtlas_D3D12(Renderer* renderer,
     const uint8_t* alphaPixels, uint32_t width, uint32_t height)
 {
-    if (renderer == NULL || renderer->frameRecording || alphaPixels == NULL ||
-        width == 0 || height == 0)
+    if (renderer == NULL || renderer->frameRecording || renderer->frameFailed ||
+        alphaPixels == NULL || width == 0 || height == 0)
     {
         return false;
     }
@@ -5398,7 +5390,8 @@ bool RendererUiSetFontAtlas_D3D12(Renderer* renderer,
     // Замена атласа — редкое событие (смена масштаба интерфейса):
     // честно дожидаемся GPU перед заменой текстуры и дескриптора.
     // Вызывать вне пары BeginFrame/EndFrame.
-    WaitForGpu(renderer);
+    if (!WaitForGpu(renderer))
+        return false;
     DrainDeferredReleases(renderer, true);
 
     if (renderer->fontTextureUpload != NULL)
@@ -5494,14 +5487,19 @@ bool RendererUiSetFontAtlas_D3D12(Renderer* renderer,
 bool RendererUiLoadBackground_D3D12(Renderer* renderer, const wchar_t* path,
     uint32_t* outWidth, uint32_t* outHeight)
 {
-    if (renderer == NULL || path == NULL) return false;
+    if (renderer == NULL || path == NULL || renderer->frameRecording || renderer->frameFailed)
+        return false;
 
     uint8_t* pixels = NULL;
     uint32_t width = 0;
     uint32_t height = 0;
     if (!UiImageLoadRgba(path, &pixels, &width, &height)) return false;
 
-    WaitForGpu(renderer);
+    if (!WaitForGpu(renderer))
+    {
+        HeapFree(GetProcessHeap(), 0, pixels);
+        return false;
+    }
     DrainDeferredReleases(renderer, true);
     if (renderer->backgroundTextureUpload != NULL)
     {

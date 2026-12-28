@@ -5,6 +5,20 @@
 #include <windows.h>
 #include <d3d12.h>
 
+// One timeline for frame slots and between-frame uploads. Advance as soon
+// as Signal succeeds, even if a subsequent wait fails or times out.
+static inline bool SignalD3D12Fence(ID3D12CommandQueue *queue, ID3D12Fence *fence,
+                                    UINT64 *lastSignaled)
+{
+    if (*lastSignaled >= UINT64_MAX - 1u)
+        return false;
+    const UINT64 target = *lastSignaled + 1u;
+    if (FAILED(ID3D12CommandQueue_Signal(queue, fence, target)))
+        return false;
+    *lastSignaled = target;
+    return true;
+}
+
 static inline bool WaitForD3D12Fence(ID3D12Fence *fence, HANDLE event, UINT64 target, DWORD timeout,
                                      bool *waited)
 {

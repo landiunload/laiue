@@ -112,6 +112,29 @@ static void CheckLateFenceSignal(ID3D12Device5 *device)
     Expect(SUCCEEDED(ID3D12Fence_Signal(fence, 2)) &&
                WaitForD3D12Fence(fence, event, 2, INFINITE, &waited) && !waited,
            "a completed target requires no wait");
+
+    ID3D12CommandQueue *queue = NULL;
+    ID3D12Fence *gate = NULL;
+    const D3D12_COMMAND_QUEUE_DESC desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+    Expect(SUCCEEDED(ID3D12Device5_CreateCommandQueue(device, &desc, &IID_ID3D12CommandQueue,
+                                                      (void **)&queue)) &&
+               SUCCEEDED(ID3D12Device5_CreateFence(device, 0, D3D12_FENCE_FLAG_NONE,
+                                                   &IID_ID3D12Fence, (void **)&gate)),
+           "queue and gate for delayed submissions");
+    UINT64 last = 2u;
+    Expect(SUCCEEDED(ID3D12CommandQueue_Wait(queue, gate, 1u)) &&
+               SignalD3D12Fence(queue, fence, &last) && last == 3u &&
+               !WaitForD3D12Fence(fence, event, last, 0, NULL) &&
+               SignalD3D12Fence(queue, fence, &last) && last == 4u,
+           "an unconfirmed submission cannot lend its fence value to the next one");
+    Expect(SUCCEEDED(ID3D12Fence_Signal(gate, 1u)) &&
+               WaitForD3D12Fence(fence, event, last, 5000, NULL),
+           "both queued signals complete after the gate opens");
+    last = UINT64_MAX - 1u;
+    Expect(!SignalD3D12Fence(queue, fence, &last) && last == UINT64_MAX - 1u,
+           "the device-removed sentinel is never submitted");
+    ID3D12CommandQueue_Release(queue);
+    ID3D12Fence_Release(gate);
     ID3D12Fence_Release(fence);
     CloseHandle(event);
 }
