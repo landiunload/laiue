@@ -179,16 +179,24 @@ static void TestSpikeThresholds(void)
     LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
     LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
     Expect(LaiueFrameMonitorSpikeCount(monitor) == 0u, "an unrepresentable threshold saturates");
-    LaiueFrameMonitorSummary stats = {.structSize = sizeof(stats)};
-    Expect(LaiueFrameMonitorGetSummary(monitor, &stats) && stats.meanNanoseconds == UINT64_MAX &&
-               stats.framesPerSecondMilli == 0u,
+    LaiueFrameMonitorSummary stats = Summary(monitor);
+    Expect(stats.meanNanoseconds == UINT64_MAX && stats.framesPerSecondMilli == 0u,
            "the sum may overflow even though the mean is representable");
     LaiueFrameMonitorReset(monitor);
     LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
     LaiueFrameMonitorSubmitFrame(monitor, 2u, NULL, 0u);
-    Expect(LaiueFrameMonitorGetSummary(monitor, &stats) &&
-               stats.meanNanoseconds == (UINT64_C(1) << 63u) && stats.framesPerSecondMilli == 0u,
+    stats = Summary(monitor);
+    Expect(stats.meanNanoseconds == (UINT64_C(1) << 63u) && stats.framesPerSecondMilli == 0u,
            "a wrapped sum must not manufacture a high frame rate");
+    LaiueFrameMonitorDestroy(monitor);
+
+    monitor = Create(512u, 0u, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, UINT64_C(1) << 48u, NULL, 0u);
+    for (uint32_t i = 1u; i < 512u; ++i)
+        LaiueFrameMonitorSubmitFrame(monitor, 0u, NULL, 0u);
+    stats = Summary(monitor);
+    Expect(stats.meanNanoseconds == (UINT64_C(1) << 39u) && stats.framesPerSecondMilli == 1u,
+           "one extreme value without overflow preserves a nonzero frame rate");
     LaiueFrameMonitorDestroy(monitor);
 
     monitor = Create(16u, 0u, 50u);

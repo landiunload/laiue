@@ -320,7 +320,6 @@ static bool Summarize(const LaiueFrameMonitor *monitor, int64_t zone,
         return true;
     uint64_t *values = monitor->scratch;
     uint64_t sum = 0u;
-    bool overflow = false;
     uint64_t maximum = 0u;
     for (uint32_t index = 0u; index < count; ++index)
     {
@@ -330,29 +329,31 @@ static bool Summarize(const LaiueFrameMonitor *monitor, int64_t zone,
                                                 (size_t)zone];
         values[index] = value;
         sum += value;
-        if (sum < value)
-            overflow = true;
         if (value > maximum)
             maximum = value;
     }
     outSummary->maximumNanoseconds = maximum;
-    if (!overflow)
+    outSummary->meanNanoseconds = sum / count;
+    if (zone < 0 && sum != 0u)
+        outSummary->framesPerSecondMilli = (uint64_t)count * UINT64_C(1000000000000) / sum;
+    if (maximum > UINT64_MAX / LAIUE_FRAME_MONITOR_MAXIMUM_HISTORY)
     {
-        outSummary->meanNanoseconds = sum / count;
-        if (zone < 0 && sum != 0u)
-            outSummary->framesPerSecondMilli = (uint64_t)count * UINT64_C(1000000000000) / sum;
-    }
-    else
-    {
-        // A sum above UINT64_MAX always gives less than one milli-FPS for
-        // at most 65536 frames. Sum the quotients and carry the remainders.
+        // Only extreme samples can overflow the sum. Keep carry checks out
+        // of the normal reduction and divide before summing in this case.
+        uint64_t whole = 0u;
         uint64_t remainder = 0u;
         for (uint32_t i = 0u; i < count; ++i)
         {
-            outSummary->meanNanoseconds += values[i] / count;
+            whole += values[i] / count;
             remainder += values[i] % count;
         }
-        outSummary->meanNanoseconds += remainder / count;
+        const uint64_t exact = whole + remainder / count;
+        if (outSummary->meanNanoseconds != exact)
+        {
+            // A wrapped sum is larger than count * 10^12, so milli-FPS is zero.
+            outSummary->meanNanoseconds = exact;
+            outSummary->framesPerSecondMilli = 0u;
+        }
     }
     outSummary->p50Nanoseconds = Percentile(values, count, 500u);
     outSummary->p90Nanoseconds = Percentile(values, count, 900u);
