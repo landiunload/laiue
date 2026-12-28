@@ -233,6 +233,8 @@ LAIUE_TEST_ENTRY(GraphicsDeviceLostTestEntryPoint)
         LaiueTestRuntimeExit(SKIP_EXIT_CODE);
     }
     Expect(Lost(device), "a removed device reports the loss");
+    Expect(!device->beginFrame(device, FRAME_WIDTH, FRAME_HEIGHT),
+           "a removed device rejects recording even without a resize");
     service->resize(device, FRAME_WIDTH * 2, FRAME_HEIGHT * 2);
     Expect(!device->beginFrame(device, FRAME_WIDTH * 2, FRAME_HEIGHT * 2) && Lost(device),
            "a resize cannot revive a removed device");
@@ -246,6 +248,14 @@ LAIUE_TEST_ENTRY(GraphicsDeviceLostTestEntryPoint)
                device != NULL,
            "a new device replaces the lost one on the same window");
     Expect(DrawsOn(device) && !Lost(device), "the replacement draws and is not lost");
+    FinishFrame(device);
+    native = ModuleDevice();
+    Expect(native != NULL && device->beginFrame(device, FRAME_WIDTH, FRAME_HEIGHT),
+           "the replacement starts recording before removal");
+    ID3D12Device5_RemoveDevice(native);
+    ID3D12Device5_Release(native);
+    Expect(!device->endFrame(device) && Lost(device),
+           "removal during recording prevents frame submission");
     service->destroyDevice(device);
     DestroyWindow(window);
     LaiueModuleHostDestroy(host);

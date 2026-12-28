@@ -635,10 +635,18 @@ static void SetRootSignatureCached(Renderer *renderer, ID3D12RootSignature *root
     renderer->instanceOriginActive = false;
 }
 
+// Removal advances every monitored fence to UINT64_MAX. Reject the work
+// before submission: a post-submit wait would already appear complete, even
+// if a software adapter still had workers using the frame's resources.
+static bool DeviceWasRemoved(const Renderer *renderer)
+{
+    return ID3D12Fence_GetCompletedValue(renderer->fence) == UINT64_MAX;
+}
+
 static bool WaitForGpu(Renderer *renderer)
 {
-    if (!SignalD3D12Fence(renderer->commandQueue, renderer->fence,
-                          &renderer->lastSignaledFenceValue))
+    if (DeviceWasRemoved(renderer) || !SignalD3D12Fence(renderer->commandQueue, renderer->fence,
+                                                        &renderer->lastSignaledFenceValue))
         return false;
     const UINT64 target = renderer->lastSignaledFenceValue;
     if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, target, INFINITE, NULL))
@@ -2714,7 +2722,8 @@ static LRESULT CALLBACK MailboxProc(HWND window, UINT message, WPARAM wParam, LP
     {
         renderer->pendingPresent = 0;
         renderer->lastPresent = now.QuadPart;
-        if (FAILED(IDXGISwapChain3_Present(renderer->swapChain, 0, 0)))
+        if (DeviceWasRemoved(renderer) ||
+            FAILED(IDXGISwapChain3_Present(renderer->swapChain, 0, 0)))
         {
             renderer->frameFailed = true;
             // Let the owner observe device loss even on an indefinite wait.
@@ -3916,7 +3925,8 @@ static bool FlushUploads(Renderer *renderer)
         renderer->boundIndexBytes = 0u;
         RecordPendingUploads(renderer);
         RecordTextureUploads(renderer);
-        if (FAILED(ID3D12GraphicsCommandList_Close(renderer->commandList)))
+        if (FAILED(ID3D12GraphicsCommandList_Close(renderer->commandList)) ||
+            DeviceWasRemoved(renderer))
         {
             renderer->frameFailed = true;
             return false;
@@ -4134,7 +4144,7 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
 {
     if (renderer == NULL || frame == NULL || renderer->frameRecording || renderer->frameFailed ||
         frame->passCount > RENDERER_MAX_SCENE_PASSES ||
-        (frame->passCount != 0 && !renderer->worldReady))
+        (frame->passCount != 0 && !renderer->worldReady) || DeviceWasRemoved(renderer))
     {
         return false;
     }
@@ -4572,7 +4582,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
 
     HRESULT closeResult = ID3D12GraphicsCommandList_Close(
         renderer->commandList);
-    if (FAILED(closeResult))
+    if (FAILED(closeResult) || DeviceWasRemoved(renderer))
     {
         renderer->gpuTimingRecording = false;
         renderer->frameRecording = false;
