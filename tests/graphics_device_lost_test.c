@@ -141,7 +141,7 @@ static void FinishFrame(LaiueGraphicsDeviceV2 *device)
 {
     static uint8_t pixels[FRAME_BYTES];
     LaiueGraphicsFrameReadbackV2 capture = {
-        .structSize = sizeof(capture), .pixels = pixels, .capacityBytes = FRAME_BYTES};
+        .structSize = sizeof(capture), .pixels = pixels, .capacityBytes = sizeof(pixels)};
     if (device->structSize >= LAIUE_GRAPHICS_DEVICE_V2_READBACK_REQUEST_SIZE &&
         device->requestFrameReadback != NULL)
         Expect(device->requestFrameReadback(device) != 0u, "capture requested before recording");

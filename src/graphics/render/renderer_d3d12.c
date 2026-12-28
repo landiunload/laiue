@@ -646,9 +646,8 @@ static bool WaitForGpu(Renderer *renderer)
     return true;
 }
 
-static bool MoveToNextFrame(Renderer *renderer, bool *outWaitedForFence)
+static bool MoveToNextFrame(Renderer *renderer, bool presented, bool *waited)
 {
-    *outWaitedForFence = false;
     UINT64 currentValue = renderer->fenceValues[renderer->frameIndex];
     if (currentValue == UINT64_MAX ||
         FAILED(ID3D12CommandQueue_Signal(renderer->commandQueue, renderer->fence, currentValue)))
@@ -658,12 +657,12 @@ static bool MoveToNextFrame(Renderer *renderer, bool *outWaitedForFence)
     // allocator or upload memory of an in-flight command list.
     renderer->frameIndex = (renderer->frameIndex + 1u) % FRAME_COUNT;
 
-    renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
+    if (presented)
+        renderer->targetIndex = IDXGISwapChain3_GetCurrentBackBufferIndex(renderer->swapChain);
 
     if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent,
-                           renderer->fenceValues[renderer->frameIndex], INFINITE,
-                           outWaitedForFence) ||
-        (*outWaitedForFence && FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device))))
+                           renderer->fenceValues[renderer->frameIndex], INFINITE, waited) ||
+        (*waited && FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device))))
         return false;
     renderer->fenceValues[renderer->frameIndex] = currentValue + 1;
     return true;
@@ -4425,8 +4424,9 @@ static INT64 DeferWindowPresent(Renderer *renderer)
         stats = (DXGI_FRAME_STATISTICS){0};
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    bool early = PresentClockEarly(&renderer->presentClock, now.QuadPart,
-        stats.SyncQPCTime.QuadPart, stats.SyncRefreshCount);
+    bool early =
+        PresentClockEarly(&renderer->presentClock, now.QuadPart, stats.SyncQPCTime.QuadPart,
+                          stats.SyncRefreshCount, stats.PresentCount);
     bool busy = early || WaitForSingleObject(renderer->frameLatencyWait, 0) == WAIT_TIMEOUT;
     if (busy && renderer->lastPresent > 0
         && now.QuadPart - renderer->lastPresent < renderer->maxPresentGap)
@@ -4609,8 +4609,8 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
     renderer->lastStats = renderer->currentStats;
     renderer->captureFenceValue = renderer->fenceValues[submittedSlot];
 
-    bool waitedForFence = false;
-    if (!MoveToNextFrame(renderer, &waitedForFence))
+    bool waited;
+    if (!MoveToNextFrame(renderer, !defer, &waited))
     {
         renderer->frameRecording = false;
         renderer->frameFailed = true;
@@ -4629,15 +4629,22 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
         (void)WaitForSingleObjectEx(renderer->frameLatencyWait, FRAME_LATENCY_WAIT_MILLISECONDS,
             FALSE);
     }
-    if (!renderer->verticalSyncEnabled && !waitedForFence)
-    {
-        // Без vsync Present не является точкой ожидания. Отдаём остаток
-        // кванта рабочим потокам, не вводя задержку или предел FPS.
+    // Keep the immediate path's scheduling policy. Mailbox replacements
+    // already rotate through fenced slots and should not yield a time slice.
+    if (!mailbox && !renderer->verticalSyncEnabled && !waited)
         SwitchToThread();
-    }
     renderer->frameRecording = false;
-    if (renderer->mailboxTimer)
+    if (defer && renderer->mailboxTimer)
+    {
         renderer->pendingPresent = defer;
+        if (waited)
+        {
+            LARGE_INTEGER ready;
+            QueryPerformanceCounter(&ready);
+            renderer->pendingPresent = PresentClockReady(&renderer->presentClock, defer,
+                                                         ready.QuadPart);
+        }
+    }
     renderer->captureValid = recordedCapture;
     return true;
 }
