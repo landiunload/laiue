@@ -106,6 +106,13 @@ typedef uint32_t (*LaiueGraphicsV2EndFrameFn)(LaiueGraphicsDeviceV2 *);
 // The device draws with dynamic rendering. Without the flag a Vulkan device uses
 // render passes, as every phone below Vulkan 1.3 does.
 #define LAIUE_GRAPHICS_DIAGNOSTICS_DYNAMIC_RENDERING (1u << 8)
+// For the last successful endFrame only. With PACING_VALID, SLOT_WAITED
+// means reuse of the next recording slot required waiting for an earlier
+// submission. PRESENT_DEFERRED means endFrame skipped Present this time.
+// Neither bit measures elapsed time or confirms display of a frame.
+#define LAIUE_GRAPHICS_DIAGNOSTICS_PACING_VALID (1u << 9)
+#define LAIUE_GRAPHICS_DIAGNOSTICS_SLOT_WAITED (1u << 10)
+#define LAIUE_GRAPHICS_DIAGNOSTICS_PRESENT_DEFERRED (1u << 11)
 
 typedef struct LaiueGraphicsDiagnosticsV2
 {

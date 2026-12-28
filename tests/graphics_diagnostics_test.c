@@ -18,8 +18,8 @@
 
 #define FRAME_WIDTH 64u
 #define FRAME_HEIGHT 64u
-#define FRAME_BYTES (FRAME_WIDTH * FRAME_HEIGHT * 4u)
-#define GUARD_BYTES 16u
+#define FRAME_BYTES ((size_t)FRAME_WIDTH * FRAME_HEIGHT * 4u)
+#define GUARD_BYTES ((size_t)16u)
 
 _Static_assert(offsetof(LaiueGraphicsDeviceV2, getDiagnostics) ==
                    offsetof(LaiueGraphicsDeviceV2, uploadTexture) +
@@ -70,6 +70,45 @@ static void CheckUntouched(const uint8_t *storage)
 {
     for (uint32_t index = 0u; index < FRAME_BYTES + 2u * GUARD_BYTES; ++index)
         Expect(storage[index] == 0xA5u, "rejected capture never writes pixels");
+}
+
+static void CheckSlotReuse(LaiueGraphicsDeviceV2 *device)
+{
+    enum
+    {
+        capacity = 4096
+    };
+    static LaiueGraphicsHandle handles[capacity];
+    LaiueGraphicsBufferDescV1 desc = {.structSize = sizeof(desc), .sizeBytes = 7u};
+    LaiueGraphicsDiagnosticsV2 stats = {.structSize = sizeof(stats)};
+    for (uint32_t i = 0u; i < capacity; ++i)
+        Expect(device->createBuffer(device, &desc, &handles[i]) != 0u, "fill the device");
+    LaiueGraphicsHandle extra = 1u;
+    Expect(device->createBuffer(device, &desc, &extra) == 0u && extra == 0u &&
+               device->getDiagnostics(device, &stats) != 0u &&
+               stats.resourceHandleCount == capacity &&
+               stats.cpuShadowBytes == capacity * UINT64_C(7),
+           "a full table rejects a buffer without changing the totals");
+    for (uint32_t i = 1u; i < capacity; i += 2u)
+    {
+        device->destroyHandle(device, handles[i]);
+        device->destroyHandle(device, handles[i]);
+    }
+    desc.sizeBytes = 13u;
+    for (uint32_t i = 1u; i < capacity; i += 2u)
+    {
+        const LaiueGraphicsHandle stale = handles[i];
+        Expect(device->createBuffer(device, &desc, &handles[i]) != 0u, "reuse a vacant slot");
+        device->destroyHandle(device, stale);
+    }
+    Expect(device->getDiagnostics(device, &stats) != 0u && stats.resourceHandleCount == capacity &&
+               stats.cpuShadowBytes == capacity * UINT64_C(10),
+           "duplicate and stale releases leave the new generation intact");
+    for (uint32_t i = 0u; i < capacity; ++i)
+        device->destroyHandle(device, handles[i]);
+    Expect(device->getDiagnostics(device, &stats) != 0u && stats.resourceHandleCount == 0u &&
+               stats.cpuShadowBytes == 0u,
+           "all recycled handles and CPU copies are released exactly once");
 }
 
 LAIUE_TEST_ENTRY(GraphicsDiagnosticsTestEntryPoint)
@@ -189,6 +228,14 @@ LAIUE_TEST_ENTRY(GraphicsDiagnosticsTestEntryPoint)
                diagnostics.resourceHandleCount == 2u &&
                diagnostics.cpuShadowBytes == sizeof(shaderCode),
            "shader copy contributes its actual requested bytes");
+    LaiueGraphicsShaderDescV1 oversized = shaderDescription;
+    oversized.codeSizeBytes = UINT64_MAX;
+    LaiueGraphicsHandle failed = 1u;
+    Expect(device->createShader(device, &oversized, &failed) == 0u && failed == 0u &&
+               device->getDiagnostics(device, &diagnostics) != 0u &&
+               diagnostics.resourceHandleCount == 2u &&
+               diagnostics.cpuShadowBytes == sizeof(shaderCode),
+           "a shadow size overflow rolls back both the handle and the byte count");
     device->destroyHandle(device, shader);
 
     LaiueGraphicsCameraV2 camera = {.structSize = sizeof(camera)};
@@ -254,7 +301,7 @@ LAIUE_TEST_ENTRY(GraphicsDiagnosticsTestEntryPoint)
                "supported GPU timing becomes valid after explicit completion");
     const uint8_t *corner = pixels + GUARD_BYTES;
     uint32_t differing = 0u;
-    for (uint32_t index = 0u; index < FRAME_WIDTH * FRAME_HEIGHT; ++index)
+    for (size_t index = 0u; index < FRAME_BYTES / 4u; ++index)
     {
         const uint8_t *pixel = pixels + GUARD_BYTES + index * 4u;
         if (pixel[0] != corner[0] || pixel[1] != corner[1] || pixel[2] != corner[2])
@@ -360,6 +407,7 @@ LAIUE_TEST_ENTRY(GraphicsDiagnosticsTestEntryPoint)
     Expect(device->getDiagnostics(device, &diagnostics) != 0u &&
                diagnostics.resourceHandleCount == 0u && diagnostics.cpuShadowBytes == 0u,
            "released resources disappear from diagnostic accounting");
+    CheckSlotReuse(device);
     service->destroyDevice(device);
     LaiueModuleHostDestroy(host);
     LAIUE_TEST_SUCCESS();

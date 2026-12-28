@@ -39,7 +39,7 @@
 
 #define FRAME_WIDTH 96u
 #define FRAME_HEIGHT 96u
-#define FRAME_BYTES (FRAME_WIDTH * FRAME_HEIGHT * 4u)
+#define FRAME_BYTES ((size_t)FRAME_WIDTH * FRAME_HEIGHT * 4u)
 #define GUARD_BYTES 16u
 #define INSTANCE_LIMIT (64u * 1024u * 1024u / 32u)
 #define RETIREMENT_MESH_COUNT 300u
@@ -190,7 +190,7 @@ static void SwapChainRebuilds(const LaiueGraphicsDeviceServiceV2 *service,
            "an impossible extent does not discard working targets");
     const uint32_t width = FRAME_WIDTH - 7u;
     const uint32_t height = FRAME_HEIGHT - 3u;
-    service->resize(device, width, height);
+    service->resize(device, (int32_t)width, (int32_t)height);
     Expect(device->requestFrameReadback(device) != 0u &&
                device->beginFrame(device, width, height) != 0u && device->endFrame(device) != 0u,
            "draw inside a larger swap chain");
@@ -256,6 +256,13 @@ static void Capture(LaiueGraphicsDeviceV2 *device, uint64_t expectedDraws)
     Expect(device->endFrame(device) != 0u, "recorded frame completes");
     memset(pixels, 0xa5, sizeof(pixels));
     LaiueGraphicsDiagnosticsV2 stats = Diagnostics(device);
+    Expect(((stats.flags & LAIUE_GRAPHICS_DIAGNOSTICS_PACING_VALID) != 0u) ==
+               (LAIUE_GRAPHICS_TEST_D3D12 != 0),
+           "only D3D12 reports frame pacing for completed frames");
+    if (!LAIUE_GRAPHICS_TEST_D3D12)
+        Expect((stats.flags & (LAIUE_GRAPHICS_DIAGNOSTICS_SLOT_WAITED |
+                               LAIUE_GRAPHICS_DIAGNOSTICS_PRESENT_DEFERRED)) == 0u,
+               "unsupported pacing has no waiting or presentation flags");
     Expect(stats.drawCalls == expectedDraws &&
                (stats.flags & LAIUE_GRAPHICS_DIAGNOSTICS_FRAME_VALID) != 0u,
            "successful commands and diagnostics agree without silent drops");
@@ -893,7 +900,6 @@ static void LegacyTables(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHandle vb,
         uint32_t structSize, abiVersion;
     } shortTable = {8u, 2u};
     _Static_assert(sizeof(shortTable) == 8u, "the short provider contains only its header");
-    LaiueGraphicsDeviceV2 *shortDevice = (LaiueGraphicsDeviceV2 *)&shortTable;
 #if defined(_WIN32)
     /* End the actual eight-byte object at an inaccessible page. Reading its
      * nonexistent context or callback tail now fails even in Release. */
@@ -905,8 +911,11 @@ static void LegacyTables(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHandle vb,
     DWORD oldProtection = 0u;
     Expect(VirtualProtect(guarded + pageBytes, pageBytes, PAGE_NOACCESS, &oldProtection) != 0,
            "the memory beyond the short provider is inaccessible");
-    shortDevice = (LaiueGraphicsDeviceV2 *)(guarded + pageBytes - sizeof(shortTable));
+    LaiueGraphicsDeviceV2 *shortDevice =
+        (LaiueGraphicsDeviceV2 *)(guarded + pageBytes - sizeof(shortTable));
     memcpy(shortDevice, &shortTable, sizeof(shortTable));
+#else
+    LaiueGraphicsDeviceV2 *shortDevice = (LaiueGraphicsDeviceV2 *)&shortTable;
 #endif
     const LaiueGraphicsDrawItemV2 item = Item(vb, ib, 0u, 0, -0.125f, -0.125f, 1.0f);
     const LaiueGraphicsInstanceV2 instance = {.scale = 1.0f};
@@ -964,6 +973,68 @@ static void DestroyRecordedResources(LaiueGraphicsDeviceV2 *device)
     ColorAt(0.0f, 0.0f, UINT32_C(0xff00ff00),
             "retired GPU ranges survive until recorded work completes");
 }
+
+#if LAIUE_GRAPHICS_TEST_D3D12
+static void ReuseDescriptorSlots(LaiueGraphicsDeviceV2 *device)
+{
+    Stage("D3D12 descriptors can fill, retire and refill");
+    const LaiueGraphicsTextureDescV1 desc = {
+        sizeof(desc), LAIUE_GRAPHICS_FORMAT_RGBA8_UNORM, {1u, 1u, 1u}, 1u, 0u};
+    const LaiueGraphicsSamplerDescV1 sampler = {.structSize = sizeof(sampler)};
+    const uint32_t initial = Diagnostics(device).resourceHandleCount;
+    LaiueGraphicsHandle textures[128] = {0};
+    LaiueGraphicsHandle samplers[128] = {0};
+    uint32_t count = 0u;
+    while (count < 128u && device->createTexture(device, &desc, &textures[count]) != 0u)
+        ++count;
+    Expect(count > 1u && count < 128u && textures[count] == 0u &&
+               Diagnostics(device).resourceHandleCount == initial + count,
+           "a failed texture creation at the descriptor limit returns its handle slot");
+    uint32_t samplerCount = 0u;
+    while (samplerCount < 128u &&
+           device->createSampler(device, &sampler, &samplers[samplerCount]) != 0u)
+        ++samplerCount;
+    Expect(samplerCount > 1u && samplerCount < 128u && samplers[samplerCount] == 0u,
+           "the sampler descriptor limit is independent of texture capacity");
+    Begin(device);
+    Expect((Diagnostics(device).flags &
+            (LAIUE_GRAPHICS_DIAGNOSTICS_PACING_VALID | LAIUE_GRAPHICS_DIAGNOSTICS_SLOT_WAITED |
+             LAIUE_GRAPHICS_DIAGNOSTICS_PRESENT_DEFERRED)) == 0u,
+           "the next recording clears all previous pacing observations");
+    for (uint32_t i = 0u; i < count; ++i)
+        device->destroyHandle(device, textures[i]);
+    for (uint32_t i = 0u; i < samplerCount; ++i)
+        device->destroyHandle(device, samplers[i]);
+    for (uint32_t i = 0u; i < 2048u; ++i)
+    {
+        LaiueGraphicsHandle extra = 1u;
+        Expect(device->createTexture(device, &desc, &extra) == 0u && extra == 0u &&
+                   device->createSampler(device, &sampler, &extra) == 0u && extra == 0u,
+               "pending descriptors cannot be reused during the frame");
+    }
+    const LaiueGraphicsBufferDescV1 buffer = {.structSize = sizeof(buffer), .sizeBytes = 8u};
+    LaiueGraphicsHandle independent = 0u;
+    Expect(device->createBuffer(device, &buffer, &independent) != 0u &&
+               Diagnostics(device).resourceHandleCount == initial + count + samplerCount + 1u,
+           "failed descriptor requests cannot exhaust the shared table during recording");
+    device->destroyHandle(device, independent);
+    Capture(device, 0u);
+    Expect(Diagnostics(device).resourceHandleCount == initial, "frame releases all descriptors");
+    for (uint32_t pass = 0u; pass < 3u; ++pass)
+    {
+        for (uint32_t i = 0u; i < samplerCount; ++i)
+            Expect(device->createSampler(device, &sampler, &samplers[i]) != 0u,
+                   "recycling samplers across queue wrap preserves capacity");
+        for (uint32_t i = 0u; i < samplerCount; ++i)
+            device->destroyHandle(device, samplers[i]);
+    }
+    for (uint32_t i = 0u; i < count; ++i)
+        Expect(device->createTexture(device, &desc, &textures[i]) != 0u,
+               "all completed descriptors can be reused before the next beginFrame");
+    for (uint32_t i = 0u; i < count; ++i)
+        device->destroyHandle(device, textures[i]);
+}
+#endif
 
 static void OverflowRecordedRetirement(LaiueGraphicsDeviceV2 *device)
 {
@@ -1317,7 +1388,7 @@ LAIUE_TEST_ENTRY(GraphicsGeometryTestEntryPoint)
                                                                phoneProfile,
                                                                sizeof(phoneProfile)) != 0u &&
                                     phoneProfile[0] == '1';
-    if (backend == LAIUE_GRAPHICS_BACKEND_VULKAN_CORE || renderPassExpected)
+    if (renderPassExpected || backend == LAIUE_GRAPHICS_BACKEND_VULKAN_CORE)
         Expect((Diagnostics(device).flags & LAIUE_GRAPHICS_DIAGNOSTICS_DYNAMIC_RENDERING) == 0u,
                "Vulkan 1.1 draws through render passes");
     InitializeVertices();
@@ -1344,7 +1415,7 @@ LAIUE_TEST_ENTRY(GraphicsGeometryTestEntryPoint)
                    firstStats.uploadedBytes == nativeBytes &&
                    firstStats.resourceHandleCount == 3u &&
                    firstStats.geometryPoolUsedBytes >= nativeBytes &&
-                   firstStats.geometryPoolUsedBytes <= 3u * 256u,
+                   firstStats.geometryPoolUsedBytes <= UINT64_C(3) * 256u,
                "first indexed frame uploads only its original VB and two native IB resources");
         AlternatingRanges(device, vb, ia, ib);
         LargeRawIndices(device, vb);
@@ -1367,6 +1438,9 @@ LAIUE_TEST_ENTRY(GraphicsGeometryTestEntryPoint)
         service->destroyDevice(other);
         LegacyTables(device, vb, ia);
         DestroyRecordedResources(device);
+#if LAIUE_GRAPHICS_TEST_D3D12
+        ReuseDescriptorSlots(device);
+#endif
         OverflowRecordedRetirement(device);
         PendingUploadBurst(device);
         StagingSpill(device);

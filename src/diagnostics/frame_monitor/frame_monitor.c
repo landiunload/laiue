@@ -29,9 +29,8 @@ struct LaiueFrameMonitor
     uint64_t stackStart[ZONE_STACK_DEPTH];
     uint32_t stackDepth;
 
-    /* Медиана для порога спайков пересчитывается редко. */
-    uint64_t medianNanoseconds;
-    uint32_t framesSinceMedian;
+    uint64_t spikeThreshold;
+    uint32_t framesUntilMedian;
 
     LaiueFrameMonitorSpike *spikes;
     uint32_t spikeHead;
@@ -39,6 +38,21 @@ struct LaiueFrameMonitor
 
     uint64_t *scratch; /* historyFrames: копия для выбора перцентилей */
 };
+
+static uint64_t SpikeThreshold(const LaiueFrameMonitorDesc *desc, uint64_t median)
+{
+    const uint64_t budget = desc->budgetNanoseconds != 0u ? desc->budgetNanoseconds : UINT64_MAX;
+    const uint32_t percent = desc->spikeMedianPercent;
+    if (median == 0u || percent == 0u)
+        return budget;
+
+    /* Делим до умножения, сохраняя вклад остатка и ограничивая результат бюджетом. */
+    const uint64_t whole = median / 100u;
+    const uint64_t fraction = (median % 100u) * percent / 100u;
+    if (fraction >= budget || whole > (budget - fraction) / percent)
+        return budget;
+    return whole * percent + fraction;
+}
 
 bool LaiueFrameMonitorCreate(const LaiueFrameMonitorDesc *desc, LaiueFrameMonitor **outMonitor)
 {
@@ -53,6 +67,7 @@ bool LaiueFrameMonitorCreate(const LaiueFrameMonitorDesc *desc, LaiueFrameMonito
         return false;
     monitor->desc = *desc;
     monitor->desc.structSize = sizeof(monitor->desc);
+    monitor->spikeThreshold = SpikeThreshold(desc, 0u);
     const size_t history = desc->historyFrames;
     monitor->frameNanoseconds = PlatformAllocate(history * sizeof(uint64_t), true);
     monitor->zoneNanoseconds =
@@ -90,8 +105,8 @@ void LaiueFrameMonitorReset(LaiueFrameMonitor *monitor)
     monitor->totalSpikes = 0u;
     monitor->inFrame = false;
     monitor->stackDepth = 0u;
-    monitor->medianNanoseconds = 0u;
-    monitor->framesSinceMedian = 0u;
+    monitor->spikeThreshold = SpikeThreshold(&monitor->desc, 0u);
+    monitor->framesUntilMedian = 0u;
     monitor->spikeHead = 0u;
     monitor->spikeFilled = 0u;
 }
@@ -204,18 +219,8 @@ static void RecordSpike(LaiueFrameMonitor *monitor, uint64_t duration, uint64_t 
 
 static void CommitFrame(LaiueFrameMonitor *monitor, uint64_t duration, const uint64_t *zones)
 {
-    uint64_t threshold = UINT64_MAX;
-    if (monitor->desc.budgetNanoseconds != 0u)
-        threshold = monitor->desc.budgetNanoseconds;
-    if (monitor->desc.spikeMedianPercent != 0u && monitor->medianNanoseconds != 0u)
-    {
-        const uint64_t relative =
-            monitor->medianNanoseconds * monitor->desc.spikeMedianPercent / 100u;
-        if (relative < threshold)
-            threshold = relative;
-    }
-    if (duration > threshold)
-        RecordSpike(monitor, duration, threshold, zones);
+    if (duration > monitor->spikeThreshold)
+        RecordSpike(monitor, duration, monitor->spikeThreshold, zones);
 
     monitor->frameNanoseconds[monitor->head] = duration;
     memcpy(&monitor->zoneNanoseconds[(size_t)monitor->head * LAIUE_FRAME_MONITOR_MAXIMUM_ZONES],
@@ -225,14 +230,21 @@ static void CommitFrame(LaiueFrameMonitor *monitor, uint64_t duration, const uin
         ++monitor->filled;
     ++monitor->totalFrames;
 
-    /* Медиана раз в четверть окна: выбор стоит O(n), а кадр — O(1). */
-    if (++monitor->framesSinceMedian >= monitor->desc.historyFrames / 4u ||
-        monitor->medianNanoseconds == 0u)
+    if (monitor->desc.spikeMedianPercent == 0u)
+        return;
+    /* Нулевую медиану может изменить только положительный замер. При
+     * положительной медиане порог обновляется раз в четверть окна. */
+    if (monitor->framesUntilMedian != 0u)
     {
-        memcpy(monitor->scratch, monitor->frameNanoseconds, monitor->filled * sizeof(uint64_t));
-        monitor->medianNanoseconds = Percentile(monitor->scratch, monitor->filled, 500u);
-        monitor->framesSinceMedian = 0u;
+        if (--monitor->framesUntilMedian != 0u)
+            return;
     }
+    else if (duration == 0u)
+        return;
+    memcpy(monitor->scratch, monitor->frameNanoseconds, monitor->filled * sizeof(uint64_t));
+    const uint64_t median = Percentile(monitor->scratch, monitor->filled, 500u);
+    monitor->spikeThreshold = SpikeThreshold(&monitor->desc, median);
+    monitor->framesUntilMedian = median == 0u ? 0u : monitor->desc.historyFrames / 4u;
 }
 
 void LaiueFrameMonitorBeginFrame(LaiueFrameMonitor *monitor)
@@ -320,10 +332,29 @@ static bool Summarize(const LaiueFrameMonitor *monitor, int64_t zone,
         if (value > maximum)
             maximum = value;
     }
-    outSummary->meanNanoseconds = sum / count;
     outSummary->maximumNanoseconds = maximum;
+    outSummary->meanNanoseconds = sum / count;
     if (zone < 0 && sum != 0u)
         outSummary->framesPerSecondMilli = (uint64_t)count * UINT64_C(1000000000000) / sum;
+    if (maximum > UINT64_MAX / LAIUE_FRAME_MONITOR_MAXIMUM_HISTORY)
+    {
+        // Only extreme samples can overflow the sum. Keep carry checks out
+        // of the normal reduction and divide before summing in this case.
+        uint64_t whole = 0u;
+        uint64_t remainder = 0u;
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            whole += values[i] / count;
+            remainder += values[i] % count;
+        }
+        const uint64_t exact = whole + remainder / count;
+        if (outSummary->meanNanoseconds != exact)
+        {
+            // A wrapped sum is larger than count * 10^12, so milli-FPS is zero.
+            outSummary->meanNanoseconds = exact;
+            outSummary->framesPerSecondMilli = 0u;
+        }
+    }
     outSummary->p50Nanoseconds = Percentile(values, count, 500u);
     outSummary->p90Nanoseconds = Percentile(values, count, 900u);
     outSummary->p99Nanoseconds = Percentile(values, count, 990u);

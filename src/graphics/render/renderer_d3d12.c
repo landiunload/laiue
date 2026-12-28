@@ -360,8 +360,10 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     ID3D12DescriptorHeap*      samplerHeap;
     UINT                       samplerDescriptorSize;
     uint32_t                   dynamicSamplerNext;
+    uint32_t dynamicSamplerHead;
     uint32_t                   dynamicSamplerFreeCount;
-    uint32_t                   dynamicSamplerFree[SAMPLER_SLOT_COUNT - SAMPLER_STATIC_SLOT_COUNT];
+    uint32_t dynamicSamplerFree[SAMPLER_SLOT_COUNT];
+    UINT64 dynamicSamplerReady[SAMPLER_SLOT_COUNT];
     bool                       blockTextureUploadPending;
     TexturePackAnimationSet    blockAnimation;
     TexturePackMaterialNames   materialNames;
@@ -892,10 +894,33 @@ static void PoolReclaimEmptyTail(Renderer* renderer)
 
 static void FreeTexture(Renderer *renderer, RendererTexture *texture);
 
+static void DrainRetiredTextures(Renderer *renderer, UINT64 completedValue)
+{
+    RendererTexture **retired = &renderer->retiredTextures;
+    while (*retired != NULL)
+    {
+        RendererTexture *texture = *retired;
+        if (texture->safeFenceValue > completedValue)
+        {
+            retired = &texture->nextRetired;
+            continue;
+        }
+        *retired = texture->nextRetired;
+        FreeTexture(renderer, texture);
+    }
+}
+
 // Освобождает ресурсы и диапазоны, кадры которых GPU уже прошёл.
 static void DrainDeferredReleases(Renderer* renderer, bool releaseEverything)
 {
-    UINT64 completedValue = ID3D12Fence_GetCompletedValue(renderer->fence);
+    if (renderer->deferredResourceCount == 0u && renderer->retiredTextures == NULL &&
+        renderer->deferredRangeCount == 0u && renderer->deferredAllocationHead == NULL)
+    {
+        // Отмена загрузки возвращает диапазон в пул в обход очередей.
+        PoolReclaimEmptyTail(renderer);
+        return;
+    }
+    const UINT64 completedValue = ID3D12Fence_GetCompletedValue(renderer->fence);
 
     while (renderer->deferredResourceCount > 0)
     {
@@ -910,18 +935,7 @@ static void DrainDeferredReleases(Renderer* renderer, bool releaseEverything)
         renderer->deferredResourceCount--;
     }
 
-    RendererTexture **retired = &renderer->retiredTextures;
-    while (*retired != NULL)
-    {
-        RendererTexture *texture = *retired;
-        if (!releaseEverything && texture->safeFenceValue > completedValue)
-        {
-            retired = &texture->nextRetired;
-            continue;
-        }
-        *retired = texture->nextRetired;
-        FreeTexture(renderer, texture);
-    }
+    DrainRetiredTextures(renderer, releaseEverything ? UINT64_MAX : completedValue);
 
     while (renderer->deferredRangeCount > 0)
     {
@@ -1082,13 +1096,24 @@ static uint32_t AllocateDynamicSamplerSlot(Renderer *renderer)
 {
     if (renderer == NULL)
         return UINT32_MAX;
-    if (renderer->dynamicSamplerFreeCount != 0u)
-        return renderer->dynamicSamplerFree[--renderer->dynamicSamplerFreeCount];
     if (renderer->dynamicSamplerNext < SAMPLER_STATIC_SLOT_COUNT)
         renderer->dynamicSamplerNext = SAMPLER_STATIC_SLOT_COUNT;
-    if (renderer->dynamicSamplerNext >= SAMPLER_SLOT_COUNT)
+    if (renderer->dynamicSamplerNext < SAMPLER_SLOT_COUNT)
+        return renderer->dynamicSamplerNext++;
+    if (renderer->dynamicSamplerFreeCount == 0u || renderer->frameFailed)
         return UINT32_MAX;
-    return renderer->dynamicSamplerNext++;
+
+    // Descriptors retire in submission order. Only a full heap can require
+    // a wait, and only for the oldest returned slot. Never wait for work
+    // that the recording thread has yet to submit.
+    const uint32_t head = renderer->dynamicSamplerHead;
+    const UINT64 target = renderer->dynamicSamplerReady[head];
+    if (target > renderer->lastSignaledFenceValue ||
+        !WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, target, INFINITE, NULL))
+        return UINT32_MAX;
+    renderer->dynamicSamplerHead = (head + 1u) % SAMPLER_SLOT_COUNT;
+    --renderer->dynamicSamplerFreeCount;
+    return renderer->dynamicSamplerFree[head];
 }
 
 static void FreeDynamicSamplerSlot(Renderer *renderer, uint32_t slot)
@@ -1097,7 +1122,13 @@ static void FreeDynamicSamplerSlot(Renderer *renderer, uint32_t slot)
         slot >= SAMPLER_SLOT_COUNT ||
         renderer->dynamicSamplerFreeCount >= SAMPLER_SLOT_COUNT - SAMPLER_STATIC_SLOT_COUNT)
         return;
-    renderer->dynamicSamplerFree[renderer->dynamicSamplerFreeCount++] = slot;
+    const uint32_t tail =
+        (renderer->dynamicSamplerHead + renderer->dynamicSamplerFreeCount) % SAMPLER_SLOT_COUNT;
+    renderer->dynamicSamplerFree[tail] = slot;
+    renderer->dynamicSamplerReady[tail] = renderer->frameRecording
+                                              ? renderer->fenceValues[renderer->frameIndex]
+                                              : renderer->lastSignaledFenceValue;
+    ++renderer->dynamicSamplerFreeCount;
 }
 
 static bool CreateGenericRootSignature(Renderer *renderer)
@@ -3160,11 +3191,15 @@ RendererTexture *RendererCreateTexture_D3D12(Renderer *renderer, uint32_t width,
         return NULL;
 
     uint32_t srvSlot = AllocateDynamicSrvSlot(renderer);
-    // Слоты могут держать удалённые текстуры, которые ещё читает GPU.
-    if (srvSlot == UINT32_MAX && renderer->retiredTextures != NULL &&
-        !renderer->frameRecording && WaitForGpu(renderer))
+    // GPU мог закончить чтение удалённых текстур после последней очистки.
+    if (srvSlot == UINT32_MAX && renderer->retiredTextures != NULL && !renderer->frameRecording)
     {
-        DrainDeferredReleases(renderer, false);
+        const UINT64 completedValue = ID3D12Fence_GetCompletedValue(renderer->fence);
+        if (completedValue == UINT64_MAX)
+            return NULL;
+        DrainRetiredTextures(renderer, completedValue);
+        if (renderer->dynamicSrvFreeCount == 0u && WaitForGpu(renderer))
+            DrainDeferredReleases(renderer, false);
         srvSlot = AllocateDynamicSrvSlot(renderer);
     }
     if (srvSlot == UINT32_MAX)
@@ -3398,9 +3433,6 @@ void RendererDestroySampler_D3D12(Renderer *renderer, RendererSampler *sampler)
         return;
     if (renderer != NULL && sampler->owner != renderer)
         return;
-    if (renderer != NULL && renderer->commandQueue != NULL && renderer->fence != NULL &&
-        renderer->fenceEvent != NULL)
-        WaitForGpu(renderer);
     if (renderer != NULL)
         FreeDynamicSamplerSlot(renderer, sampler->samplerSlot);
     HeapFree(GetProcessHeap(), 0, sampler);
@@ -4645,6 +4677,8 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
                                                          ready.QuadPart);
         }
     }
+    renderer->header.slotWaited = waited;
+    renderer->header.presentDeferred = defer != 0;
     renderer->captureValid = recordedCapture;
     return true;
 }

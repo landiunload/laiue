@@ -58,6 +58,44 @@ static LaiueGraphicsDiagnosticsV2 Stats(LaiueGraphicsDeviceV2 *device)
     return value;
 }
 
+static void MeasureHandles(LaiueGraphicsDeviceV2 *device)
+{
+    static LaiueGraphicsHandle handles[4096];
+    static const uint32_t counts[] = {0u, 32u, 1024u, 4096u};
+    const LaiueGraphicsBufferDescV1 desc = {.structSize = sizeof(desc), .sizeBytes = 16u};
+    const uint32_t polls = 8192u;
+    for (uint32_t scenario = 0u; scenario < sizeof(counts) / sizeof(counts[0]); ++scenario)
+    {
+        const uint32_t count = counts[scenario];
+        for (uint32_t sample = 0u; sample < SAMPLES; ++sample)
+        {
+            const double start = PlatformMonotonicSeconds();
+            for (uint32_t i = 0u; i < count; ++i)
+                Require(device->createBuffer(device, &desc, &handles[i]) != 0u, "fill handles");
+            const double filled = PlatformMonotonicSeconds();
+            uint64_t bytes = 0u;
+            uint64_t live = 0u;
+            for (uint32_t i = 0u; i < polls; ++i)
+            {
+                const LaiueGraphicsDiagnosticsV2 stats = Stats(device);
+                live += stats.resourceHandleCount;
+                bytes += stats.cpuShadowBytes;
+            }
+            const double polled = PlatformMonotonicSeconds();
+            Require(live == (uint64_t)count * polls && bytes == live * desc.sizeBytes,
+                    "diagnostic totals match allocated buffers");
+            for (uint32_t i = 0u; i < count; ++i)
+                device->destroyHandle(device, handles[i]);
+            Require(Stats(device).resourceHandleCount == 0u, "all handles returned");
+            Field("handles=", count);
+            Field(" sample=", sample);
+            Field(" fill_ns=", (uint64_t)((filled - start) * 1e9 + 0.5));
+            Field(" diagnostics_ns=", (uint64_t)((polled - filled) * 1e9 / polls + 0.5));
+            LaiueTestRuntimeWrite("\n");
+        }
+    }
+}
+
 static void Begin(LaiueGraphicsDeviceV2 *device, bool capture)
 {
     LaiueGraphicsCameraV2 camera = {.structSize = sizeof(camera)};
@@ -76,7 +114,7 @@ static void Capture(LaiueGraphicsDeviceV2 *device)
         .structSize = sizeof(request), .pixels = pixels, .capacityBytes = sizeof(pixels)};
     Require(device->readbackFrame(device, &request) != 0u && request.writtenBytes == sizeof(pixels),
             "capture completed frame");
-    const uint8_t *center = pixels + (HEIGHT / 2u * WIDTH + WIDTH / 2u) * 4u;
+    const uint8_t *center = pixels + ((size_t)HEIGHT / 2u * WIDTH + WIDTH / 2u) * 4u;
     Require(center[0] > 240u && center[1] < 12u && center[2] < 12u,
             "timed geometry has an actual red triangle");
 }
@@ -251,6 +289,7 @@ LAIUE_TEST_ENTRY(GraphicsGeometryBenchmarkEntryPoint)
             }
     device->destroyHandle(device, ib);
     device->destroyHandle(device, vb);
+    MeasureHandles(device);
     service->destroyDevice(device);
     LaiueModuleHostDestroy(host);
     LaiueTestRuntimeWrite("verify=pixels_equal\nLAIUE_TEST_SUCCESS\n");
