@@ -1,5 +1,6 @@
-/* Manual public-device benchmark. Timings cover CPU command recording only;
- * frame setup, presentation, fence waits and captures remain outside them. */
+/* submit_ns covers CPU command recording. The long run also measures
+ * empty frames separately, including waits inside endFrame. */
+#include "benchmark_samples.h"
 #include "graphics/graphics_device_service.h"
 #include "mod/module_host.h"
 #include "platform/system.h"
@@ -106,6 +107,41 @@ static void Begin(LaiueGraphicsDeviceV2 *device, bool capture)
         device->requestFrameReadback != NULL)
         Require(device->requestFrameReadback(device) != 0u, "capture request");
     Require(device->beginFrame(device, WIDTH, HEIGHT) != 0u, "begin frame");
+}
+
+static void MeasureEmptyFrames(LaiueGraphicsDeviceV2 *device)
+{
+    enum
+    {
+        count = 2000
+    };
+    static double samples[3][count];
+    static const char *const stages[] = {"begin", "end", "frame"};
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const double start = PlatformMonotonicSeconds();
+        Begin(device, false);
+        const double recorded = PlatformMonotonicSeconds();
+        Require(device->endFrame(device) != 0u, "empty frame");
+        const double end = PlatformMonotonicSeconds();
+        samples[0][i] = recorded - start;
+        samples[1][i] = end - recorded;
+        samples[2][i] = end - start;
+    }
+    Require(Stats(device).drawCalls == 0u, "empty frame has no draws");
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        double *values = samples[i];
+        BenchmarkSortSamples(values, count);
+        LaiueTestRuntimeWrite("empty_stage=");
+        LaiueTestRuntimeWrite(stages[i]);
+        Field(" frames=", count);
+        Field(" p50_ns=", (uint64_t)(values[count / 2 - 1] * 1e9 + 0.5));
+        Field(" p95_ns=", (uint64_t)(values[count * 95 / 100 - 1] * 1e9 + 0.5));
+        Field(" p99_ns=", (uint64_t)(values[count * 99 / 100 - 1] * 1e9 + 0.5));
+        Field(" max_ns=", (uint64_t)(values[count - 1] * 1e9 + 0.5));
+        LaiueTestRuntimeWrite("\n");
+    }
 }
 
 static void Capture(LaiueGraphicsDeviceV2 *device)
@@ -296,6 +332,8 @@ LAIUE_TEST_ENTRY(GraphicsGeometryBenchmarkEntryPoint)
                 Field(" geometry_capacity_bytes=", stats.geometryPoolCapacityBytes);
                 LaiueTestRuntimeWrite("\n");
             }
+    if (longRun)
+        MeasureEmptyFrames(device);
     device->destroyHandle(device, ib);
     device->destroyHandle(device, vb);
     MeasureHandles(device);
