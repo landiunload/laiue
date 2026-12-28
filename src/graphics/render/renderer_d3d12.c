@@ -3312,6 +3312,19 @@ bool RendererUploadTexture_D3D12(Renderer *renderer, RendererTexture *texture,
                                           sizeBytes, rowPitchBytes);
 }
 
+static void CopyTextureRows(uint8_t *target, uint32_t pitch, const uint8_t *source,
+                            uint64_t sizeBytes, uint32_t rowPitchBytes)
+{
+    if (pitch == rowPitchBytes || sizeBytes == rowPitchBytes)
+    {
+        memcpy(target, source, (size_t)sizeBytes);
+        return;
+    }
+    // Bound reads by the caller's validated byte count, including padded GPU rows.
+    for (uint64_t read = 0u, write = 0u; read < sizeBytes; read += rowPitchBytes, write += pitch)
+        memcpy(target + write, source + read, rowPitchBytes);
+}
+
 bool RendererUploadTextureMip_D3D12(Renderer *renderer, RendererTexture *texture,
                                     uint32_t mipLevel, const void *data,
                                     uint64_t sizeBytes, uint32_t rowPitchBytes)
@@ -3335,6 +3348,22 @@ bool RendererUploadTextureMip_D3D12(Renderer *renderer, RendererTexture *texture
         sizeBytes != (uint64_t)mipHeight * rowPitchBytes)
         return false;
 
+    // A queued upload replaces the entire mip. Until recording starts, a
+    // consecutive update can overwrite the same bytes. Destroying a different
+    // texture may have exposed a tail belonging to an older staging block.
+    if (renderer->pendingTextureCount != 0u)
+    {
+        const PendingTextureUpload *last =
+            &renderer->pendingTextures[renderer->pendingTextureCount - 1u];
+        if (last->texture == texture && last->mipLevel == mipLevel &&
+            last->staging == renderer->textureStaging->resource)
+        {
+            CopyTextureRows(renderer->textureStaging->mapped + last->layout.Offset,
+                            last->layout.Footprint.RowPitch, data, sizeBytes, rowPitchBytes);
+            return true;
+        }
+    }
+
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout;
     UINT rows = 0u;
     UINT64 rowSize = 0u;
@@ -3356,15 +3385,7 @@ bool RendererUploadTextureMip_D3D12(Renderer *renderer, RendererTexture *texture
                         D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, TEXTURE_STAGING_CHUNK_BYTES,
                         &staging, &offset, &mapped))
         return false;
-    // Шаг чтения считается от размера источника: rows совпадает с ним по проверке
-    // выше, а прочитать больше, чем передали, такой цикл не может в принципе.
-    const uint8_t *source = (const uint8_t *)data;
-    uint8_t *target = mapped;
-    for (uint64_t read = 0u; read < sizeBytes; read += rowPitchBytes)
-    {
-        memcpy(target, source + read, (size_t)rowPitchBytes);
-        target += layout.Footprint.RowPitch;
-    }
+    CopyTextureRows(mapped, layout.Footprint.RowPitch, data, sizeBytes, rowPitchBytes);
     layout.Offset = offset;
     PendingTextureUpload *upload = &renderer->pendingTextures[renderer->pendingTextureCount++];
     upload->texture = texture;

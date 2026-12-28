@@ -604,14 +604,26 @@ static void QueuedTextureUploads(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHan
     static const uint8_t red[4] = {255u, 0u, 0u, 255u};
     static const uint8_t green[4] = {0u, 255u, 0u, 255u};
     static const uint8_t blue[4] = {0u, 0u, 255u, 255u};
-    for (uint32_t i = 0u; i < 300u; ++i)
+    // Distinct destinations force two full upload queues to use the same
+    // allocator without a frame, even when consecutive writes are folded.
+    for (uint32_t i = 0u; i < 256u; ++i)
+    {
         UploadTexel(device, texture, red);
+        UploadTexel(device, dropped, blue);
+    }
+    UploadTexel(device, texture, red);
     UploadTexel(device, texture, green);
     Begin(device);
     Submit(device, &item);
     Capture(device, 1u);
     ColorAt(0.0f, 0.0f, UINT32_C(0xff00ff00), "the last of more uploads than the queue holds wins");
 
+    item.texture = dropped;
+    Begin(device);
+    Submit(device, &item);
+    Capture(device, 1u);
+    ColorAt(0.0f, 0.0f, UINT32_C(0xffff0000), "a previously flushed texture keeps its own pixels");
+    item.texture = texture;
     UploadTexel(device, dropped, red);
     UploadTexel(device, texture, blue);
     device->destroyHandle(device, dropped);
