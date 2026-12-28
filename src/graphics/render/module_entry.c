@@ -368,6 +368,32 @@ static bool DeviceFloatIsFinite(const float *value)
     return (bits & UINT32_C(0x7f800000)) != UINT32_C(0x7f800000);
 }
 
+static bool DeviceInstanceValid(const LaiueGraphicsInstanceV2 *instance)
+{
+    // Test two float exponents per word. Adding one exponent unit sets
+    // the sign bit only for NaN/Inf and cannot carry into the next lane.
+    uint64_t words[4];
+    memcpy(words, instance, sizeof(words));
+    const uint64_t exponents = UINT64_C(0x7f8000007f800000);
+    const uint64_t unit = UINT64_C(0x0080000000800000);
+    const uint64_t signs = UINT64_C(0x8000000080000000);
+    const uint64_t transform = ((words[0] & exponents) + unit) | ((words[1] & exponents) + unit);
+    if ((transform & signs) != 0u)
+        return false;
+    if ((words[2] | words[3]) == 0u)
+        return true; // The zero quaternion is the identity.
+    const uint64_t rotation = ((words[2] & exponents) + unit) | ((words[3] & exponents) + unit);
+    if ((rotation & signs) != 0u)
+        return false;
+    double lengthSquared = 0.0;
+    for (uint32_t component = 0u; component < 4u; ++component)
+    {
+        const double value = instance->rotation[component];
+        lengthSquared += value * value;
+    }
+    return lengthSquared == 0.0 || (lengthSquared >= 0.99999 && lengthSquared <= 1.00001);
+}
+
 static void DeviceIndexBounds(const uint32_t *indices, uint32_t first, uint32_t count,
                               uint32_t *minimum, uint32_t *maximum)
 {
@@ -1498,24 +1524,8 @@ static uint32_t DeviceV2SubmitInstances(LaiueGraphicsDeviceV2 *device,
                             sampler))
         return 0u;
     for (uint32_t index = 0u; index < instanceCount; ++index)
-    {
-        const LaiueGraphicsInstanceV2 *instance = &instances[index];
-        if (!DeviceFloatIsFinite(&instance->scale))
+        if (!DeviceInstanceValid(&instances[index]))
             return 0u;
-        for (uint32_t axis = 0u; axis < 3u; ++axis)
-            if (!DeviceFloatIsFinite(&instance->originRelative[axis]))
-                return 0u;
-        double lengthSquared = 0.0;
-        for (uint32_t component = 0u; component < 4u; ++component)
-        {
-            if (!DeviceFloatIsFinite(&instance->rotation[component]))
-                return 0u;
-            const float value = instance->rotation[component];
-            lengthSquared += (double)value * (double)value;
-        }
-        if (lengthSquared != 0.0 && (lengthSquared < 0.99999 || lengthSquared > 1.00001))
-            return 0u;
-    }
     const RendererTexture *textureResource =
         texture == 0u
             ? NULL

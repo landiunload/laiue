@@ -480,6 +480,15 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     ID3D12RootSignature*       boundRootSignature;
     D3D12_GPU_VIRTUAL_ADDRESS boundIndexAddress;
     uint32_t boundIndexBytes;
+    uint32_t boundTextureSlot;
+    uint32_t boundSamplerSlot;
+    D3D12_GPU_VIRTUAL_ADDRESS boundVertexAddress;
+    D3D12_GPU_VIRTUAL_ADDRESS boundInstanceAddress;
+    struct
+    {
+        float instanceMode;
+        int32_t vertexIdOffset;
+    } boundGenericDraw;
 
     DeferredResourceRelease deferredResources[DEFERRED_RESOURCE_CAPACITY];
     uint32_t                   deferredResourceHead;
@@ -3575,9 +3584,13 @@ static void BindChunkSceneState(Renderer *renderer)
     SetPipelineStateCached(renderer, renderer->pipelineState);
 }
 
-static void BindGenericSceneState(Renderer *renderer)
+static bool BindGenericSceneState(Renderer *renderer)
 {
-    if (renderer->boundRootSignature != renderer->genericRootSignature)
+    /* Descriptor heaps are set once after command-list reset, which clears
+     * boundRootSignature. Switching back from another pass also requires
+     * every generic root argument to be written again. */
+    const bool rebind = renderer->boundRootSignature != renderer->genericRootSignature;
+    if (rebind)
     {
         SetRootSignatureCached(renderer, renderer->genericRootSignature);
         ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
@@ -3585,6 +3598,7 @@ static void BindGenericSceneState(Renderer *renderer)
             renderer->sceneConstants, 0);
     }
     SetPipelineStateCached(renderer, renderer->genericPipelineState);
+    return rebind;
 }
 
 static bool GeometryFloatIsFinite(const float *value)
@@ -3670,35 +3684,58 @@ bool RendererDrawGeometry_D3D12(Renderer *renderer, const RendererGeometryDraw *
         instanceAddress = chunk->address + offset;
     }
 
-    BindGenericSceneState(renderer);
+    const bool rebind = BindGenericSceneState(renderer);
     float transform[4] = {draw->originRelative[0], draw->originRelative[1], draw->originRelative[2],
                           draw->scale};
-    float instanceMode = draw->instanceCount == 0u ? 0.0f : 1.0f;
     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(renderer->commandList,
                                                             GENERIC_ROOT_PARAMETER_CONSTANTS, 4u,
                                                             transform, ROOT_CONSTANT_ORIGIN_OFFSET);
-    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
-        renderer->commandList, GENERIC_ROOT_PARAMETER_CONSTANTS, 1u, &instanceMode,
-        GENERIC_INSTANCE_MODE_OFFSET);
+    const float instanceMode = draw->instanceCount == 0u ? 0.0f : 1.0f;
     const int32_t vertexIdOffset =
         indices != NULL ? draw->vertexOffset : (int32_t)draw->firstElement;
-    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
-        renderer->commandList, GENERIC_ROOT_PARAMETER_CONSTANTS, 1u, &vertexIdOffset,
-        GENERIC_VERTEX_ID_OFFSET);
+    if (rebind || renderer->boundGenericDraw.instanceMode != instanceMode ||
+        renderer->boundGenericDraw.vertexIdOffset != vertexIdOffset)
+    {
+        _Static_assert(GENERIC_VERTEX_ID_OFFSET == GENERIC_INSTANCE_MODE_OFFSET + 1u &&
+                           sizeof(renderer->boundGenericDraw) == 2u * sizeof(uint32_t),
+                       "generic draw constants must occupy two adjacent words");
+        renderer->boundGenericDraw.instanceMode = instanceMode;
+        renderer->boundGenericDraw.vertexIdOffset = vertexIdOffset;
+        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
+            renderer->commandList, GENERIC_ROOT_PARAMETER_CONSTANTS, 2u,
+            &renderer->boundGenericDraw, GENERIC_INSTANCE_MODE_OFFSET);
+    }
     GeometryPoolBlock *block = &renderer->poolBlocks[mesh->allocation.blockIndex];
-    ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(
-        renderer->commandList, GENERIC_ROOT_PARAMETER_QUAD_BUFFER,
-        block->address + mesh->allocation.offsetBytes);
-    ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(
-        renderer->commandList, GENERIC_ROOT_PARAMETER_INSTANCES, instanceAddress);
-    uint32_t textureSlot =
+    const D3D12_GPU_VIRTUAL_ADDRESS vertexAddress = block->address + mesh->allocation.offsetBytes;
+    if (rebind || renderer->boundVertexAddress != vertexAddress)
+    {
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(
+            renderer->commandList, GENERIC_ROOT_PARAMETER_QUAD_BUFFER, vertexAddress);
+        renderer->boundVertexAddress = vertexAddress;
+    }
+    if (rebind || renderer->boundInstanceAddress != instanceAddress)
+    {
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(
+            renderer->commandList, GENERIC_ROOT_PARAMETER_INSTANCES, instanceAddress);
+        renderer->boundInstanceAddress = instanceAddress;
+    }
+    const uint32_t textureSlot =
         draw->texture != NULL ? draw->texture->srvSlot : renderer->genericFallbackTexture->srvSlot;
-    uint32_t samplerSlot = draw->sampler != NULL ? draw->sampler->samplerSlot : 0u;
-    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
-        renderer->commandList, GENERIC_ROOT_PARAMETER_TEXTURE, SrvGpuHandle(renderer, textureSlot));
-    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
-        renderer->commandList, GENERIC_ROOT_PARAMETER_SAMPLER,
-        SamplerGpuHandle(renderer, samplerSlot));
+    const uint32_t samplerSlot = draw->sampler != NULL ? draw->sampler->samplerSlot : 0u;
+    if (rebind || renderer->boundTextureSlot != textureSlot)
+    {
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+            renderer->commandList, GENERIC_ROOT_PARAMETER_TEXTURE,
+            SrvGpuHandle(renderer, textureSlot));
+        renderer->boundTextureSlot = textureSlot;
+    }
+    if (rebind || renderer->boundSamplerSlot != samplerSlot)
+    {
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(
+            renderer->commandList, GENERIC_ROOT_PARAMETER_SAMPLER,
+            SamplerGpuHandle(renderer, samplerSlot));
+        renderer->boundSamplerSlot = samplerSlot;
+    }
     if (indices != NULL)
     {
         GeometryPoolBlock *indexBlock = &renderer->poolBlocks[indices->allocation.blockIndex];

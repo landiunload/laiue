@@ -187,9 +187,18 @@ LAIUE_TEST_ENTRY(GraphicsGeometryBenchmarkEntryPoint)
         LAIUE_GRAPHICS_DEVICE_SERVICE_V2_CONTEXT_SIZE, NULL, NULL);
     Require(service != NULL, "device service");
     LaiueGraphicsDeviceV2 *device = NULL;
-    Require(service->createDeviceWithContext(service->context, NULL, WIDTH, HEIGHT,
-                                             LAIUE_GRAPHICS_BACKEND_VULKAN, &device) != 0u,
-            "offscreen Vulkan driver");
+#if defined(LAIUE_BENCHMARK_D3D12)
+    HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, WIDTH, HEIGHT, NULL, NULL,
+                                  GetModuleHandleW(NULL), NULL);
+    Require(window != NULL, "hidden swap chain window");
+    const uint32_t backend = LAIUE_GRAPHICS_BACKEND_D3D12;
+#else
+    void *window = NULL;
+    const uint32_t backend = LAIUE_GRAPHICS_BACKEND_VULKAN;
+#endif
+    Require(service->createDeviceWithContext(service->context, window, WIDTH, HEIGHT, backend,
+                                             &device) != 0u,
+            "graphics device");
     const bool batchSupported =
         device->structSize >= LAIUE_GRAPHICS_DEVICE_V2_INSTANCES_SIZE &&
         device->getCapabilities != NULL && device->submitInstances != NULL &&
@@ -291,6 +300,9 @@ LAIUE_TEST_ENTRY(GraphicsGeometryBenchmarkEntryPoint)
     device->destroyHandle(device, vb);
     MeasureHandles(device);
     service->destroyDevice(device);
+#if defined(LAIUE_BENCHMARK_D3D12)
+    DestroyWindow(window);
+#endif
     LaiueModuleHostDestroy(host);
     LaiueTestRuntimeWrite("verify=pixels_equal\nLAIUE_TEST_SUCCESS\n");
     LAIUE_TEST_SUCCESS();

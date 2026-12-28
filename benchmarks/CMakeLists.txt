@@ -134,6 +134,12 @@ if(TARGET laiue_render)
             "${laiue_src}/graphics/render/texture_build.c"
             STATIC INCLUDES "${laiue_src}" LIBRARIES laiue_content laiue::media_support)
     endif()
+    if(TARGET laiue_bootstrap AND WIN32 AND LAIUE_RENDER_HAS_D3D12 AND
+       LAIUE_MODULE_LIBRARY_TYPE_RESOLVED STREQUAL "SHARED")
+        laiue_add_harness(laiue_graphics_geometry_d3d12_benchmark GraphicsGeometryBenchmarkEntryPoint
+            graphics_geometry_benchmark.c BOOTSTRAP DEPENDS laiue_render
+            LIBRARIES user32 DEFINITIONS LAIUE_BENCHMARK_D3D12=1)
+    endif()
     if(TARGET laiue_bootstrap AND LAIUE_RENDER_HAS_VULKAN_TARGET AND
        LAIUE_MODULE_LIBRARY_TYPE_RESOLVED STREQUAL "SHARED")
         laiue_add_harness(laiue_graphics_geometry_benchmark GraphicsGeometryBenchmarkEntryPoint
