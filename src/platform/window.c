@@ -1,4 +1,5 @@
 #include "platform/window.h"
+#include "platform/window_defer.h"
 #include "platform/window_messages.h"
 #include "platform/efficiency_windows.h"
 
@@ -61,9 +62,6 @@ struct Window
 #define WINDOW_FRAME_MESSAGE (WM_APP + 1u)
 #define WINDOW_MODAL_FRAME_TIMER 1u
 #define WINDOW_BACKGROUND_FRAME_MILLISECONDS 50u
-// Дальний срок ожидания: кадр раньше времени безвреден, а сутки уже влезают
-// и в миллисекунды, и в сотни наносекунд таймера.
-#define WINDOW_LONGEST_DEFER_SECONDS 86400.0
 
 // Политика энергопотребления процесса (WINDOW_POWER_*), окна модуля, ещё не
 // получившие WM_DESTROY, и те из них, которых никто не видит: в фоне программа,
@@ -792,8 +790,8 @@ static void WaitForDeferredFrame(Window* window)
     }
     else
     {
-        MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(seconds * 1000.0) + 1u, QS_ALLINPUT,
-            MWMO_INPUTAVAILABLE);
+        MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)WindowDeferMilliseconds(seconds), QS_ALLINPUT,
+                                    MWMO_INPUTAVAILABLE);
     }
 }
 
@@ -877,11 +875,11 @@ void WindowRunLoop(Window* window, FrameCallback onFrame, void* userData)
         // бы vsync и ограничивал режим без него.
         if (window->frameDeferred)
         {
-            if (FrameNeedsRedraw(window))
+            if (window->frameDeferSeconds == 0.0 || FrameNeedsRedraw(window))
                 continue;
             // Let providers submit pending work and disarm idle timers before
             // sleeping. A synchronous handler can repaint or close the window.
-            if (window->beforeWait != 0 && window->frameDeferSeconds != 0.0)
+            if (window->beforeWait != 0)
             {
                 SendMessageW(window->handle, window->beforeWait, 0, 0);
                 if (window->handle == NULL)
@@ -903,10 +901,8 @@ void WindowRunLoop(Window* window, FrameCallback onFrame, void* userData)
 
 void WindowDeferNextFrame(Window* window, double seconds)
 {
-    const double limited = seconds > WINDOW_LONGEST_DEFER_SECONDS
-        ? WINDOW_LONGEST_DEFER_SECONDS : seconds;
     window->frameDeferred = true;
-    window->frameDeferSeconds = limited >= 0.0 ? limited : -1.0;
+    window->frameDeferSeconds = WindowDeferSeconds(seconds);
 }
 
 void WindowWakeFrame(Window* window)

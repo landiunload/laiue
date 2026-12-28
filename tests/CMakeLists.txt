@@ -119,7 +119,16 @@ laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.tran
 
 # Platform.
 if(WIN32 AND TARGET laiue_window)
-    laiue_add_harness(laiue_window_cursor_test WindowCursorTestEntryPoint window_cursor_test.c
+    # Intercept desktop-wide cursor calls only in this test's copy of window.c.
+    set(cursor_test_header "${CMAKE_CURRENT_SOURCE_DIR}/window_cursor_test.h")
+    if(MSVC)
+        set(cursor_test_include "/FI${cursor_test_header}")
+    else()
+        set(cursor_test_include "-include;${cursor_test_header}")
+    endif()
+    set_source_files_properties("${laiue_src}/platform/window.c" PROPERTIES
+        COMPILE_OPTIONS "${cursor_test_include}")
+    laiue_add_harness(laiue_window_cursor_test WindowCursorTestEntryPoint "${laiue_src}/platform/window.c"
         STATIC LIBRARIES laiue::platform_support user32 gdi32 dwmapi
         TEST laiue.platform.window_cursor TIMEOUT 20)
 endif()

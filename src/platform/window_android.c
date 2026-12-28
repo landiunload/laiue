@@ -9,6 +9,7 @@
 // окно: второе WindowCreate возвращает NULL.
 
 #include "platform/window.h"
+#include "platform/window_defer.h"
 
 #include "platform/system.h"
 
@@ -31,9 +32,6 @@
 #define ANDROID_ARGUMENT_BYTES 4096u
 #define ANDROID_LOG_TAG_CAPACITY 64u
 #define ANDROID_RUN_WAIT_MILLISECONDS 50
-// Дальний срок ожидания: кадр раньше времени безвреден, а сутки в
-// миллисекундах ещё влезают в int.
-#define WINDOW_LONGEST_DEFER_SECONDS 86400.0
 
 struct Window
 {
@@ -52,9 +50,8 @@ struct Window
     bool mouseLookEnabled;
     bool fullscreen;
     bool closeRequested;
-    // Кадр попросил подождать: цикл спит до события или срока, -1 — без него.
-    bool frameDeferred;
     bool redrawPending;
+    // Следующий опрос событий: 0 без ожидания, -1 без срока.
     int frameDeferMilliseconds;
     float wheelSteps;
     uint32_t text[WINDOW_TEXT_CAPACITY];
@@ -436,8 +433,8 @@ void WindowRunLoop(Window *window, FrameCallback onFrame, void *userData)
         // поверхность; иначе поток спит до следующего события. Срок
         // WindowDeferNextFrame ждёт здесь же.
         const bool drawing = window->resumed && window->surfaceReady;
-        const int deferred = window->frameDeferred ? window->frameDeferMilliseconds : 0;
-        window->frameDeferred = false;
+        const int deferred = window->frameDeferMilliseconds;
+        window->frameDeferMilliseconds = 0;
         PumpEvents(app, drawing ? deferred : -1);
         if (window->closeRequested || app->destroyRequested != 0)
             break;
@@ -450,10 +447,7 @@ void WindowDeferNextFrame(Window *window, double seconds)
 {
     if (window == NULL)
         return;
-    const double limited =
-        seconds > WINDOW_LONGEST_DEFER_SECONDS ? WINDOW_LONGEST_DEFER_SECONDS : seconds;
-    window->frameDeferred = true;
-    window->frameDeferMilliseconds = limited >= 0.0 ? (int)(limited * 1000.0) + 1 : -1;
+    window->frameDeferMilliseconds = WindowDeferMilliseconds(seconds);
 }
 
 void WindowWakeFrame(Window *window)

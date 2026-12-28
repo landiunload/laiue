@@ -1,4 +1,5 @@
 #include "platform/window.h"
+#include "platform/window_defer.h"
 
 #include "platform/frame_guard.h"
 #include "platform/keysym.h"
@@ -18,9 +19,6 @@
 #include <unistd.h>
 
 #define WINDOW_TEXT_CAPACITY 256u
-/* The furthest deadline: an early frame does no harm, and a day in
- * milliseconds still fits an int. */
-#define WINDOW_LONGEST_DEFER_SECONDS 86400.0
 
 struct Window
 {
@@ -45,11 +43,10 @@ struct Window
     /* Enter of Alt+Enter is down: the toggle waits for its release. */
     bool fullscreenKeyHeld;
     bool closeRequested;
-    /* The frame asked to wait: the run loop sleeps until an event or the
-     * deadline. WindowWakeFrame writes to the pipe from any thread. */
-    bool frameDeferred;
     bool redrawPending;
-    double frameDeferSeconds;
+    /* A zero deadline still polls the wake pipe without blocking. */
+    bool frameDeferred;
+    int frameDeferMilliseconds;
     int wakeRead;
     int wakeWrite;
     float wheelSteps;
@@ -300,9 +297,7 @@ static void WaitForDeferredFrame(Window *window)
         {.fd = ConnectionNumber(window->display), .events = POLLIN},
         {.fd = window->wakeRead, .events = POLLIN},
     };
-    const int timeout =
-        window->frameDeferSeconds < 0.0 ? -1 : (int)(window->frameDeferSeconds * 1000.0) + 1;
-    (void)poll(sources, 2u, timeout);
+    (void)poll(sources, 2u, window->frameDeferMilliseconds);
     if ((sources[1].revents & POLLIN) == 0)
         return;
     char bytes[16];
@@ -342,10 +337,8 @@ void WindowDeferNextFrame(Window *window, double seconds)
 {
     if (window == NULL)
         return;
-    const double limited =
-        seconds > WINDOW_LONGEST_DEFER_SECONDS ? WINDOW_LONGEST_DEFER_SECONDS : seconds;
     window->frameDeferred = true;
-    window->frameDeferSeconds = limited >= 0.0 ? limited : -1.0;
+    window->frameDeferMilliseconds = WindowDeferMilliseconds(seconds);
 }
 
 void WindowWakeFrame(Window *window)
