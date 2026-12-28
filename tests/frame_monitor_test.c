@@ -152,6 +152,57 @@ static void TestSpikes(void)
     LaiueFrameMonitorDestroy(monitor);
 }
 
+static void TestSpikeThresholds(void)
+{
+    LaiueFrameMonitorSpike spike = {.structSize = sizeof(spike)};
+    LaiueFrameMonitor *monitor = Create(16u, 100u, 0u);
+    for (uint32_t frame = 0u; frame < 32u; ++frame)
+        LaiueFrameMonitorSubmitFrame(monitor, frame, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, 100u, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, 101u, NULL, 0u);
+    Expect(LaiueFrameMonitorSpikeCount(monitor) == 1u &&
+               LaiueFrameMonitorGetSpike(monitor, 0u, &spike) && spike.thresholdNanoseconds == 100u,
+           "only the fixed budget applies when the median factor is disabled");
+    LaiueFrameMonitorDestroy(monitor);
+
+    monitor = Create(16u, 0u, 200u);
+    LaiueFrameMonitorSubmitFrame(monitor, 10u, NULL, 0u);
+    for (uint32_t frame = 0u; frame < 16u; ++frame)
+        LaiueFrameMonitorSubmitFrame(monitor, 0u, NULL, 0u);
+    for (uint32_t frame = 0u; frame < 9u; ++frame)
+        LaiueFrameMonitorSubmitFrame(monitor, 40u, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, 81u, NULL, 0u);
+    Expect(LaiueFrameMonitorSpikeCount(monitor) == 1u &&
+               LaiueFrameMonitorGetSpike(monitor, 0u, &spike) && spike.thresholdNanoseconds == 80u,
+           "a zero median disables the relative threshold until the first positive median");
+    LaiueFrameMonitorReset(monitor);
+    LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
+    Expect(LaiueFrameMonitorSpikeCount(monitor) == 0u, "an unrepresentable threshold saturates");
+    LaiueFrameMonitorSummary stats = {.structSize = sizeof(stats)};
+    Expect(LaiueFrameMonitorGetSummary(monitor, &stats) && stats.meanNanoseconds == UINT64_MAX &&
+               stats.framesPerSecondMilli == 0u,
+           "the sum may overflow even though the mean is representable");
+    LaiueFrameMonitorReset(monitor);
+    LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, 2u, NULL, 0u);
+    Expect(LaiueFrameMonitorGetSummary(monitor, &stats) &&
+               stats.meanNanoseconds == (UINT64_C(1) << 63u) && stats.framesPerSecondMilli == 0u,
+           "a wrapped sum must not manufacture a high frame rate");
+    LaiueFrameMonitorDestroy(monitor);
+
+    monitor = Create(16u, 0u, 50u);
+    const uint64_t median = UINT64_MAX - 2u;
+    LaiueFrameMonitorSubmitFrame(monitor, median, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, median / 2u, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, median / 2u + 1u, NULL, 0u);
+    Expect(LaiueFrameMonitorSpikeCount(monitor) == 1u &&
+               LaiueFrameMonitorGetSpike(monitor, 0u, &spike) &&
+               spike.thresholdNanoseconds == median / 2u,
+           "the product can exceed 64 bits even when the threshold fits");
+    LaiueFrameMonitorDestroy(monitor);
+}
+
 static void TestClock(void)
 {
     LaiueFrameMonitor *monitor = Create(16u, 0u, 0u);
@@ -192,6 +243,7 @@ LAIUE_TEST_ENTRY(FrameMonitorTestEntryPoint)
 #endif
     TestPercentiles();
     TestSpikes();
+    TestSpikeThresholds();
     TestClock();
     LaiueTestRuntimeWrite("frame monitor: passed\n");
     LAIUE_TEST_SUCCESS();
