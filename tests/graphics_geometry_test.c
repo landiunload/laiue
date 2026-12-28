@@ -518,6 +518,45 @@ static void TexturedIndices(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHandle i
     ColorAt(0.25f, -0.25f, UINT32_C(0xff00ff00), "indexed bottom right retains UV (1,0)");
     ColorAt(-0.25f, 0.25f, UINT32_C(0xffff0000), "indexed top left retains UV (0,1)");
     ColorAt(0.25f, 0.25f, UINT32_C(0xff00ffff), "indexed top right retains UV (1,1)");
+
+    // Sample past the right edge. Each draw changes just one binding and
+    // the next command list starts with the same bindings as the last draw.
+    for (uint32_t i = 0u; i < 4u; ++i)
+        white[i].uv[0] += 1.0f;
+    const LaiueGraphicsHandle shifted =
+        Buffer(device, LAIUE_GRAPHICS_BUFFER_USAGE_VERTEX, white, sizeof(white));
+    LaiueGraphicsHandle repeat = 0u;
+    samplerDesc.addressModeU = LAIUE_GRAPHICS_ADDRESS_REPEAT;
+    Expect(device->createSampler(device, &samplerDesc, &repeat) != 0u, "repeat sampler creates");
+    for (uint32_t frame = 0u; frame < 2u; ++frame)
+    {
+        Begin(device);
+        item = Item(vb, ib, 0u, 0, -1.0f, -0.5f, 2.0f);
+        item.texture = texture;
+        item.sampler = sampler;
+        Submit(device, &item);
+        item.originRelative[0] += 0.5f;
+        item.vertexBuffer = shifted;
+        Submit(device, &item);
+        item.originRelative[0] += 0.5f;
+        item.sampler = repeat;
+        Submit(device, &item);
+        item.originRelative[0] += 0.5f;
+        item.texture = 0u;
+        Submit(device, &item);
+        item = Item(vb, ib, 0u, 0, -1.0f, 0.0f, 2.0f);
+        item.texture = texture;
+        item.sampler = sampler;
+        Submit(device, &item);
+        Capture(device, 5u);
+        ColorAt(-0.875f, -0.375f, UINT32_C(0xff0000ff), "the first draw binds every input");
+        ColorAt(-0.375f, -0.375f, UINT32_C(0xff00ff00), "new UVs use the same clamp sampler");
+        ColorAt(0.125f, -0.375f, UINT32_C(0xff0000ff), "repeat applies to the same texture");
+        ColorAt(0.625f, -0.375f, UINT32_C(0xffffffff), "removing a texture selects the fallback");
+        ColorAt(-0.875f, 0.125f, UINT32_C(0xff0000ff), "the original bindings can be restored");
+    }
+    device->destroyHandle(device, repeat);
+    device->destroyHandle(device, shifted);
     device->destroyHandle(device, sampler);
     device->destroyHandle(device, texture);
     device->destroyHandle(device, vb);
@@ -565,14 +604,26 @@ static void QueuedTextureUploads(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHan
     static const uint8_t red[4] = {255u, 0u, 0u, 255u};
     static const uint8_t green[4] = {0u, 255u, 0u, 255u};
     static const uint8_t blue[4] = {0u, 0u, 255u, 255u};
-    for (uint32_t i = 0u; i < 300u; ++i)
+    // Distinct destinations force two full upload queues to use the same
+    // allocator without a frame, even when consecutive writes are folded.
+    for (uint32_t i = 0u; i < 256u; ++i)
+    {
         UploadTexel(device, texture, red);
+        UploadTexel(device, dropped, blue);
+    }
+    UploadTexel(device, texture, red);
     UploadTexel(device, texture, green);
     Begin(device);
     Submit(device, &item);
     Capture(device, 1u);
     ColorAt(0.0f, 0.0f, UINT32_C(0xff00ff00), "the last of more uploads than the queue holds wins");
 
+    item.texture = dropped;
+    Begin(device);
+    Submit(device, &item);
+    Capture(device, 1u);
+    ColorAt(0.0f, 0.0f, UINT32_C(0xffff0000), "a previously flushed texture keeps its own pixels");
+    item.texture = texture;
     UploadTexel(device, dropped, red);
     UploadTexel(device, texture, blue);
     device->destroyHandle(device, dropped);
@@ -864,8 +915,25 @@ static void InvalidGeometry(LaiueGraphicsDeviceV2 *device, LaiueGraphicsDeviceV2
     valid.scale = invalid.value;
     Expect(device->submitInstances(device, &item, &valid, 1u) == 0u,
            "nonfinite instance scale is rejected before recording");
+    LaiueGraphicsInstanceV2 mixed[3] = {
+        {.scale = 1.0f}, {.scale = -1.0f, .rotation = {0.0f, 0.0f, 0.6f, 0.8f}}, valid};
+    Expect(device->submitInstances(device, &item, mixed, 3u) == 0u,
+           "a bad final transform rejects the entire mixed rotation batch");
     RejectNonfiniteFields(device, &item);
     Capture(device, 0u);
+
+    // Adjacent binary32 values straddle each end of the squared-length tolerance.
+    static const uint32_t rotations[] = {0x3f7fffacu, 0x3f7fffadu, 0x3f800029u, 0x3f80002au,
+                                         0x80000000u};
+    Begin(device);
+    valid.scale = 1.0f;
+    for (uint32_t i = 0u; i < sizeof(rotations) / sizeof(rotations[0]); ++i)
+    {
+        memcpy(&valid.rotation[3], &rotations[i], sizeof(float));
+        const bool accepted = device->submitInstances(device, &item, &valid, 1u) != 0u;
+        Expect(accepted == (i != 0u && i != 3u), "quaternion length boundaries and signed zero");
+    }
+    Capture(device, 3u);
     device->destroyHandle(device, replacement);
     other->destroyHandle(other, foreign);
 

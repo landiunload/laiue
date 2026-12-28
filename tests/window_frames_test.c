@@ -3,6 +3,7 @@
 
 #include "mod/module_host.h"
 #include "platform/system.h"
+#include "platform/window_defer.h"
 #include "platform/window_service.h"
 #include "test_runtime.h"
 
@@ -207,6 +208,10 @@ static void Cleanup(void *data)
 
 LAIUE_TEST_ENTRY(WindowFramesTestEntryPoint)
 {
+    Expect(WindowDeferMilliseconds(0.0) == 0 && WindowDeferMilliseconds(-0.0) == 0 &&
+               WindowDeferMilliseconds(-0.1) == -1 && WindowDeferMilliseconds(0.0001) == 1 &&
+               WindowDeferMilliseconds(1e20) == WindowDeferMilliseconds(86400.0),
+           "poll, infinite wait and bounded positive deadlines stay distinct");
     static wchar_t directory[LAIUE_PLATFORM_PATH_CAPACITY];
     static wchar_t modulePath[LAIUE_PLATFORM_PATH_CAPACITY];
     static LaiueModuleHostConfigV1 config;
