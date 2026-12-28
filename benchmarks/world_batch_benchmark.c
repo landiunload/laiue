@@ -21,6 +21,7 @@
 // пиковая память процесса (commit/working set) — так транзиент одного пакета
 // виден без примеси остальных сценариев.
 
+#include "benchmark_samples.h"
 #include "platform/system.h"
 #include "test_runtime.h"
 #include "numeric/numeric_service.h"
@@ -231,43 +232,23 @@ static void PrintPeakMemory(void)
 
 // === Общие помощники ===
 
-static void SortSamples(double* samples, uint32_t count)
+static void ReportScenario(const char *name, double samples[WORLD_BENCH_SAMPLES],
+                           uint64_t operations, uint64_t checksum)
 {
-    for (uint32_t index = 1u; index < count; ++index)
-    {
-        double value = samples[index];
-        uint32_t insertion = index;
-        while (insertion > 0u && samples[insertion - 1u] > value)
-        {
-            samples[insertion] = samples[insertion - 1u];
-            --insertion;
-        }
-        samples[insertion] = value;
-    }
-}
-
-static void ReportScenario(const char* name, const double* samples,
-    uint32_t sampleCount, uint64_t operations, uint64_t checksum)
-{
-    double sorted[WORLD_BENCH_SAMPLES];
-    for (uint32_t index = 0u; index < sampleCount; ++index)
-    {
-        sorted[index] = samples[index];
-    }
-    SortSamples(sorted, sampleCount);
+    BenchmarkSortSamples(samples, WORLD_BENCH_SAMPLES);
 
     WriteText("RESULT ");
     WriteText(name);
     WriteText(" ops=");
     WriteUnsigned(operations);
     WriteText(" samples=");
-    WriteUnsigned(sampleCount);
+    WriteUnsigned(WORLD_BENCH_SAMPLES);
     WriteText(" min=");
-    WriteMilliseconds(sorted[0]);
+    WriteMilliseconds(samples[0]);
     WriteText(" median=");
-    WriteMilliseconds(sorted[sampleCount / 2u]);
+    WriteMilliseconds(samples[WORLD_BENCH_SAMPLES / 2u]);
     WriteText(" max=");
-    WriteMilliseconds(sorted[sampleCount - 1u]);
+    WriteMilliseconds(samples[WORLD_BENCH_SAMPLES - 1u]);
     WriteText(" checksum=");
     WriteHex(checksum);
     WriteText("\n");
@@ -412,8 +393,7 @@ static void RunSingleToggle(uint32_t rounds)
     }
     checksum = WorldGetRevision(world);
     checksum = checksum * 1000003u + (uint64_t)WorldGetBlock(world, blockX[0], blockY[0], blockZ[0]);
-    ReportScenario("single_toggle", samples, WORLD_BENCH_SAMPLES,
-        (uint64_t)rounds * coordinateCount * 2u, checksum);
+    ReportScenario("single_toggle", samples, (uint64_t)rounds * coordinateCount * 2u, checksum);
     WorldDestroy(world);
 }
 
@@ -471,8 +451,8 @@ static void RunDeltaHighwaterSparse(void)
 
     uint64_t checksum = WorldGetRevision(world) * 1000003u +
                         WorldGetBlock(world, 0, 0, 0);
-    ReportScenario("delta_highwater_sparse", samples, WORLD_BENCH_SAMPLES,
-        (uint64_t)(deltaCount - 1u) * WORLD_BENCH_SAMPLES, checksum);
+    ReportScenario("delta_highwater_sparse", samples,
+                   (uint64_t)(deltaCount - 1u) * WORLD_BENCH_SAMPLES, checksum);
     WriteText("MEMORY delta_highwater_sparse empty=");
     WriteUnsigned(emptyBytes);
     WriteText(" high_water=");
@@ -560,8 +540,7 @@ static void RunSingleUpdate(const char* name, uint32_t perChunk,
         samples[sample] = (PlatformMonotonicSeconds() - start) * 1000.0;
     }
     uint64_t checksum = SampleChecksum(world, coordinates, count);
-    ReportScenario(name, samples, WORLD_BENCH_SAMPLES,
-        (uint64_t)rounds * count, checksum);
+    ReportScenario(name, samples, (uint64_t)rounds * count, checksum);
     PlatformFree(coordinates);
     WorldDestroy(world);
 }
@@ -630,8 +609,7 @@ static void RunBatch(const char* name, uint32_t perChunk, uint32_t chunkCount,
             &checksum);
     }
     uint64_t finalChecksum = SampleChecksum(world, even, count);
-    ReportScenario(name, samples, WORLD_BENCH_SAMPLES, (uint64_t)rounds * count,
-        finalChecksum);
+    ReportScenario(name, samples, (uint64_t)rounds * count, finalChecksum);
 
     PlatformFree(even);
     PlatformFree(odd);

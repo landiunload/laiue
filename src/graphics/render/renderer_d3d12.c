@@ -147,15 +147,9 @@ void RendererDestroyTexture_D3D12(Renderer *renderer, RendererTexture *texture);
 #define MAX_PENDING_TEXTURE_UPLOADS 256u
 #define TEXTURE_STAGING_LIMIT_BYTES (UINT64_C(256) << 20)
 #define TEXTURE_STAGING_CHUNK_BYTES (UINT64_C(64) << 10)
-// Инстансное кольцо — чанковый upload-пул: кадровый слот начинает с одного
-// небольшого чанка и добавляет новый только тогда, когда очередной вызов
-// перестаёт влезать в уже существующие. Стартовая плата падает с 2 x 16 МиБ
-// до 2 x INSTANCE_CHUNK_BYTES, но ни один вызов не теряется: под него либо
-// находится место в существующем чанке, либо выделяется новый. Чанки не
-// уничтожаются, пока рендерер жив, поэтому GPU никогда не читает освобождённую
-// память, а фенс слота гарантирует, что кадр перезаписывает только тот чанк,
-// который GPU уже перестал читать.
-#define INSTANCE_CHUNK_BYTES (1u * 1024u * 1024u)
+// Chunk zero borrows the mesh upload ring until a draw needs its full capacity.
+// Both kinds of upload are retired by the same frame-slot fence.
+#define INSTANCE_CHUNK_BYTES MESH_UPLOAD_BYTES_PER_FRAME
 // Бюджет на кадровый слот. Он выше прежних 16 МиБ: нагрузка сверх старого
 // лимита теперь не отбрасывается молча, но остаётся ограниченной.
 #define INSTANCE_MAX_BYTES_PER_FRAME (64u * 1024u * 1024u)
@@ -456,10 +450,8 @@ struct Renderer // NOLINT(clang-analyzer-optin.performance.Padding)
     StagingOverflow*           textureStaging;
     uint64_t                   textureStagingBytes;
     RendererTexture*           retiredTextures;
-    // Чанковый пул инстансов, по независимому набору на кадровый слот.
-    // instanceChunkIndex/Offset — монотонный курсор записи внутри кадра,
-    // сбрасываемый при переходе слота; instancePoolBytes — сумма ёмкостей
-    // всех выделенных чанков слота (чанки не уменьшаются).
+    // The logical budget includes the first chunk even when borrowed.
+    // Only chunks with a non-null buffer own a resource.
     InstanceChunk              instanceChunks[FRAME_COUNT]
                                              [INSTANCE_MAX_CHUNKS_PER_FRAME];
     uint32_t                   instanceChunkCount[FRAME_COUNT];
@@ -643,10 +635,18 @@ static void SetRootSignatureCached(Renderer *renderer, ID3D12RootSignature *root
     renderer->instanceOriginActive = false;
 }
 
+// Removal advances every monitored fence to UINT64_MAX. Reject the work
+// before submission: a post-submit wait would already appear complete, even
+// if a software adapter still had workers using the frame's resources.
+static bool DeviceWasRemoved(const Renderer *renderer)
+{
+    return ID3D12Fence_GetCompletedValue(renderer->fence) == UINT64_MAX;
+}
+
 static bool WaitForGpu(Renderer *renderer)
 {
-    if (!SignalD3D12Fence(renderer->commandQueue, renderer->fence,
-                          &renderer->lastSignaledFenceValue))
+    if (DeviceWasRemoved(renderer) || !SignalD3D12Fence(renderer->commandQueue, renderer->fence,
+                                                        &renderer->lastSignaledFenceValue))
         return false;
     const UINT64 target = renderer->lastSignaledFenceValue;
     if (!WaitForD3D12Fence(renderer->fence, renderer->fenceEvent, target, INFINITE, NULL))
@@ -1709,130 +1709,80 @@ static bool CreateUiPipelineState(Renderer* renderer)
                                            &renderer->uiPipelineState);
 }
 
-static bool CreateUiQuadBuffers(Renderer* renderer)
+static bool CreateMappedUpload(Renderer *renderer, uint64_t bytes, ID3D12Resource **outBuffer,
+                               uint8_t **outMapped)
 {
-    D3D12_HEAP_PROPERTIES heapProperties = { .Type = D3D12_HEAP_TYPE_UPLOAD };
+    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_UPLOAD};
+    const D3D12_RESOURCE_DESC description = {
+        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+        .Width = bytes,
+        .Height = 1,
+        .DepthOrArraySize = 1,
+        .MipLevels = 1,
+        .SampleDesc = {.Count = 1},
+        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    };
+    ID3D12Resource *buffer = NULL;
+    if (FAILED(ID3D12Device_CreateCommittedResource(renderer->device, &heap, D3D12_HEAP_FLAG_NONE,
+                                                    &description, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                    NULL, &IID_ID3D12Resource, (void **)&buffer)))
+        return false;
 
-    D3D12_RESOURCE_DESC description;
-    memset(&description, 0, sizeof(description));
-    description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    description.Width = (UINT64)RENDERER_UI_MAX_QUADS * UI_QUAD_BYTES;
-    description.Height = 1;
-    description.DepthOrArraySize = 1;
-    description.MipLevels = 1;
-    description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    description.SampleDesc.Count = 1;
+    const D3D12_RANGE noReads = {0, 0};
+    void *mapped = NULL;
+    if (FAILED(ID3D12Resource_Map(buffer, 0, &noReads, &mapped)))
+    {
+        ID3D12Resource_Release(buffer);
+        return false;
+    }
+    *outBuffer = buffer;
+    *outMapped = mapped;
+    return true;
+}
 
+static bool CreateUiQuadBuffers(Renderer *renderer)
+{
     for (UINT i = 0; i < FRAME_COUNT; ++i)
     {
-        if (FAILED(ID3D12Device_CreateCommittedResource(renderer->device, &heapProperties,
-            D3D12_HEAP_FLAG_NONE, &description, D3D12_RESOURCE_STATE_GENERIC_READ,
-            NULL, &IID_ID3D12Resource, (void**)&renderer->uiQuadBuffers[i])))
-        {
+        if (!CreateMappedUpload(renderer, (uint64_t)RENDERER_UI_MAX_QUADS * UI_QUAD_BYTES,
+                                &renderer->uiQuadBuffers[i], &renderer->uiQuadMapped[i]))
             return false;
-        }
-
-        D3D12_RANGE emptyRange = { 0, 0 };
-        if (FAILED(ID3D12Resource_Map(renderer->uiQuadBuffers[i], 0, &emptyRange,
-            (void**)&renderer->uiQuadMapped[i])))
-        {
-            return false;
-        }
     }
     return true;
 }
 
-static bool CreateMeshUploadBuffers(Renderer* renderer)
+static bool CreateMeshUploadBuffers(Renderer *renderer)
 {
-    D3D12_HEAP_PROPERTIES heapProperties = { .Type = D3D12_HEAP_TYPE_UPLOAD };
-    D3D12_RESOURCE_DESC description;
-    memset(&description, 0, sizeof(description));
-    description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    description.Width = (UINT64)MESH_UPLOAD_BYTES_PER_FRAME;
-    description.Height = 1;
-    description.DepthOrArraySize = 1;
-    description.MipLevels = 1;
-    description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    description.SampleDesc.Count = 1;
-
     for (UINT i = 0; i < FRAME_COUNT; ++i)
     {
-        if (FAILED(ID3D12Device_CreateCommittedResource(renderer->device,
-            &heapProperties, D3D12_HEAP_FLAG_NONE, &description,
-            D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-            &IID_ID3D12Resource, (void**)&renderer->meshUploadBuffers[i])))
-        {
+        if (!CreateMappedUpload(renderer, (uint64_t)MESH_UPLOAD_BYTES_PER_FRAME,
+                                &renderer->meshUploadBuffers[i], &renderer->meshUploadMapped[i]))
             return false;
-        }
-        D3D12_RANGE emptyRange = { 0, 0 };
-        if (FAILED(ID3D12Resource_Map(renderer->meshUploadBuffers[i], 0,
-            &emptyRange, (void**)&renderer->meshUploadMapped[i])))
-        {
-            return false;
-        }
+
+        // Keep a valid t3 address even if the mesh prefix fills the ring.
+        renderer->instanceChunks[i][0] = (InstanceChunk){
+            .mapped = renderer->meshUploadMapped[i],
+            .address = ID3D12Resource_GetGPUVirtualAddress(renderer->meshUploadBuffers[i]),
+            .capacityBytes = INSTANCE_CHUNK_BYTES,
+        };
+        renderer->instanceChunkCount[i] = 1;
+        renderer->instancePoolBytes[i] = INSTANCE_CHUNK_BYTES;
     }
     return true;
 }
 
-// Создаёт ещё один инстансный чанк в слоте и делает его mapped. Чанк для
-// одиночного вызова больше базового выделяется ровно под этот вызов.
-static bool CreateInstanceChunk(Renderer* renderer, uint32_t slot,
-    uint32_t index, uint32_t capacityBytes)
+static bool CreateInstanceChunk(Renderer *renderer, InstanceChunk *chunk, uint32_t bytes)
 {
-    D3D12_HEAP_PROPERTIES heapProperties = { .Type = D3D12_HEAP_TYPE_UPLOAD };
-    D3D12_RESOURCE_DESC description;
-    memset(&description, 0, sizeof(description));
-    description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    description.Width = capacityBytes;
-    description.Height = 1;
-    description.DepthOrArraySize = 1;
-    description.MipLevels = 1;
-    description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    description.SampleDesc.Count = 1;
-
-    InstanceChunk* chunk = &renderer->instanceChunks[slot][index];
-    if (FAILED(ID3D12Device_CreateCommittedResource(renderer->device,
-        &heapProperties, D3D12_HEAP_FLAG_NONE, &description,
-        D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-        &IID_ID3D12Resource, (void**)&chunk->buffer)))
-    {
+    if (!CreateMappedUpload(renderer, bytes, &chunk->buffer, &chunk->mapped))
         return false;
-    }
-
-    D3D12_RANGE emptyRange = { 0, 0 };
-    if (FAILED(ID3D12Resource_Map(chunk->buffer, 0, &emptyRange,
-        (void**)&chunk->mapped)))
-    {
-        ID3D12Resource_Release(chunk->buffer);
-        chunk->buffer = NULL;
-        return false;
-    }
-
-    chunk->capacityBytes = capacityBytes;
+    chunk->capacityBytes = bytes;
     chunk->address = ID3D12Resource_GetGPUVirtualAddress(chunk->buffer);
-    renderer->instanceChunkCount[slot] = index + 1;
     return true;
 }
 
-// Лениво создаёт первый чанк слота: без него корневой SRV t3, который
-// проходы сцены выставляют до инстансных вызовов, указывал бы в никуда.
-static bool EnsureInstancePool(Renderer* renderer, uint32_t slot)
+static uint32_t MeshUploadOffset(const Renderer *renderer, uint32_t slot)
 {
-    if (renderer->instanceChunkCount[slot] != 0)
-    {
-        return true;
-    }
-    if (renderer->instancePoolBytes[slot]
-        > INSTANCE_MAX_BYTES_PER_FRAME - INSTANCE_CHUNK_BYTES)
-    {
-        return false;
-    }
-    if (!CreateInstanceChunk(renderer, slot, 0, INSTANCE_CHUNK_BYTES))
-    {
-        return false;
-    }
-    renderer->instancePoolBytes[slot] = INSTANCE_CHUNK_BYTES;
-    return true;
+    return (renderer->meshUploadOffsets[slot] + 15u) & ~15u;
 }
 
 // Резервирует contiguous-диапазон под один вызов. Курсор внутри кадра
@@ -1842,7 +1792,7 @@ static bool ReserveInstanceSpace(Renderer* renderer, uint32_t slot,
     uint32_t bytes, uint32_t* outChunkIndex, uint32_t* outOffset)
 {
     uint32_t chunkIndex = renderer->instanceChunkIndex[slot];
-    uint32_t offset = (renderer->instanceChunkOffset[slot] + 15u) & ~15u;
+    uint32_t offset = renderer->instanceChunkOffset[slot];
 
     while (chunkIndex < renderer->instanceChunkCount[slot])
     {
@@ -1851,6 +1801,20 @@ static bool ReserveInstanceSpace(Renderer* renderer, uint32_t slot,
             && bytes <= chunk->capacityBytes - offset)
         {
             break;
+        }
+        if (chunk->buffer == NULL)
+        {
+            // Only the mesh prefix prevented this batch from fitting. Earlier
+            // draws still refer to the live mesh buffer. Keep their logical
+            // space reserved and preserve any later chunks from older frames.
+            const uint32_t used = offset - MeshUploadOffset(renderer, slot);
+            if (bytes <= INSTANCE_CHUNK_BYTES - used)
+            {
+                if (!CreateInstanceChunk(renderer, chunk, INSTANCE_CHUNK_BYTES))
+                    return false;
+                offset = used;
+                break;
+            }
         }
         chunkIndex++;
         offset = 0u;
@@ -1870,10 +1834,12 @@ static bool ReserveInstanceSpace(Renderer* renderer, uint32_t slot,
         {
             return false;
         }
-        if (!CreateInstanceChunk(renderer, slot, chunkIndex, capacityBytes))
+        if (!CreateInstanceChunk(renderer, &renderer->instanceChunks[slot][chunkIndex],
+                                 capacityBytes))
         {
             return false;
         }
+        renderer->instanceChunkCount[slot]++;
         renderer->instancePoolBytes[slot] += capacityBytes;
         offset = 0u;
     }
@@ -2756,7 +2722,8 @@ static LRESULT CALLBACK MailboxProc(HWND window, UINT message, WPARAM wParam, LP
     {
         renderer->pendingPresent = 0;
         renderer->lastPresent = now.QuadPart;
-        if (FAILED(IDXGISwapChain3_Present(renderer->swapChain, 0, 0)))
+        if (DeviceWasRemoved(renderer) ||
+            FAILED(IDXGISwapChain3_Present(renderer->swapChain, 0, 0)))
         {
             renderer->frameFailed = true;
             // Let the owner observe device loss even on an indefinite wait.
@@ -2880,43 +2847,12 @@ static void RewindUploadSlot(Renderer* renderer, uint32_t frameIndex)
     ReleaseStagingOverflow(renderer, frameIndex);
 }
 
-static bool EnsureLargeMeshUploadBuffer(Renderer* renderer, uint32_t frameIndex)
+static bool EnsureLargeMeshUploadBuffer(Renderer *renderer, uint32_t frameIndex)
 {
-    if (renderer->largeMeshUploadBuffers[frameIndex] != NULL)
-    {
-        return true;
-    }
-
-    D3D12_HEAP_PROPERTIES heapProperties = { .Type = D3D12_HEAP_TYPE_UPLOAD };
-    D3D12_RESOURCE_DESC description;
-    memset(&description, 0, sizeof(description));
-    description.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    description.Width = (UINT64)LARGE_MESH_UPLOAD_BYTES_PER_FRAME;
-    description.Height = 1;
-    description.DepthOrArraySize = 1;
-    description.MipLevels = 1;
-    description.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    description.SampleDesc.Count = 1;
-
-    if (FAILED(ID3D12Device_CreateCommittedResource(renderer->device,
-        &heapProperties, D3D12_HEAP_FLAG_NONE, &description,
-        D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-        &IID_ID3D12Resource,
-        (void**)&renderer->largeMeshUploadBuffers[frameIndex])))
-    {
-        return false;
-    }
-
-    D3D12_RANGE emptyRange = { 0, 0 };
-    if (FAILED(ID3D12Resource_Map(renderer->largeMeshUploadBuffers[frameIndex],
-        0, &emptyRange,
-        (void**)&renderer->largeMeshUploadMapped[frameIndex])))
-    {
-        ID3D12Resource_Release(renderer->largeMeshUploadBuffers[frameIndex]);
-        renderer->largeMeshUploadBuffers[frameIndex] = NULL;
-        return false;
-    }
-    return true;
+    return renderer->largeMeshUploadBuffers[frameIndex] != NULL ||
+           CreateMappedUpload(renderer, (uint64_t)LARGE_MESH_UPLOAD_BYTES_PER_FRAME,
+                              &renderer->largeMeshUploadBuffers[frameIndex],
+                              &renderer->largeMeshUploadMapped[frameIndex]);
 }
 
 // Место под запись в цепочке staging-блоков: в последнем блоке, а если там
@@ -3041,7 +2977,7 @@ static bool UploadGeometryBytes_D3D12(Renderer *renderer, const void *data, uint
 
     ID3D12Resource* staging = NULL;
     uint32_t frameIndex = renderer->frameIndex;
-    uint32_t sourceOffset = (renderer->meshUploadOffsets[frameIndex] + 15u) & ~15u;
+    uint32_t sourceOffset = MeshUploadOffset(renderer, frameIndex);
     bool fitsSmallRing = sourceOffset <= MESH_UPLOAD_BYTES_PER_FRAME
         && sizeBytes <= MESH_UPLOAD_BYTES_PER_FRAME - sourceOffset;
     if (fitsSmallRing)
@@ -3587,18 +3523,32 @@ static void BindChunkSceneState(Renderer *renderer)
     SetPipelineStateCached(renderer, renderer->pipelineState);
 }
 
-static bool BindGenericSceneState(Renderer *renderer)
+static bool BindGenericSceneState(Renderer *renderer, const RendererGeometryDraw *draw)
 {
     /* Descriptor heaps are set once after command-list reset, which clears
      * boundRootSignature. Switching back from another pass also requires
      * every generic root argument to be written again. */
     const bool rebind = renderer->boundRootSignature != renderer->genericRootSignature;
+    _Static_assert(offsetof(RendererGeometryDraw, scale) ==
+                       offsetof(RendererGeometryDraw, originRelative) + 3u * sizeof(float),
+                   "the transform occupies four adjacent words");
+    const uint8_t *transform =
+        (const uint8_t *)draw + offsetof(RendererGeometryDraw, originRelative);
+    uint32_t *origin = renderer->sceneConstants + ROOT_CONSTANT_ORIGIN_OFFSET;
     if (rebind)
     {
+        memcpy(origin, transform, 4u * sizeof(float));
         SetRootSignatureCached(renderer, renderer->genericRootSignature);
         ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
             renderer->commandList, GENERIC_ROOT_PARAMETER_CONSTANTS, ROOT_CONSTANT_COUNT,
             renderer->sceneConstants, 0);
+    }
+    else if (memcmp(origin, transform, 4u * sizeof(float)) != 0)
+    {
+        memcpy(origin, transform, 4u * sizeof(float));
+        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
+            renderer->commandList, GENERIC_ROOT_PARAMETER_CONSTANTS, 4u, transform,
+            ROOT_CONSTANT_ORIGIN_OFFSET);
     }
     SetPipelineStateCached(renderer, renderer->genericPipelineState);
     return rebind;
@@ -3687,12 +3637,7 @@ bool RendererDrawGeometry_D3D12(Renderer *renderer, const RendererGeometryDraw *
         instanceAddress = chunk->address + offset;
     }
 
-    const bool rebind = BindGenericSceneState(renderer);
-    float transform[4] = {draw->originRelative[0], draw->originRelative[1], draw->originRelative[2],
-                          draw->scale};
-    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(renderer->commandList,
-                                                            GENERIC_ROOT_PARAMETER_CONSTANTS, 4u,
-                                                            transform, ROOT_CONSTANT_ORIGIN_OFFSET);
+    const bool rebind = BindGenericSceneState(renderer, draw);
     const float instanceMode = draw->instanceCount == 0u ? 0.0f : 1.0f;
     const int32_t vertexIdOffset =
         indices != NULL ? draw->vertexOffset : (int32_t)draw->firstElement;
@@ -3980,7 +3925,8 @@ static bool FlushUploads(Renderer *renderer)
         renderer->boundIndexBytes = 0u;
         RecordPendingUploads(renderer);
         RecordTextureUploads(renderer);
-        if (FAILED(ID3D12GraphicsCommandList_Close(renderer->commandList)))
+        if (FAILED(ID3D12GraphicsCommandList_Close(renderer->commandList)) ||
+            DeviceWasRemoved(renderer))
         {
             renderer->frameFailed = true;
             return false;
@@ -4198,7 +4144,7 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
 {
     if (renderer == NULL || frame == NULL || renderer->frameRecording || renderer->frameFailed ||
         frame->passCount > RENDERER_MAX_SCENE_PASSES ||
-        (frame->passCount != 0 && !renderer->worldReady))
+        (frame->passCount != 0 && !renderer->worldReady) || DeviceWasRemoved(renderer))
     {
         return false;
     }
@@ -4224,13 +4170,11 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
     memset(&renderer->currentStats, 0, sizeof(renderer->currentStats));
     renderer->currentStats.scenePasses = frame->passCount;
 
-    // Первый чанк слота нужен проходам сцены как валидный t3 по умолчанию.
-    // Создаётся лениво, ровно один раз на слот, после чего переиспользуется.
-    if (frame->passCount != 0
-        && !EnsureInstancePool(renderer, renderer->frameIndex))
-    {
-        return false;
-    }
+    // Mesh uploads stop before recording. Instance records are 32 bytes, so
+    // this is the only alignment needed for the entire frame.
+    const uint32_t slot = renderer->frameIndex;
+    renderer->instanceChunkOffset[slot] =
+        renderer->instanceChunks[slot][0].buffer == NULL ? MeshUploadOffset(renderer, slot) : 0u;
 
     if (renderer->frame.panorama
         && !EnsureCubeResources(renderer, renderer->frame.faceResolution))
@@ -4253,8 +4197,7 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
 
     if (FAILED(ID3D12CommandAllocator_Reset(renderer->commandAllocators[renderer->frameIndex])) ||
         FAILED(ID3D12GraphicsCommandList_Reset(
-            renderer->commandList, renderer->commandAllocators[renderer->frameIndex],
-            renderer->worldReady ? renderer->pipelineState : NULL)))
+            renderer->commandList, renderer->commandAllocators[renderer->frameIndex], NULL)))
         return false;
     renderer->frameRecording = true;
     renderer->gpuTimingRecording = renderer->gpuTimingSupported;
@@ -4336,7 +4279,6 @@ bool RendererBeginFrame_D3D12(Renderer* renderer, const RendererFrameSetup* fram
     memcpy(renderer->sceneConstants + ROOT_CONSTANT_LIGHTING_OFFSET, lighting, sizeof(lighting));
     TexturePackFillSliceTable(&renderer->blockAnimation, frame->animationSeconds,
                               renderer->sceneConstants + ROOT_CONSTANT_SLICES_OFFSET);
-    BindChunkSceneState(renderer);
 
     return true;
 }
@@ -4407,9 +4349,14 @@ void RendererBeginScenePass_D3D12(Renderer* renderer, uint32_t passIndex)
 
     memcpy(renderer->sceneConstants, pass->viewProjection, sizeof(pass->viewProjection));
     renderer->scenePassActive = true;
-    BindChunkSceneState(renderer);
-    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(renderer->commandList,
-        ROOT_PARAMETER_CONSTANTS, 16, pass->viewProjection, 0);
+    // The first draw binds its full scene state. A subsequent pass can
+    // reuse either scene signature, in which case only the matrix changed.
+    _Static_assert(ROOT_PARAMETER_CONSTANTS == GENERIC_ROOT_PARAMETER_CONSTANTS,
+                   "both scene signatures share the projection slot");
+    if (renderer->boundRootSignature == renderer->rootSignature ||
+        renderer->boundRootSignature == renderer->genericRootSignature)
+        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(
+            renderer->commandList, ROOT_PARAMETER_CONSTANTS, 16, pass->viewProjection, 0);
 }
 
 static bool RecordRequestedFrameCapture(Renderer *renderer)
@@ -4635,7 +4582,7 @@ bool RendererEndFrame_D3D12(Renderer* renderer)
 
     HRESULT closeResult = ID3D12GraphicsCommandList_Close(
         renderer->commandList);
-    if (FAILED(closeResult))
+    if (FAILED(closeResult) || DeviceWasRemoved(renderer))
     {
         renderer->gpuTimingRecording = false;
         renderer->frameRecording = false;

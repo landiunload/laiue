@@ -1095,13 +1095,18 @@ static bool DeviceDrawMesh(const LaiueGraphicsDeviceState *state,
     return true;
 }
 
-static bool DeviceDrawGeometry(LaiueGraphicsDeviceState *state, LaiueGraphicsHandle vertexBuffer,
-                               LaiueGraphicsHandle indexBuffer, uint32_t first, uint32_t count,
-                               int32_t vertexOffset, const float origin[3], const float *scale,
-                               const RendererTexture *texture, const RendererSampler *sampler,
-                               const LaiueGraphicsInstanceV2 *instances, uint32_t instanceCount)
+/* DeviceValidateDraw checked the lifetime of every nonzero handle for this
+ * synchronous submission. Generic geometry also requires a vertex buffer. */
+static bool DeviceDrawValidatedGeometry(LaiueGraphicsDeviceState *state,
+                                        LaiueGraphicsHandle vertexBuffer,
+                                        LaiueGraphicsHandle indexBuffer, uint32_t first,
+                                        uint32_t count, int32_t vertexOffset, const float origin[3],
+                                        const float *scale, const RendererTexture *texture,
+                                        const RendererSampler *sampler,
+                                        const LaiueGraphicsInstanceV2 *instances,
+                                        uint32_t instanceCount)
 {
-    if (!DeviceHandleIsLive(state, vertexBuffer, DEVICE_HANDLE_BUFFER))
+    if (vertexBuffer == 0u)
         return false;
     const uint32_t vertexSlot = DeviceHandleSlot(vertexBuffer) - 1u;
     if (!DeviceBufferIsGeneric(state, vertexSlot) || state->meshes[vertexSlot] == NULL ||
@@ -1123,8 +1128,6 @@ static bool DeviceDrawGeometry(LaiueGraphicsDeviceState *state, LaiueGraphicsHan
         }
     if (indexBuffer != 0u)
     {
-        if (!DeviceHandleIsLive(state, indexBuffer, DEVICE_HANDLE_BUFFER))
-            return false;
         const uint32_t indexSlot = DeviceHandleSlot(indexBuffer) - 1u;
         if ((state->usageFlags[indexSlot] & LAIUE_GRAPHICS_BUFFER_USAGE_INDEX) == 0u)
             return false;
@@ -1170,9 +1173,10 @@ static uint32_t DeviceSubmit(LaiueGraphicsDeviceV1 *device,
         if (item->vertexBuffer != 0u &&
             DeviceBufferIsGeneric(state, DeviceHandleSlot(item->vertexBuffer) - 1u))
         {
-            if (!DeviceDrawGeometry(state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
-                                    item->indexBuffer != 0u ? item->indexCount : UINT32_MAX,
-                                    item->vertexOffset, NULL, NULL, NULL, NULL, NULL, 0u))
+            if (!DeviceDrawValidatedGeometry(
+                    state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
+                    item->indexBuffer != 0u ? item->indexCount : UINT32_MAX, item->vertexOffset,
+                    NULL, NULL, NULL, NULL, NULL, 0u))
                 return 0u;
         }
         else if (item->indexBuffer != 0u ||
@@ -1423,9 +1427,10 @@ static uint32_t DeviceV2Submit(LaiueGraphicsDeviceV2 *device,
         if (item->vertexBuffer != 0u &&
             DeviceBufferIsGeneric(state, DeviceHandleSlot(item->vertexBuffer) - 1u))
         {
-            if (!DeviceDrawGeometry(state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
-                                    item->indexCount, item->vertexOffset, item->originRelative,
-                                    &item->scale, textureResource, samplerResource, NULL, 0u))
+            if (!DeviceDrawValidatedGeometry(state, item->vertexBuffer, item->indexBuffer,
+                                             item->firstIndex, item->indexCount, item->vertexOffset,
+                                             item->originRelative, &item->scale, textureResource,
+                                             samplerResource, NULL, 0u))
                 return 0u;
         }
         else if (item->indexBuffer != 0u ||
@@ -1535,10 +1540,10 @@ static uint32_t DeviceV2SubmitInstances(LaiueGraphicsDeviceV2 *device,
             ? NULL
             : (const RendererSampler *)state->backendResources[DeviceHandleSlot(sampler) - 1u];
     if ((texture != 0u && textureResource == NULL) || (sampler != 0u && samplerResource == NULL) ||
-        !DeviceDrawGeometry(state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
-                            item->indexCount, item->vertexOffset, item->originRelative,
-                            &item->scale, textureResource, samplerResource, instances,
-                            instanceCount))
+        !DeviceDrawValidatedGeometry(state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
+                                     item->indexCount, item->vertexOffset, item->originRelative,
+                                     &item->scale, textureResource, samplerResource, instances,
+                                     instanceCount))
         return 0u;
     ++state->submittedItems;
     return 1u;

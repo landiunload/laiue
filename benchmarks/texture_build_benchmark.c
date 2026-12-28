@@ -16,6 +16,7 @@
 // тестами `test_runtime.h`, а не через printf.
 
 #include "content/content_catalog.h"
+#include "benchmark_samples.h"
 #include "media/lt_encode.h"
 #include "platform/system.h"
 #include "render/content_provider.h"
@@ -348,21 +349,6 @@ static BENCH_NOINLINE bool MeasureBuild(
     return true;
 }
 
-static void SortSamples(double *samples)
-{
-    for (uint32_t index = 1u; index < BENCH_SAMPLES; ++index)
-    {
-        double value = samples[index];
-        uint32_t cursor = index;
-        while (cursor > 0u && samples[cursor - 1u] > value)
-        {
-            samples[cursor] = samples[cursor - 1u];
-            --cursor;
-        }
-        samples[cursor] = value;
-    }
-}
-
 static void ReportMeasuredScenario(const char *label, double milliseconds,
                                    const PackSummary *summary, bool baseOnly, bool verified)
 {
@@ -536,8 +522,8 @@ static BENCH_NOINLINE void RunScenario(LaiueContentCatalog *catalog, const char 
         return;
     }
 
-    SortSamples(fullSamples);
-    SortSamples(baseSamples);
+    BenchmarkSortSamples(fullSamples, BENCH_SAMPLES);
+    BenchmarkSortSamples(baseSamples, BENCH_SAMPLES);
     bool match = baseSummary.checksum == fullSummary.baseChecksum;
     ReportMeasuredScenario(label, fullSamples[BENCH_SAMPLES / 2u], &fullSummary, false, match);
     ReportMeasuredScenario(label, baseSamples[BENCH_SAMPLES / 2u], &baseSummary, true, match);
