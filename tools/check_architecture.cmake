@@ -9,6 +9,7 @@ set(allowed_character character mod platform)
 set(allowed_content content mod platform)
 # Криптография — чистые вычисления: ни ОС, ни других модулей.
 set(allowed_crypto crypto)
+set(allowed_deadline deadline math mod)
 set(allowed_flow flow)
 set(allowed_frame_monitor frame_monitor math mod platform)
 set(allowed_latency latency math mod)
@@ -61,7 +62,7 @@ set(allowed_world mod numeric platform world)
 # Модули, отсутствующие в списке, привязаны к платформе или бэкенду
 # осознанно: platform — сама граница ОС, а render, ui, audio и input пока
 # написаны на Win32/D3D12 либо Vulkan.
-set(portable_modules animation auth character content crypto flow frame_monitor graphics http journal kv latency math media mesh mesh_world mesh_world_render mod model navigation net numeric persist physics profile runtime scene task voxel voxel_render world)
+set(portable_modules animation auth character content crypto deadline flow frame_monitor graphics http journal kv latency math media mesh mesh_world mesh_world_render mod model navigation net numeric persist physics profile runtime scene task voxel voxel_render world)
 set(portable_system_headers
     assert.h float.h inttypes.h iso646.h limits.h stdalign.h stdarg.h
     stdbool.h stddef.h stdint.h stdnoreturn.h string.h wchar.h
@@ -114,6 +115,7 @@ set(canonical_prefix_render "graphics/render")
 set(canonical_prefix_scene "graphics/scene")
 set(canonical_prefix_voxel_render "graphics/voxel_render")
 set(canonical_prefix_mesh_world_render "graphics/mesh_world_render")
+set(canonical_prefix_deadline "jobs/deadline")
 set(canonical_prefix_task "jobs/task")
 set(canonical_prefix_world "simulation/world")
 set(canonical_prefix_physics "simulation/physics")

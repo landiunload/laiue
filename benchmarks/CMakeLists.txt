@@ -7,6 +7,11 @@ laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
 laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
     uint128_benchmark.c LIBRARIES laiue_numeric)
 
+if(TARGET laiue_deadline)
+    laiue_add_harness(laiue_deadline_benchmark DeadlineBenchmarkEntryPoint
+        deadline_benchmark.c LIBRARIES laiue::deadline laiue::platform_support)
+endif()
+
 if(TARGET laiue_latency)
     laiue_add_harness(laiue_latency_benchmark LatencyBenchmarkEntryPoint
         latency_benchmark.c LIBRARIES laiue::latency laiue::platform_support)

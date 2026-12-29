@@ -8,6 +8,32 @@
 #include <string.h>
 #include <wchar.h>
 
+#if defined(LAIUE_CONSUMER_HAS_DEADLINE)
+#include "deadline/deadline_service.h"
+
+static bool CheckDeadlines(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueDeadlineServiceV1 *api = LaiueModuleOpenServiceV1(
+        "deadline", LAIUE_DEADLINE_SERVICE_NAME, LAIUE_DEADLINE_SERVICE_ABI_VERSION_1, sizeof(*api),
+        &owner, &diagnostic);
+    if (!api)
+        return false;
+    LaiueDeadlineQueueV1 queue = {.structSize = sizeof(queue)};
+    LaiueDeadlineSlotV1 slots[2];
+    LaiueDeadlineEventV1 event;
+    const bool valid = api->init && api->arm && api->peek && api->cancel && api->popDue &&
+                       api->init(&queue, slots, 2u) && api->arm(&queue, 0u, 5u) &&
+                       api->arm(&queue, 1u, 10u) && api->arm(&queue, 0u, 20u) &&
+                       api->peek(&queue, &event) && event.id == 1u && api->cancel(&queue, 1u) &&
+                       !api->popDue(&queue, 19u, &event) && api->popDue(&queue, 20u, &event) &&
+                       event.id == 0u && event.dueNanoseconds == 20u && !queue.count;
+    LaiueModuleHostDestroy(owner);
+    return valid;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_LATENCY)
 #include "latency/latency_service.h"
 
@@ -304,6 +330,10 @@ int main(int argc, char **argv)
     LaiueModuleHostConfigV1 config;
     LaiueModuleHostConfigInitialize(&config);
     LaiueModuleDiagnostic diagnostic;
+#if defined(LAIUE_CONSUMER_HAS_DEADLINE)
+    if (!CheckDeadlines())
+        return 43;
+#endif
 #if defined(LAIUE_CONSUMER_HAS_LATENCY)
     /* Also runs before the SDK-wide DLL copy, with numeric moved out of the way. */
     if (!CheckLatency())

@@ -1,4 +1,5 @@
 #include "latency/latency_service.h"
+#include "mod/static_service.h"
 
 static const LaiueLatencyServiceV1 service = {
     .structSize = sizeof(LaiueLatencyServiceV1),
@@ -8,30 +9,10 @@ static const LaiueLatencyServiceV1 service = {
     .summarize = LaiueLatencySummarize,
 };
 
-/* The table has static storage. Only the host owns a registration, which
- * it removes on unload. Each caller supplies its own measurement window. */
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)
 {
-    if (outContext == NULL)
-        return 0u;
-    *outContext = NULL;
-    if (host == NULL ||
-        host->structSize <
-            offsetof(LaiueModuleHostV1, publishService) + sizeof(host->publishService) ||
-        host->abiVersion != LAIUE_MODULE_ABI_VERSION_1 || host->publishService == NULL)
-        return 0u;
-    const LaiueModuleServiceV1 published = {
-        .name = LAIUE_LATENCY_SERVICE_NAME,
-        .version = LAIUE_LATENCY_SERVICE_ABI_VERSION_1,
-        .table = &service,
-        .tableSize = sizeof(service),
-    };
-    return host->publishService(host->context, &published) == LAIUE_MODULE_OK;
-}
-
-static void ModuleDestroy(void *context)
-{
-    (void)context;
+    return PublishStaticService(host, outContext, LAIUE_LATENCY_SERVICE_NAME,
+                                LAIUE_LATENCY_SERVICE_ABI_VERSION_1, &service, sizeof(service));
 }
 
 static const char *const provides[] = {LAIUE_LATENCY_SERVICE_NAME};
@@ -48,7 +29,7 @@ static const LaiueModuleApiV1 api = {
             .providesCount = 1u,
         },
     .create = ModuleCreate,
-    .destroy = ModuleDestroy,
+    .destroy = DestroyStaticService,
 };
 
 const LaiueLatencyServiceV1 *LaiueLatencyGetStaticServiceV1(void)
