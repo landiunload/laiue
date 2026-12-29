@@ -3,6 +3,7 @@
 #include "media/mp3_tables.h"
 
 #include <stddef.h>
+#include <string.h>
 
 // Резервуар бит: main_data_begin занимает девять бит, то есть кадр
 // вправе сослаться на 511 байт до себя. Плюс собственные данные самого
@@ -1171,6 +1172,13 @@ static Mp3Status Mp3DecodeFrame(Mp3State *state, const uint8_t *frame, const Mp3
     return MP3_OK;
 }
 
+static void Mp3ResetDecoder(Mp3State *state)
+{
+    memset(state, 0, sizeof(*state));
+    // Начальное значение для первого шага Ньютона в Mp3EnsurePow43.
+    state->pow43Root = 1.0;
+}
+
 Mp3Status Mp3DecodeSamples(const void *bytes, uint32_t sizeBytes, const Mp3Info *info,
                            int16_t *outSamples, uint32_t sampleCapacity, void *scratch,
                            uint32_t scratchBytes)
@@ -1183,11 +1191,7 @@ Mp3Status Mp3DecodeSamples(const void *bytes, uint32_t sizeBytes, const Mp3Info 
     if (needed > sampleCapacity) return MP3_BUFFER_TOO_SMALL;
 
     Mp3State *state = (Mp3State *)scratch;
-    uint8_t *raw = (uint8_t *)scratch;
-    for (uint32_t index = 0; index < (uint32_t)sizeof(Mp3State); ++index) raw[index] = 0u;
-    // Ноль повторов и seed 1.0 для первой записи pow43: дальше таблица
-    // достраивается по мере надобности в Mp3EnsurePow43.
-    state->pow43Root = 1.0;
+    Mp3ResetDecoder(state);
 
     for (uint32_t index = 0; index < (uint32_t)needed; ++index) outSamples[index] = 0;
 
@@ -1258,13 +1262,15 @@ Mp3Status Mp3StreamInitialize(const SoundReader *reader, const Mp3Info *info, vo
     if (scratchBytes < sizeof(Mp3StreamState))
         return MP3_BUFFER_TOO_SMALL;
     Mp3StreamState *stream = (Mp3StreamState *)scratch;
-    uint8_t *raw = (uint8_t *)scratch;
-    for (uint32_t index = 0u; index < sizeof(*stream); ++index)
-        raw[index] = 0u;
+    Mp3ResetDecoder(&stream->decoder);
     stream->reader = *reader;
     stream->info = *info;
     stream->cursor = info->firstFrameOffset;
-    stream->decoder.pow43Root = 1.0;
+    stream->decoded = 0u;
+    stream->position = 0u;
+    stream->bufferedOffset = 0u;
+    stream->bufferedFrames = 0u;
+    // Mp3StreamRead заполняет packet перед разбором заголовка и всего кадра.
     return MP3_OK;
 }
 

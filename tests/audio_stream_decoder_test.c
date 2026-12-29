@@ -49,9 +49,10 @@ static void CheckExact(const uint8_t *file, uint32_t size)
                full.sampleRate == incremental.sampleRate,
            "identical metadata");
     int16_t *expected = (int16_t *)PlatformAllocate(full.sampleCount * sizeof(int16_t), false);
-    void *fullScratch = PlatformAllocate(full.scratchBytes == 0u ? 1u : full.scratchBytes, true);
-    void *scratch = PlatformAllocate(incremental.scratchBytes + 16u, true);
+    void *fullScratch = PlatformAllocate(full.scratchBytes == 0u ? 1u : full.scratchBytes, false);
+    void *scratch = PlatformAllocate(incremental.scratchBytes + 16u, false);
     Expect(expected != NULL && fullScratch != NULL && scratch != NULL, "allocations");
+    memset(fullScratch, 0x5A, full.scratchBytes);
     memset(scratch, 0xA5, incremental.scratchBytes + 16u);
     Expect(SoundDecodeSamples(file, size, &full, expected, full.sampleCount, fullScratch,
                               full.scratchBytes) == SOUND_OK,
