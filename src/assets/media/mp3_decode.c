@@ -97,8 +97,6 @@ typedef struct Mp3State
     float spectrum[2][MP3_GRANULE_SAMPLES];
     float reorderScratch[MP3_GRANULE_SAMPLES];
     float blockScratch[36];
-    float synthesisSlot[MP3_SUBBANDS];
-    float synthesisWindowed[512];
 
     // Один кадр PCM перед обрезкой задержки.
     int16_t frameOutput[MP3_FRAME_SAMPLES * 2u];
@@ -1028,8 +1026,10 @@ static void Mp3SubbandSynthesis(Mp3State *state, uint32_t channel, const float *
     float folded[MP3_SUBBANDS];
     for (uint32_t band = 0; band < half; ++band)
     {
-        folded[band] = subband[band] + subband[MP3_SUBBANDS - 1u - band];
-        folded[half + band] = subband[band] - subband[MP3_SUBBANDS - 1u - band];
+        const float a = subband[(size_t)band * MP3_SUBBAND_SAMPLES];
+        const float b = subband[(size_t)(MP3_SUBBANDS - 1u - band) * MP3_SUBBAND_SAMPLES];
+        folded[band] = a + b;
+        folded[half + band] = a - b;
     }
 
     // Кольцевой буфер вместо сдвига на 64 значения: сдвигать 960 чисел
@@ -1047,28 +1047,29 @@ static void Mp3SubbandSynthesis(Mp3State *state, uint32_t channel, const float *
         {
             sum += row[band] * source[band];
         }
-        buffer[(offset + index) & 1023u] = sum;
+        buffer[offset + index] = sum;
     }
 
-    float *windowed = state->synthesisWindowed;
-    for (uint32_t group = 0; group < 8u; ++group)
+    // Смещение кратно 64. Оба отрезка по 32 элемента целиком лежат
+    // в кольце. Складываем по порядку, без временного окна из 512 чисел.
+    float sums[MP3_SUBBANDS] = {0};
+    for (uint32_t group = 0u; group < 8u; ++group)
     {
-        for (uint32_t index = 0; index < 32u; ++index)
+        const float *low = buffer + ((offset + group * 128u) & 1023u);
+        const float *high = buffer + ((offset + group * 128u + 96u) & 1023u);
+        const float *window = MP3_SYNTH_WINDOW + (size_t)group * 64u;
+        for (uint32_t index = 0u; index < MP3_SUBBANDS; ++index)
         {
-            uint32_t low = group * 64u + index;
-            uint32_t high = low + 32u;
-            windowed[low] =
-                buffer[(offset + group * 128u + index) & 1023u] * MP3_SYNTH_WINDOW[low];
-            windowed[high] =
-                buffer[(offset + group * 128u + 96u + index) & 1023u] * MP3_SYNTH_WINDOW[high];
+            const float a = low[index] * window[index];
+            const float b = high[index] * window[index + MP3_SUBBANDS];
+            sums[index] += a;
+            sums[index] += b;
         }
     }
 
-    for (uint32_t index = 0; index < 32u; ++index)
+    for (uint32_t index = 0u; index < MP3_SUBBANDS; ++index)
     {
-        float sum = 0.0f;
-        for (uint32_t group = 0; group < 16u; ++group) sum += windowed[index + 32u * group];
-        float scaled = sum * 32768.0f;
+        float scaled = sums[index] * 32768.0f;
         // Насыщение до приведения к целому: повреждённый поток уводит синтез
         // далеко за int32 и даже в NaN, а такое приведение не определено.
         // Внутри диапазона округление прежнее, и корректный поток даёт те же
@@ -1161,13 +1162,8 @@ static Mp3Status Mp3DecodeFrame(Mp3State *state, const uint8_t *frame, const Mp3
             Mp3FrequencyInversion(state, channel);
             for (uint32_t slot = 0; slot < MP3_SUBBAND_SAMPLES; ++slot)
             {
-                for (uint32_t band = 0; band < MP3_SUBBANDS; ++band)
-                {
-                    state->synthesisSlot[band] =
-                        state->spectrum[channel][band * MP3_SUBBAND_SAMPLES + slot];
-                }
                 uint32_t first = (granule * MP3_GRANULE_SAMPLES + slot * MP3_SUBBANDS) * channels;
-                Mp3SubbandSynthesis(state, channel, state->synthesisSlot,
+                Mp3SubbandSynthesis(state, channel, state->spectrum[channel] + slot,
                                     output + first + channel, channels);
             }
         }
