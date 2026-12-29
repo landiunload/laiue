@@ -170,6 +170,41 @@ static void Boundaries(void)
     CHECK(source.calls == 3u && output[0] == 1u);
 }
 
+static void Views(void)
+{
+    Source source = {.size = UINT64_MAX};
+    LaiueReadWindowV1 window;
+    uint8_t cache[8];
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+    CHECK(!LaiueReadWindowViewAt(NULL, 0u, 1u));
+    CHECK(!LaiueReadWindowViewAt(&window, 0u, 0u));
+    CHECK(!LaiueReadWindowViewAt(&window, 0u, 9u));
+    CHECK(!LaiueReadWindowViewAt(&window, UINT64_MAX - 1u, 2u));
+    CHECK(!source.calls);
+    CHECK(LaiueReadWindowViewAt(&window, 3u, 1u) == cache && cache[0] == Value(3u));
+    CHECK(LaiueReadWindowViewAt(&window, 6u, 5u) == cache + 3u);
+    Read(&window, 4u, 3u, 1u, 8u);
+    source.failures = 1u;
+    CHECK(!LaiueReadWindowViewAt(&window, 19u, 8u) && !window.valid);
+    CHECK(LaiueReadWindowViewAt(&window, 3u, 3u) == cache && cache[0] == Value(3u));
+    CHECK(source.calls == 3u);
+    source.failures = 1u;
+    CHECK(LaiueReadWindowViewAt(&window, 20u, 3u) == cache && window.valid == 3u);
+    CHECK(source.calls == 5u && cache[2] == Value(22u));
+    CHECK(LaiueReadWindowViewAt(&window, UINT64_MAX - 1u, 1u) == cache &&
+          cache[0] == Value(UINT64_MAX - 1u));
+    source = (Source){.size = 64u};
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+    for (uint32_t i = 64u; i > 0u; --i)
+    {
+        const uint8_t *view = LaiueReadWindowViewAt(&window, i - 1u, 1u);
+        CHECK(view && *view == Value(i - 1u));
+    }
+    CHECK(source.calls == 10u && source.bytes == 73u);
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, NULL, 0u));
+    CHECK(!LaiueReadWindowViewAt(&window, 0u, 1u));
+}
+
 LAIUE_TEST_ENTRY(ReadWindowTestEntryPoint)
 {
     AccessPatterns();
@@ -177,5 +212,6 @@ LAIUE_TEST_ENTRY(ReadWindowTestEntryPoint)
     MixedRanges();
     Failures();
     Boundaries();
+    Views();
     LAIUE_TEST_SUCCESS();
 }

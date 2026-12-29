@@ -211,7 +211,9 @@ _Static_assert(sizeof(SoundStream) % _Alignof(SoundReader) == 0u &&
 typedef struct WaveStream
 {
     SoundStream common;
-    SoundReader reader;
+    void *context;
+    SoundReadAtFn readAt;
+    SoundViewAtFn viewAt;
     WaveInfo wave;
     uint32_t position;
     uint8_t block[];
@@ -222,10 +224,25 @@ static uint32_t WaveFrameBytes(const WaveInfo *wave)
     return wave->channelCount * (wave->bitsPerSample / 8u);
 }
 
-static uint32_t WaveStreamBytes(uint32_t frameBytes)
+static uint32_t WaveStreamBytes(const SoundStreamPlan *plan)
 {
-    /* At most two 64-bit channels per frame. */
-    return (uint32_t)sizeof(WaveStream) + WAVE_BLOCK_FRAMES * frameBytes;
+    const uint32_t count = plan->codec.wave.frameCount;
+    const uint32_t frames = count < WAVE_BLOCK_FRAMES ? count : WAVE_BLOCK_FRAMES;
+    return (uint32_t)sizeof(WaveStream) +
+           (plan->viewAt ? 0u : frames * WaveFrameBytes(&plan->codec.wave));
+}
+
+uint32_t SoundStreamUseWaveView(SoundStreamPlan *plan, SoundViewAtFn viewAt, void *context,
+                                uint32_t targetBytes)
+{
+    plan->viewAt = viewAt;
+    plan->viewContext = context;
+    plan->info.scratchBytes = WaveStreamBytes(plan);
+    /* Preserve read-ahead on narrow samples. Wide samples need a full
+     * packet. Reserve the interpolation frame after a seek in both cases. */
+    const uint32_t frameBytes = WaveFrameBytes(&plan->codec.wave);
+    const uint32_t packet = WAVE_BLOCK_FRAMES * frameBytes;
+    return (targetBytes > packet ? targetBytes : packet) + frameBytes;
 }
 
 static bool StreamAligned(const void *scratch)
@@ -255,7 +272,7 @@ SoundStatus SoundStreamPrepare(const SoundReader *reader, SoundStreamPlan *outPl
         plan.info.frameCount = wave->frameCount;
         plan.info.channelCount = wave->channelCount;
         plan.info.sampleRate = wave->sampleRate;
-        plan.info.scratchBytes = WaveStreamBytes(WaveFrameBytes(wave));
+        plan.info.scratchBytes = WaveStreamBytes(&plan);
         break;
     }
     case SOUND_FORMAT_MP3:
@@ -304,11 +321,12 @@ SoundStatus SoundStreamStart(const SoundStreamPlan *plan, void *scratch, uint32_
     if (plan->format == SOUND_FORMAT_WAVE)
     {
         const uint32_t frameBytes = WaveFrameBytes(&plan->codec.wave);
-        if (!frameBytes || frameBytes > 16u ||
-            plan->info.scratchBytes != WaveStreamBytes(frameBytes))
+        if (!frameBytes || frameBytes > 16u || plan->info.scratchBytes != WaveStreamBytes(plan))
             return SOUND_INVALID_ARGUMENT;
         WaveStream *wave = (WaveStream *)scratch;
-        wave->reader = plan->reader;
+        wave->context = plan->viewAt ? plan->viewContext : plan->reader.context;
+        wave->readAt = plan->reader.readAt;
+        wave->viewAt = plan->viewAt;
         wave->wave = plan->codec.wave;
         wave->position = 0u;
     }
@@ -358,18 +376,26 @@ SoundStatus SoundStreamRead(SoundStream *stream, int16_t *samples, uint32_t fram
     while (*outFrames < count)
     {
         uint32_t frames = count - *outFrames;
-        if (frames > WAVE_BLOCK_FRAMES)
-            frames = WAVE_BLOCK_FRAMES;
+        const uint32_t limit = WAVE_BLOCK_FRAMES + (state->viewAt != NULL);
+        if (frames > limit)
+            frames = limit;
         uint32_t bytes = frames * frameBytes;
         uint64_t offset = state->wave.dataOffset + (uint64_t)state->position * frameBytes;
-        if (!state->reader.readAt(state->reader.context, offset, state->block, bytes))
+        const uint8_t *input = state->block;
+        if (state->viewAt)
+        {
+            input = state->viewAt(state->context, offset, bytes);
+            if (!input)
+                return SOUND_TRUNCATED;
+        }
+        else if (!state->readAt(state->context, offset, state->block, bytes))
             return SOUND_TRUNCATED;
         WaveInfo wave = state->wave;
         wave.dataOffset = 0u;
         wave.dataBytes = bytes;
         wave.frameCount = frames;
         SoundStatus status = SoundFromWave(WaveDecodeSamples(
-            state->block, bytes, &wave, samples + (size_t)(*outFrames * wave.channelCount),
+            input, bytes, &wave, samples + (size_t)(*outFrames * wave.channelCount),
             frames * wave.channelCount));
         if (status != SOUND_OK)
             return status;

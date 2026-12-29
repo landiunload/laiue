@@ -29,7 +29,7 @@ static uint8_t Value(uint32_t offset)
 }
 
 static void Measure(Source *source, const char *name, uint32_t count, uint32_t stride,
-                    uint32_t iterations, bool reverse)
+                    uint32_t iterations, bool reverse, bool view)
 {
     const uint32_t sizes[] = {0u, 4096u, 8192u, sizeof(cache)};
     for (uint32_t pass = 0u; pass < 8u; ++pass)
@@ -45,11 +45,16 @@ static void Measure(Source *source, const char *name, uint32_t count, uint32_t s
         for (uint32_t i = 0u; i < iterations; ++i)
         {
             const uint32_t offset = ((reverse ? iterations - 1u - i : i) * stride) % FILE_BYTES;
-            if (!(capacity ? LaiueReadWindowReadAt(&window, offset, block, count)
-                           : Read(source, offset, block, count)) ||
-                block[0] != Value(offset) || block[count - 1u] != Value(offset + count - 1u))
+            const uint8_t *input = block;
+            if (view && capacity)
+                input = LaiueReadWindowViewAt(&window, offset, count);
+            else if (!(capacity ? LaiueReadWindowReadAt(&window, offset, block, count)
+                                : Read(source, offset, block, count)))
                 LaiueTestRuntimeExit(2);
-            sum += block[0] + (uint64_t)block[count - 1u] + i;
+            if (!input || input[0] != Value(offset) ||
+                input[count - 1u] != Value(offset + count - 1u))
+                LaiueTestRuntimeExit(2);
+            sum += input[0] + (uint64_t)input[count - 1u] + i;
         }
         const uint64_t elapsed = PlatformMonotonicNanoseconds() - start;
         LaiueTestRuntimeWrite(name);
@@ -87,11 +92,14 @@ LAIUE_TEST_ENTRY(ReadWindowBenchmarkEntryPoint)
         LaiueTestRuntimeExit(5);
     LaiueTestRuntimeWrite(
         "scenario,order,cache,request,iterations,calls,bytes,total_ns,checksum\n");
-    Measure(&source, "sequential", 64u, 64u, 16384u, false);
-    Measure(&source, "reverse", 4u, 4u, 16384u, true);
-    Measure(&source, "headers", 4u, 417u, 8192u, false);
-    Measure(&source, "sparse", 4u, 65537u, 4096u, false);
-    Measure(&source, "bulk", sizeof(block), sizeof(block), 256u, false);
+    Measure(&source, "sequential", 64u, 64u, 16384u, false, false);
+    Measure(&source, "reverse", 4u, 4u, 16384u, true, false);
+    Measure(&source, "headers", 4u, 417u, 8192u, false, false);
+    Measure(&source, "sparse", 4u, 65537u, 4096u, false, false);
+    Measure(&source, "bulk", sizeof(block), sizeof(block), 256u, false, false);
+    Measure(&source, "packet", 4096u, 4096u, 2048u, false, false);
+    Measure(&source, "packet_view", 4096u, 4096u, 2048u, false, true);
+    Measure(&source, "reverse_view", 4u, 4u, 16384u, true, true);
     PlatformFileClose(&source.file);
     if (!PlatformFileDeleteUtf8(path))
         LaiueTestRuntimeExit(6);

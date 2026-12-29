@@ -305,6 +305,43 @@ LAIUE_TEST_ENTRY(SoundcTestEntryPoint)
                    "NaN decodes to silence and infinities saturate");
     }
 
+    /* Exercise every lane and the scalar tail at an unaligned address. */
+    {
+        static const uint64_t bits[] = {
+            UINT64_C(0x7ff8000000000000), UINT64_C(0x7ff0000000000000),
+            UINT64_C(0xfff0000000000000), UINT64_C(0x8000000000000000),
+            UINT64_C(0x3fe0000000000000), UINT64_C(0xbfe0000000000000),
+            UINT64_C(0x3fd0000000000000), UINT64_C(0xbfd0000000000000),
+            UINT64_C(0x4000000000000000), UINT64_C(0xc000000000000000),
+            UINT64_C(0x0000000000000001)};
+        static const int16_t expected[] = {0, 32767, -32767, 0, 16384, -16384,
+                                            8192, -8192, 32767, -32767, 0};
+        for (uint32_t i = 0u; i < 11u; ++i)
+        {
+            PutU32(buffers->payload + 1u + 8u * i, (uint32_t)bits[i]);
+            PutU32(buffers->payload + 5u + 8u * i, (uint32_t)(bits[i] >> 32u));
+        }
+        info = (WaveInfo){.channelCount = 1u, .bitsPerSample = 64u, .isFloat = true,
+                          .dataOffset = 1u};
+        for (uint32_t n = 1u; n <= 11u; ++n)
+        {
+            info.frameCount = n;
+            buffers->decoded[n] = 123;
+            Expect(WaveDecodeSamples(buffers->payload, 1u + 8u * n, &info, buffers->decoded, n) ==
+                       WAVE_OK && buffers->decoded[n] == 123,
+                   "float64 exact output length");
+            for (uint32_t i = 0u; i < n; ++i)
+                Expect(buffers->decoded[i] == expected[i], "float64 special values and ties");
+        }
+        info.bitsPerSample = 16u;
+        Expect(WaveDecodeSamples(buffers->payload, 89u, &info, buffers->decoded, 11u) ==
+                   WAVE_INVALID_ARGUMENT, "reject unsupported float width");
+        info.isFloat = false;
+        info.bitsPerSample = 17u;
+        Expect(WaveDecodeSamples(buffers->payload, 89u, &info, buffers->decoded, 11u) ==
+                   WAVE_INVALID_ARGUMENT, "reject unsupported integer width");
+    }
+
     // === WAVE_FORMAT_EXTENSIBLE: настоящий формат лежит в GUID ===
     waveBytes = BuildWave(buffers->wave, 0xFFFEu, 1u, 2u, TEST_SAMPLE_RATE, 16u, buffers->payload,
                           TEST_FRAMES * 4u, 0u);
