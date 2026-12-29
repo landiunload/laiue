@@ -88,6 +88,55 @@ static bool CheckSnapshot(void)
 }
 #endif
 
+#if defined(LAIUE_CONSUMER_HAS_FILE_READER)
+#include "file_reader/file_reader_service.h"
+#include "read_window/read_window.h"
+#include <stdio.h>
+
+static bool CheckFileReader(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueFileReaderServiceV1 *api = LaiueModuleOpenServiceV1(
+        "file_reader", LAIUE_FILE_READER_SERVICE_NAME, LAIUE_FILE_READER_SERVICE_ABI_VERSION_1,
+        sizeof(*api), &owner, &diagnostic);
+    if (!api)
+        return false;
+    const char *path = "laiue-reader-test.bin";
+    FILE *fixture = NULL;
+#if defined(_WIN32)
+    fopen_s(&fixture, path, "wbx");
+#else
+    fixture = fopen(path, "wbx");
+#endif
+    bool ok = false;
+    if (fixture)
+    {
+        const size_t written = fwrite("0123456789", 1u, 10u, fixture);
+        ok = fclose(fixture) == 0 && written == 10u && api->open && api->readAt && api->close;
+        for (uint32_t capacity = 0u; ok && capacity <= 8u; capacity += 8u)
+        {
+            uint64_t size = 0u;
+            void *handle = api->open(path, capacity, &size);
+            char bytes[4], cache[5];
+            LaiueReadWindowV1 window;
+            ok = handle && size == 10u &&
+                 LaiueReadWindowInit(&window, handle, api->readAt, size, cache, sizeof(cache)) &&
+                 LaiueReadWindowReadAt(&window, 1u, bytes, 4u) && !memcmp(bytes, "1234", 4u) &&
+                 api->readAt(handle, 6u, bytes, 4u) && !memcmp(bytes, "6789", 4u) &&
+                 api->readAt(handle, 0u, bytes, 4u) && !memcmp(bytes, "0123", 4u) &&
+                 !api->readAt(handle, 7u, bytes, 4u);
+            api->close(handle);
+        }
+        ok = remove(path) == 0 && ok;
+        uint64_t size = 1u;
+        ok = ok && !api->open(path, 8u, &size) && !size;
+    }
+    LaiueModuleHostDestroy(owner);
+    return ok;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_CSV)
 #include "csv/csv_service.h"
 
@@ -459,6 +508,10 @@ int main(int argc, char **argv)
 #if defined(LAIUE_CONSUMER_HAS_SNAPSHOT)
     if (!CheckSnapshot())
         return 45;
+#endif
+#if defined(LAIUE_CONSUMER_HAS_FILE_READER)
+    if (!CheckFileReader())
+        return 49;
 #endif
 #if defined(LAIUE_CONSUMER_HAS_CSV)
     if (!CheckCsv())

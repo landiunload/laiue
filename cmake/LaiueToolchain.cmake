@@ -220,7 +220,7 @@ add_library(laiue::build_options ALIAS laiue_build_options)
 # directories, so these roots let an application that builds the engine from
 # source include exactly what an SDK consumer includes. Export the public
 # core headers without adding private runtime and crypto include roots.
-foreach(header IN ITEMS arena config flow)
+foreach(header IN ITEMS arena config flow read_window)
     configure_file("${PROJECT_SOURCE_DIR}/src/core/${header}/${header}.h"
         "${PROJECT_BINARY_DIR}/include/laiue/${header}/${header}.h" COPYONLY)
 endforeach()

@@ -1,4 +1,6 @@
 #include "audio/audio_stream_internal.h"
+#include "media/sound_stream_internal.h"
+#include "platform/file_source.h"
 
 #include <string.h>
 
@@ -9,23 +11,7 @@ static bool ReadSource(void *context, uint64_t offset, void *bytes, uint32_t cou
            stream->source.readAt(stream->source.context, offset, bytes, count) != 0u;
 }
 
-static bool ReadFile(void *context, uint64_t offset, void *bytes, uint32_t count)
-{
-    uint32_t read = 0u;
-    return PlatformFileReadAt((PlatformReadFile *)context, offset, bytes, count, &read) &&
-           read == count;
-}
-
-static uint32_t ReadFileSource(void *context, uint64_t offset, void *bytes, uint32_t count)
-{
-    return ReadFile(context, offset, bytes, count) ? 1u : 0u;
-}
-
-static void CloseFile(void *context)
-{
-    PlatformFileClose((PlatformReadFile *)context);
-    PlatformFree(context);
-}
+#define AUDIO_FILE_WINDOW_BYTES 8192u
 
 static bool DecodePacket(AudioStream *stream, AudioStreamPacket *packet)
 {
@@ -35,10 +21,12 @@ static bool DecodePacket(AudioStream *stream, AudioStreamPacket *packet)
     {
         memcpy(packet->samples, stream->carry, channels * sizeof(int16_t));
         count = 1u;
-        ++stream->producerPosition;
         stream->carryReady = false;
     }
-    while (count < AUDIO_STREAM_PACKET_FRAMES)
+    /* Decode the interpolation frame together with its neighbours. Carry
+     * it into the next packet without advancing the decoder twice. */
+    const uint32_t target = AUDIO_STREAM_PACKET_FRAMES + 1u;
+    while (count < target)
     {
         if (stream->producerPosition == stream->info.frameCount)
         {
@@ -51,7 +39,7 @@ static bool DecodePacket(AudioStream *stream, AudioStreamPacket *packet)
                 return false;
             stream->producerPosition = 0u;
         }
-        uint32_t needed = AUDIO_STREAM_PACKET_FRAMES - count;
+        uint32_t needed = target - count;
         if (needed > stream->info.frameCount - stream->producerPosition)
             needed = stream->info.frameCount - stream->producerPosition;
         uint32_t read = 0u;
@@ -64,25 +52,12 @@ static bool DecodePacket(AudioStream *stream, AudioStreamPacket *packet)
     }
     if (count == 0u)
         return false;
-    if (stream->producerPosition == stream->info.frameCount)
+    if (count == target)
     {
-        if (stream->looping)
-        {
-            if (SoundStreamSeek(stream->decoder, 0u) != SOUND_OK)
-                return false;
-            stream->producerPosition = 0u;
-        }
-        else
-            stream->eof = true;
-    }
-    if (!stream->eof)
-    {
-        uint32_t read = 0u;
-        if (SoundStreamRead(stream->decoder, stream->carry, 1u, &read) != SOUND_OK || read != 1u)
-            return false;
-        stream->carryReady = true;
-        memcpy(packet->samples + (size_t)(count * channels), stream->carry,
+        --count;
+        memcpy(stream->carry, packet->samples + (size_t)(count * channels),
                channels * sizeof(int16_t));
+        stream->carryReady = true;
     }
     else
         memcpy(packet->samples + (size_t)(count * channels),
@@ -141,23 +116,28 @@ AudioResult AudioStreamAllocate(AudioDevice *device, const AudioStreamDescriptio
     if (device == NULL || description == NULL || outStream == NULL ||
         description->structSize < sizeof(*description) || description->readAt == NULL)
         return AUDIO_RESULT_INVALID_ARGUMENT;
-    AudioStream *stream = (AudioStream *)PlatformAllocate(sizeof(*stream), true);
+    AudioStream *stream = (AudioStream *)PlatformAllocate(sizeof(*stream), false);
     if (stream == NULL)
         return AUDIO_RESULT_OUT_OF_MEMORY;
+    /* Each packet, including its interpolation sample, is fully written
+     * before PumpLocked publishes it. The empty ring needs no clearing. */
+    memset(stream, 0, offsetof(AudioStream, packets));
     stream->device = device;
     stream->source = *description;
     SoundReader reader = {stream, ReadSource, description->sizeBytes};
     AudioResult result = AUDIO_RESULT_SOURCE_REJECTED;
-    if (SoundStreamInspect(&reader, &stream->info) != SOUND_OK)
+    SoundStreamPlan plan;
+    if (SoundStreamPrepare(&reader, &plan) != SOUND_OK)
         goto failed;
-    stream->scratch = PlatformAllocate(stream->info.scratchBytes, true);
+    stream->info = plan.info;
+    stream->scratch = PlatformAllocate(plan.info.scratchBytes, false);
     if (stream->scratch == NULL)
     {
         result = AUDIO_RESULT_OUT_OF_MEMORY;
         goto failed;
     }
-    if (SoundStreamInitialize(&reader, stream->scratch, stream->info.scratchBytes,
-                              &stream->decoder) != SOUND_OK)
+    if (SoundStreamStart(&plan, stream->scratch, plan.info.scratchBytes, &stream->decoder) !=
+        SOUND_OK)
         goto failed;
     if (!PlatformMutexInitialize(&stream->decoderLock))
     {
@@ -188,20 +168,17 @@ AudioResult AudioStreamAllocateFile(AudioDevice *device, const char *path, bool 
         *outStream = NULL;
     if (path == NULL || device == NULL || outStream == NULL)
         return AUDIO_RESULT_INVALID_ARGUMENT;
-    PlatformReadFile *file = (PlatformReadFile *)PlatformAllocate(sizeof(*file), true);
+    bool outOfMemory;
+    PlatformFileSource *file = PlatformFileSourceOpen(path, AUDIO_FILE_WINDOW_BYTES, &outOfMemory);
     if (file == NULL)
-        return AUDIO_RESULT_OUT_OF_MEMORY;
-    uint64_t size = 0u;
-    if (!PlatformFileOpenRead(path, file, &size))
-    {
-        PlatformFree(file);
-        return AUDIO_RESULT_SOURCE_REJECTED;
-    }
-    AudioStreamDescription description = {sizeof(description), file, ReadFileSource, CloseFile,
-                                          size};
+        return outOfMemory ? AUDIO_RESULT_OUT_OF_MEMORY : AUDIO_RESULT_SOURCE_REJECTED;
+    AudioStreamDescription description = {sizeof(description), file, PlatformFileSourceReadAt,
+                                          PlatformFileSourceClose, file->window.sizeBytes};
     AudioResult result = AudioStreamAllocate(device, &description, worker, outStream);
-    if (result != AUDIO_RESULT_OK)
-        CloseFile(file);
+    if (result == AUDIO_RESULT_OK)
+        (*outStream)->builtInFile = true;
+    else
+        PlatformFileSourceClose(file);
     return result;
 }
 
@@ -250,6 +227,12 @@ bool AudioStreamPrepare(AudioStream *stream, uint32_t frame, bool looping, uint3
         PlatformAtomicStoreU32Release(&stream->result, AUDIO_RESULT_OK);
         *outEpoch = stream->epoch;
         PumpLocked(stream);
+    }
+    else
+    {
+        /* A failed MP3 replay may have reset or partially advanced the decoder.
+         * Drain published packets, but never append to the old timeline. */
+        PlatformAtomicStoreU32Release(&stream->result, AUDIO_RESULT_SOURCE_REJECTED);
     }
     PlatformMutexUnlock(&stream->decoderLock);
     return ok;
@@ -328,8 +311,9 @@ bool AudioStreamGetStats(const AudioStream *stream, AudioStreamStats *stats)
     if (packets > AUDIO_STREAM_PACKET_COUNT)
         packets = AUDIO_STREAM_PACKET_COUNT;
     stats->bufferedFrames = packets * AUDIO_STREAM_PACKET_FRAMES;
-    stats->memoryBytes = sizeof(*stream) + stream->info.scratchBytes +
-                         (stream->source.close == CloseFile ? sizeof(PlatformReadFile) : 0u);
+    stats->memoryBytes =
+        sizeof(*stream) + stream->info.scratchBytes +
+        (stream->builtInFile ? sizeof(PlatformFileSource) + AUDIO_FILE_WINDOW_BYTES : 0u);
     stats->underruns = (uint64_t)PlatformAtomicLoadI64(&stream->underruns);
     stats->result = (AudioResult)PlatformAtomicLoadU32Acquire(&stream->result);
     return true;

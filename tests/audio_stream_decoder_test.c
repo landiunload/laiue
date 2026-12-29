@@ -19,12 +19,14 @@ typedef struct MemorySource
     const uint8_t *bytes;
     uint32_t size;
     uint32_t largestRead;
+    uint32_t readCalls;
     bool fail;
 } MemorySource;
 
 static bool ReadAt(void *context, uint64_t offset, void *bytes, uint32_t count)
 {
     MemorySource *source = (MemorySource *)context;
+    ++source->readCalls;
     if (count > source->largestRead)
         source->largestRead = count;
     if (source->fail || offset > source->size || count > source->size - offset)
@@ -35,31 +37,47 @@ static bool ReadAt(void *context, uint64_t offset, void *bytes, uint32_t count)
 
 static void CheckExact(const uint8_t *file, uint32_t size)
 {
-    MemorySource source = {file, size, 0u, false};
+    MemorySource source = {.bytes = file, .size = size};
     SoundReader reader = {&source, ReadAt, size};
     SoundInfo full = {0}, incremental = {0};
     Expect(SoundInspect(file, size, &full) == SOUND_OK, "full inspect");
     Expect(SoundStreamInspect(&reader, &incremental) == SOUND_OK, "stream inspect");
+    const uint32_t inspectionReads = source.readCalls;
+    Expect(inspectionReads != 0u, "inspection reads the source");
     Expect(full.frameCount == incremental.frameCount &&
                full.channelCount == incremental.channelCount &&
                full.sampleRate == incremental.sampleRate,
            "identical metadata");
     int16_t *expected = (int16_t *)PlatformAllocate(full.sampleCount * sizeof(int16_t), false);
-    void *fullScratch = PlatformAllocate(full.scratchBytes == 0u ? 1u : full.scratchBytes, true);
-    void *scratch = PlatformAllocate(incremental.scratchBytes + 16u, true);
+    void *fullScratch = PlatformAllocate(full.scratchBytes == 0u ? 1u : full.scratchBytes, false);
+    void *scratch = PlatformAllocate(incremental.scratchBytes + 16u, false);
     Expect(expected != NULL && fullScratch != NULL && scratch != NULL, "allocations");
-    memset((uint8_t *)scratch + incremental.scratchBytes, 0xA5, 16u);
+    memset(fullScratch, 0x5A, full.scratchBytes);
+    memset(scratch, 0xA5, incremental.scratchBytes + 16u);
     Expect(SoundDecodeSamples(file, size, &full, expected, full.sampleCount, fullScratch,
                               full.scratchBytes) == SOUND_OK,
            "full decode");
-    SoundStream *stream = NULL;
+    SoundStream *stream = (SoundStream *)scratch;
+    source.fail = true;
+    Expect(SoundStreamInitialize(&reader, scratch, incremental.scratchBytes, &stream) ==
+                   SOUND_TRUNCATED &&
+               stream == NULL,
+           "inspection failure publishes no decoder");
+    source.fail = false;
     Expect(SoundStreamInitialize(&reader, scratch, incremental.scratchBytes - 1u, &stream) ==
                    SOUND_BUFFER_TOO_SMALL &&
                stream == NULL,
            "workspace bound");
-    Expect(SoundStreamInitialize(&reader, scratch, incremental.scratchBytes, &stream) == SOUND_OK,
+    Expect(SoundStreamInitialize(&reader, (uint8_t *)scratch + 1u, incremental.scratchBytes,
+                                 &stream) == SOUND_INVALID_ARGUMENT &&
+               stream == NULL,
+           "misaligned workspace rejected before decoder access");
+    source.readCalls = 0u;
+    Expect(SoundStreamInitialize(&reader, scratch, incremental.scratchBytes, &stream) == SOUND_OK &&
+               stream != NULL,
            "stream initialize");
-    int16_t block[257u * 2u];
+    Expect(source.readCalls == inspectionReads, "initialization requires just one inspection");
+    static int16_t block[1237u * 2u];
     uint32_t position = 0u;
     while (position < full.frameCount)
     {
@@ -74,6 +92,11 @@ static void CheckExact(const uint8_t *file, uint32_t size)
     }
     uint32_t read = UINT32_MAX;
     Expect(SoundStreamRead(stream, block, 1u, &read) == SOUND_OK && read == 0u, "EOF");
+    const uint32_t request = full.frameCount < 1237u ? full.frameCount : 1237u;
+    Expect(SoundStreamSeek(stream, 0u) == SOUND_OK &&
+               SoundStreamRead(stream, block, request, &read) == SOUND_OK && read == request &&
+               memcmp(block, expected, (size_t)read * full.channelCount * sizeof(*block)) == 0,
+           "one read can span multiple decoder blocks");
     uint32_t seeks[] = {full.frameCount / 2u, 0u, full.frameCount - 1u, 17u, full.frameCount};
     for (uint32_t seek = 0u; seek < sizeof(seeks) / sizeof(seeks[0]); ++seek)
     {
@@ -88,7 +111,8 @@ static void CheckExact(const uint8_t *file, uint32_t size)
            "out-of-range seek");
     Expect(SoundStreamSeek(stream, 0u) == SOUND_OK, "rewind");
     source.fail = true;
-    Expect(SoundStreamRead(stream, block, 257u, &read) == SOUND_TRUNCATED, "failed source read");
+    Expect(SoundStreamRead(stream, block, 257u, &read) == SOUND_TRUNCATED && read == 0u,
+           "failed source read");
     for (uint32_t index = 0u; index < 16u; ++index)
         Expect(((uint8_t *)scratch)[incremental.scratchBytes + index] == 0xA5, "workspace guard");
     Expect(source.largestRead <= 16384u, "bounded read request");

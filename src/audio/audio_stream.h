@@ -38,7 +38,8 @@ typedef struct AudioStreamStats
 LAIUE_AUDIO_API AudioResult AudioStreamCreate(AudioDevice *device,
                                               const AudioStreamDescription *description,
                                               AudioStream **outStream);
-/* UTF-8 path; holds one open regular file until destroy/device teardown. */
+/* UTF-8 path. Keep file contents unchanged until destroy/device teardown.
+ * The stream holds an open regular file and reads ahead in bounded blocks. */
 LAIUE_AUDIO_API AudioResult AudioStreamOpenFile(AudioDevice *device, const char *path,
                                                 AudioStream **outStream);
 LAIUE_AUDIO_API void AudioStreamDestroy(AudioStream *stream);
@@ -51,7 +52,9 @@ LAIUE_AUDIO_API AudioVoice AudioVoicePlayStream(AudioDevice *device, AudioStream
 LAIUE_AUDIO_API bool AudioVoicePause(AudioDevice *device, AudioVoice voice, bool paused);
 /* Queue an exact source-time seek; accepts duration (EOF), rejects nonfinite
  * and out-of-range times. Position changes when output applies the command.
- * MP3 decoder history is restored synchronously on the caller thread. */
+ * MP3 decoder history is restored synchronously on the caller thread.
+ * If replay fails, stats report SOURCE_REJECTED. Only buffered audio can
+ * play until a successful seek or a new play resets the decoder. */
 LAIUE_AUDIO_API bool AudioVoiceSeek(AudioDevice *device, AudioVoice voice, double seconds);
 LAIUE_AUDIO_API bool AudioVoiceGetPosition(const AudioDevice *device, AudioVoice voice,
                                            double *outSeconds);

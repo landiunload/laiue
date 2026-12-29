@@ -40,6 +40,7 @@ struct AudioStream
     bool looping;
     bool eof;
     bool carryReady;
+    bool builtInFile;
     int16_t carry[2];
     AudioStreamPacket packets[AUDIO_STREAM_PACKET_COUNT];
 };

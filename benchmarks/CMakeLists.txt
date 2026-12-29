@@ -124,8 +124,14 @@ if(TARGET laiue_media_support)
         png_decode_benchmark.c INCLUDES "${laiue_src}" LIBRARIES laiue::media_support)
 endif()
 
+# File I/O.
+laiue_add_harness(laiue_read_window_benchmark ReadWindowBenchmarkEntryPoint
+    read_window_benchmark.c LIBRARIES laiue::platform_support)
+
 # Audio.
 if(TARGET laiue_audio)
+    laiue_add_harness(laiue_audio_open_benchmark AudioOpenBenchmarkEntryPoint
+        audio_open_benchmark.c LIBRARIES laiue_audio)
     laiue_add_harness(laiue_audio_mixer_benchmark AudioMixerBenchmarkEntryPoint
         audio_mixer_benchmark.c LIBRARIES laiue_audio)
     laiue_add_harness(laiue_audio_stream_benchmark AudioStreamBenchmarkEntryPoint

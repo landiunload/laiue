@@ -54,9 +54,11 @@ typedef struct Source
     uint32_t channels;
     uint32_t largestRead;
     uint64_t totalRead;
+    uint32_t readCalls;
+    uint32_t failAtRead;
     volatile uint32_t closes;
     bool mp3;
-    bool fail;
+    bool inspecting;
 } Source;
 
 static void Put32(uint8_t *bytes, uint32_t value)
@@ -92,8 +94,16 @@ static uint32_t ReadAt(void *context, uint64_t offset, void *bytes, uint32_t cou
 {
     Source *source = (Source *)context;
     Expect(PlatformAtomicLoadU32Acquire(&source->closes) == 0u, "read after close");
-    if (source->fail || offset > source->size || count > source->size - offset)
+    if (++source->readCalls == source->failAtRead || offset > source->size ||
+        count > source->size - offset)
         return 0u;
+    if (source->inspecting)
+    {
+        /* MP3 needs the first packet for gapless metadata, then just frame headers. */
+        Expect(source->mp3 ? (offset + count <= 417u || offset % 417u + count <= 4u)
+                           : offset + count <= sizeof(source->header),
+               "opening a callback source does not prefetch audio");
+    }
     if (count > source->largestRead)
         source->largestRead = count;
     source->totalRead += count;
@@ -237,6 +247,33 @@ static void CheckWavePlayback(void)
     AudioDeviceDestroy(device);
 }
 
+static void CheckPacketTail(void)
+{
+    static const uint32_t lengths[] = {1023u, 1024u, 1025u, 2049u, 3072u};
+    static float output[2u * 3073u];
+    const AudioVoiceParameters parameters = {1.0f, -1.0f, 1.0f, false};
+    for (uint32_t i = 0u; i < sizeof(lengths) / sizeof(lengths[0]); ++i)
+    {
+        AudioDevice *device = Device(48000u);
+        Source source;
+        Wave(&source, lengths[i], 2u);
+        AudioStream *stream = Stream(device, &source);
+        const uint32_t before = source.readCalls;
+        AudioVoice voice = AudioVoicePlayStream(device, stream, &parameters);
+        Expect(voice != AUDIO_VOICE_NONE, "packet tail play");
+        Render(device, output, lengths[i] + 1u);
+        for (uint32_t frame = 0u; frame < lengths[i]; ++frame)
+            Expect(output[frame * 2u] == Sample(frame, 0u) * (1.0f / 32768.0f),
+                   "interpolation frame appears exactly once");
+        Expect(output[lengths[i] * 2u] == 0.0f && !AudioVoiceIsActive(device, voice),
+               "no extra frame at EOF");
+        Expect(source.readCalls - before <= (lengths[i] + 1023u) / 1024u + 1u,
+               "adjacent packets share the interpolation read");
+        AudioDeviceDestroy(device);
+        Expect(source.closes == 1u, "tail source closed");
+    }
+}
+
 static void CheckLoopAndLifecycle(void)
 {
     AudioDevice *device = Device(48000u);
@@ -272,10 +309,32 @@ static void CheckLoopAndLifecycle(void)
     Expect(pending.closes == 1u, "device owns still-live streams and pending voices");
 }
 
+static void RejectInspection(AudioDevice *device, Source *source, uint32_t failAt)
+{
+    source->readCalls = 0u;
+    source->failAtRead = failAt;
+    AudioStreamDescription description = {sizeof(description), source, ReadAt, Close, source->size};
+    AudioStream *stream = (AudioStream *)(uintptr_t)1u;
+    Expect(AudioStreamCreate(device, &description, &stream) == AUDIO_RESULT_SOURCE_REJECTED &&
+               stream == NULL && source->readCalls == failAt && source->closes == 0u,
+           "failed inspection stops immediately and retains caller ownership");
+}
+
 static uint64_t MemoryFor(Source *source)
 {
     AudioDevice *device = Device(48000u);
+    source->inspecting = true;
     AudioStream *stream = Stream(device, source);
+    /* One format probe, then WAV chunk metadata or MP3 tag, sync, first packet
+     * and one 4-byte header for each of the synthetic 417-byte frames. */
+    const uint64_t packets = source->size / 417u;
+    Expect(source->readCalls != 0u && source->readCalls <= (source->mp3 ? packets + 4u : 5u) &&
+               source->totalRead <= (source->mp3 ? 443u + packets * 4u : 56u),
+           "opening a stream performs only one metadata pass");
+    Source broken = *source;
+    RejectInspection(device, &broken, 1u);
+    RejectInspection(device, &broken, source->readCalls);
+    source->inspecting = false;
     AudioStreamStats stats = {.structSize = sizeof(stats)};
     Expect(AudioStreamGetStats(stream, &stats), "stream stats");
     Expect(stats.memoryBytes < 200000u && stats.bufferedFrames <= 8192u,
@@ -289,7 +348,54 @@ static uint64_t MemoryFor(Source *source)
     LaiueTestRuntimeWrite("\n");
     AudioDeviceDestroy(device);
     Expect(source->closes == 1u, "bounded source closed");
+    Expect(broken.closes == 0u, "the device never closes a rejected source");
     return stats.memoryBytes;
+}
+
+static void CheckFailedMp3Seek(void)
+{
+    AudioDevice *device = Device(44100u);
+    Source source = {.size = 417u * 32u, .mp3 = true};
+    AudioStream *stream = Stream(device, &source);
+    AudioVoice voice = AudioVoicePlayStream(device, stream, NULL);
+    Expect(voice != AUDIO_VOICE_NONE, "MP3 failure test play");
+    static float frames[2u * 1024u];
+    Render(device, frames, 1u);
+    const double target = 4096.25 / 44100.0;
+    AudioStreamStats stats = {.structSize = sizeof(stats)};
+    for (uint32_t attempt = 0u; attempt < 2u; ++attempt)
+    {
+        const double before = Position(device, voice);
+        source.failAtRead = source.readCalls + (attempt ? 3u : 1u);
+        Expect(!AudioVoiceSeek(device, voice, target) && source.readCalls == source.failAtRead &&
+                   Position(device, voice) == before,
+               "failed MP3 replay leaves the last published position intact");
+        Render(device, frames, 1024u);
+        Render(device, frames, 1024u);
+        Expect(source.readCalls == source.failAtRead,
+               "a failed seek must not refill the old queue from the reset MP3 decoder");
+        Expect(AudioStreamGetStats(stream, &stats) &&
+                   stats.result == AUDIO_RESULT_SOURCE_REJECTED &&
+                   AudioVoiceIsActive(device, voice),
+               "buffered packets survive a failed MP3 seek");
+        if (!attempt)
+        {
+            Expect(AudioVoiceSeek(device, voice, target), "retry after MP3 seek failure");
+            Render(device, frames, 1u);
+            Expect(Position(device, voice) == 4097.0 / 44100.0 &&
+                       AudioStreamGetStats(stream, &stats) && stats.result == AUDIO_RESULT_OK,
+                   "successful retry replaces the old packets and clears the error");
+        }
+    }
+    for (uint32_t i = 0u; i < 9u; ++i)
+        Render(device, frames, 1024u);
+    Expect(!AudioVoiceIsActive(device, voice) && source.readCalls == source.failAtRead,
+           "failed MP3 seek stops after draining the queue");
+    Expect(AudioVoicePlayStream(device, stream, NULL) != AUDIO_VOICE_NONE &&
+               AudioStreamGetStats(stream, &stats) && stats.result == AUDIO_RESULT_OK,
+           "replay restarts from a known decoder state");
+    AudioDeviceDestroy(device);
+    Expect(source.closes == 1u, "failed MP3 seek closes once");
 }
 
 static void CheckBoundedMemory(void)
@@ -306,16 +412,6 @@ static void CheckBoundedMemory(void)
     longMp3.size = 417u * 11485u; /* five minutes at 44.1 kHz */
     Expect(MemoryFor(&shortMp3) == MemoryFor(&longMp3), "five-minute MP3 uses identical workspace");
     Expect(longMp3.totalRead < longMp3.size / 4u, "MP3 inspect scans headers rather than payload");
-    AudioDevice *device = Device(48000u);
-    Source failed;
-    Wave(&failed, 100u, 1u);
-    failed.fail = true;
-    AudioStreamDescription description = {sizeof(description), &failed, ReadAt, Close, failed.size};
-    AudioStream *stream = (AudioStream *)(uintptr_t)1u;
-    Expect(AudioStreamCreate(device, &description, &stream) == AUDIO_RESULT_SOURCE_REJECTED &&
-               stream == NULL && failed.closes == 0u,
-           "failed create retains caller ownership");
-    AudioDeviceDestroy(device);
 }
 
 /* System output substitute pulls the same realtime callback without a sound
@@ -647,7 +743,9 @@ static void CheckFileAndAbi(void)
 LAIUE_TEST_ENTRY(AudioStreamTestEntryPoint)
 {
     CheckWavePlayback();
+    CheckPacketTail();
     CheckLoopAndLifecycle();
+    CheckFailedMp3Seek();
     CheckBoundedMemory();
     CheckWorker();
     CheckQueuePressure();
