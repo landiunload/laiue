@@ -59,6 +59,41 @@ static LaiueGraphicsDiagnosticsV2 Stats(LaiueGraphicsDeviceV2 *device)
     return value;
 }
 
+/* Measure creation and retirement of engine handles, not shader compilation. */
+static void MeasurePipelines(LaiueGraphicsDeviceV2 *device, LaiueGraphicsHandle *handles,
+                             uint32_t count)
+{
+    const uint32_t code = UINT32_C(0x07230203);
+    LaiueGraphicsShaderDescV1 shader = {.structSize = sizeof(shader),
+                                        .stage = LAIUE_GRAPHICS_SHADER_STAGE_VERTEX,
+                                        .code = &code,
+                                        .codeSizeBytes = sizeof(code)};
+    LaiueGraphicsPipelineDescV1 desc = {.structSize = sizeof(desc),
+                                        .topology = LAIUE_GRAPHICS_TOPOLOGY_TRIANGLES};
+    Require(device->createShader(device, &shader, &desc.vertexShader) != 0u, "vertex shader");
+    shader.stage = LAIUE_GRAPHICS_SHADER_STAGE_FRAGMENT;
+    Require(device->createShader(device, &shader, &desc.fragmentShader) != 0u, "fragment shader");
+    for (uint32_t sample = 0u; sample < SAMPLES; ++sample)
+    {
+        const uint64_t start = PlatformMonotonicNanoseconds();
+        for (uint32_t i = 0u; i < count; ++i)
+            Require(device->createPipeline(device, &desc, &handles[i]) != 0u, "pipeline");
+        const uint64_t filled = PlatformMonotonicNanoseconds();
+        for (uint32_t i = 0u; i < count; ++i)
+            device->destroyHandle(device, handles[i]);
+        const uint64_t released = PlatformMonotonicNanoseconds();
+        Require(Stats(device).resourceHandleCount == 2u, "only the two shaders remain");
+        Field("pipelines=", count);
+        Field(" sample=", sample);
+        Field(" fill_ns=", filled - start);
+        Field(" release_ns=", released - filled);
+        LaiueTestRuntimeWrite("\n");
+    }
+    device->destroyHandle(device, desc.fragmentShader);
+    device->destroyHandle(device, desc.vertexShader);
+    Require(Stats(device).resourceHandleCount == 0u, "shader references retired");
+}
+
 static void MeasureHandles(LaiueGraphicsDeviceV2 *device)
 {
     static LaiueGraphicsHandle handles[4096];
@@ -87,14 +122,17 @@ static void MeasureHandles(LaiueGraphicsDeviceV2 *device)
                     "diagnostic totals match allocated buffers");
             for (uint32_t i = 0u; i < count; ++i)
                 device->destroyHandle(device, handles[i]);
+            const double released = PlatformMonotonicSeconds();
             Require(Stats(device).resourceHandleCount == 0u, "all handles returned");
             Field("handles=", count);
             Field(" sample=", sample);
             Field(" fill_ns=", (uint64_t)((filled - start) * 1e9 + 0.5));
+            Field(" release_ns=", (uint64_t)((released - polled) * 1e9 + 0.5));
             Field(" diagnostics_ns=", (uint64_t)((polled - filled) * 1e9 / polls + 0.5));
             LaiueTestRuntimeWrite("\n");
         }
     }
+    MeasurePipelines(device, handles, 4096u - 2u);
 }
 
 static void Begin(LaiueGraphicsDeviceV2 *device, bool capture)

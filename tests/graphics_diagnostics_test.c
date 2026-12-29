@@ -72,7 +72,8 @@ static void CheckUntouched(const uint8_t *storage)
         Expect(storage[index] == 0xA5u, "rejected capture never writes pixels");
 }
 
-static void CheckSlotReuse(LaiueGraphicsDeviceV2 *device)
+static void CheckSlotReuse(LaiueGraphicsDeviceV2 *device,
+                           const LaiueGraphicsShaderDescV1 *shaderDescription)
 {
     enum
     {
@@ -89,6 +90,52 @@ static void CheckSlotReuse(LaiueGraphicsDeviceV2 *device)
                stats.resourceHandleCount == capacity &&
                stats.cpuShadowBytes == capacity * UINT64_C(7),
            "a full table rejects a buffer without changing the totals");
+
+    // Keep exactly one slot available beside the shader, independent of free-list order.
+    device->destroyHandle(device, handles[0]);
+    device->destroyHandle(device, handles[1]);
+    LaiueGraphicsHandle shader = 0u;
+    Expect(device->createShader(device, shaderDescription, &shader) != 0u, "reserve a shader");
+    const LaiueGraphicsPipelineDescV1 pipelineDesc = {
+        .structSize = sizeof(pipelineDesc),
+        .topology = LAIUE_GRAPHICS_TOPOLOGY_TRIANGLES,
+        .vertexShader = shader,
+    };
+    LaiueGraphicsHandle pipeline = 0u;
+    Expect(device->createPipeline(device, &pipelineDesc, &pipeline) != 0u, "fill the last slot");
+    device->destroyHandle(device, pipeline);
+    const LaiueGraphicsTextureDescV1 textureDesc = {
+        .structSize = sizeof(textureDesc), .extent = {2u, 2u, 1u}, .mipLevels = 2u};
+    LaiueGraphicsHandle texture = 0u;
+    Expect(device->createTexture(device, &textureDesc, &texture) != 0u,
+           "a texture replaces the pipeline");
+    device->destroyHandle(device, pipeline);
+    const uint32_t texel = UINT32_MAX;
+    LaiueGraphicsTextureUploadV1 upload = {
+        .structSize = sizeof(upload),
+        .texture = texture,
+        .data = &texel,
+        .sizeBytes = sizeof(texel),
+    };
+    Expect(device->uploadTexture(device, &upload) == 0u, "one texel cannot fill the base mip");
+    upload.mipLevel = 1u;
+    Expect(device->uploadTexture(device, &upload) != 0u &&
+               device->beginFrame(device, FRAME_WIDTH / 2u, FRAME_HEIGHT / 2u) != 0u,
+           "the smaller mip accepts the same texel after a rejected upload");
+    device->destroyHandle(device, texture);
+    Expect(device->createPipeline(device, &pipelineDesc, &extra) == 0u && extra == 0u &&
+               device->endFrame(device) != 0u &&
+               device->createPipeline(device, &pipelineDesc, &extra) != 0u,
+           "the slot can hold a pipeline again only after the texture retires");
+    device->destroyHandle(device, texture);
+    device->destroyHandle(device, shader);
+    Expect(device->getDiagnostics(device, &stats) != 0u && stats.resourceHandleCount == capacity,
+           "the replacement pipeline retains its shader");
+    device->destroyHandle(device, extra);
+    Expect(device->createBuffer(device, &desc, &handles[0]) != 0u &&
+               device->createBuffer(device, &desc, &handles[1]) != 0u,
+           "releasing the replacement also returns its shader slot");
+
     for (uint32_t i = 1u; i < capacity; i += 2u)
     {
         device->destroyHandle(device, handles[i]);
@@ -407,7 +454,7 @@ LAIUE_TEST_ENTRY(GraphicsDiagnosticsTestEntryPoint)
     Expect(device->getDiagnostics(device, &diagnostics) != 0u &&
                diagnostics.resourceHandleCount == 0u && diagnostics.cpuShadowBytes == 0u,
            "released resources disappear from diagnostic accounting");
-    CheckSlotReuse(device);
+    CheckSlotReuse(device, &shaderDescription);
     service->destroyDevice(device);
     LaiueModuleHostDestroy(host);
     LAIUE_TEST_SUCCESS();
