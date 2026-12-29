@@ -647,6 +647,49 @@ static void CheckProvider(LaiueMeshWorldV1 *world)
     Expect(g_service->remove(world, own) != 0u, "application instance is removed");
 }
 
+static void CheckCellOrder(void)
+{
+    LaiueMeshWorldConfigV1 config = {sizeof(config), 16.0f, 0u};
+    LaiueMeshWorldV1 *world = NULL;
+    Expect(g_service->create(&config, &world) != 0u, "cell order world");
+    const LaiueMeshPositionV1 center = Position(0, 0, 0, 0.0f, 0.0f, 0.0f);
+    const int64_t z[] = {-4, -2, 0, 2, 4, 1};
+    LaiueMeshCellV1 cells[6];
+    for (uint32_t i = 0u; i < 6u; ++i)
+    {
+        Add(world, MODEL_CUBE, Position(0, 0, z[i], 0.0f, 0.0f, 0.0f), 1.0f);
+        uint32_t count = 0u;
+        Expect(g_service->queryCells(world, &center, 128.0f, NULL, 0u, &count) != 0u &&
+                   count == i + 1u,
+               "count-only query needs no output storage");
+        Expect(g_service->queryCells(world, &center, 128.0f, cells, 6u, &count) != 0u &&
+                   count == i + 1u,
+               "sparse cell query returns all coordinates");
+        for (uint32_t k = 1u; k < count; ++k)
+            Expect(cells[k - 1u].z < cells[k].z, "cell order includes the final coordinate");
+    }
+    uint32_t total = 0u;
+    Expect(g_service->queryCells(world, &center, 128.0f, cells, 4u, &total) != 0u && total == 6u &&
+               cells[0].z == -4 && cells[1].z == -2 && cells[2].z == 0 && cells[3].z == 1,
+           "a late inversion outside the output capacity changes the sorted prefix");
+    g_service->destroy(world);
+
+    Expect(g_service->create(&config, &world) != 0u, "permuted cell order world");
+    for (uint32_t i = 0u; i < 32u; ++i)
+        Add(world, MODEL_CUBE, Position(2 * (int64_t)((i * 13u) % 32u), 0, 0, 0, 0, 0), 1.0f);
+    for (uint32_t capacity = 1u; capacity <= 32u; ++capacity)
+    {
+        LaiueMeshCellV1 prefix[33];
+        prefix[capacity].x = -1;
+        Expect(g_service->queryCells(world, &center, 1024.0f, prefix, capacity, &total) != 0u &&
+                   total == 32u && prefix[capacity].x == -1,
+               "permuted cells respect capacity and preserve the complete count");
+        for (uint32_t i = 0u; i < capacity; ++i)
+            Expect(prefix[i].x == (int64_t)i * 2, "each capacity returns the exact sorted prefix");
+    }
+    g_service->destroy(world);
+}
+
 static void CheckModuleTable(void)
 {
     LaiueModuleHostConfigV1 config;
@@ -673,6 +716,7 @@ LAIUE_TEST_ENTRY(MeshWorldTestEntryPoint)
            "service table");
     CheckCreate();
     CheckModuleTable();
+    CheckCellOrder();
 
     LaiueMeshWorldConfigV1 config = {sizeof(config), 16.0f, 0u};
     LaiueMeshWorldV1 *world = NULL;
