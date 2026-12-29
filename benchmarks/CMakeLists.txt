@@ -41,6 +41,8 @@ laiue_add_harness(laiue_task_completion_benchmark TaskCompletionBenchmarkEntry t
     LIBRARIES laiue::task laiue::platform_support)
 laiue_add_harness(laiue_task_queue_benchmark TaskQueueBenchmarkEntry task_queue_benchmark.c
     LIBRARIES laiue::task laiue::platform_support)
+laiue_add_harness(laiue_task_queue_start_benchmark TaskQueueStartBenchmarkEntry
+    task_queue_start_benchmark.c LIBRARIES laiue::task laiue::platform_support)
 laiue_add_harness(laiue_task_pool_benchmark TaskPoolBenchmarkEntryPoint task_pool_benchmark.c
     LIBRARIES laiue::task)
 laiue_add_harness(laiue_navigation_benchmark NavigationBenchmarkEntryPoint navigation_benchmark.c
