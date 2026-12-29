@@ -222,6 +222,9 @@ if(TARGET laiue_frame_monitor)
     laiue_add_diagnostics_test(laiue_frame_monitor_test FrameMonitorTestEntryPoint
         laiue.diagnostics.frame_monitor frame_monitor_test.c
         LIBRARIES laiue::frame_monitor laiue::platform_support)
+    laiue_add_diagnostics_test(laiue_frame_monitor_memory_test FrameMonitorMemoryEntry
+        laiue.diagnostics.zone_storage frame_monitor_memory_test.c
+        STATIC LIBRARIES laiue::platform_support)
 endif()
 
 # Navigation.

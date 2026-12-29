@@ -10,18 +10,20 @@ _Static_assert(LAIUE_FRAME_MONITOR_MAXIMUM_HISTORY <= SAMPLE_STATISTICS_LIMIT,
 
 #define ZONE_NAME_CAPACITY 32u
 #define ZONE_STACK_DEPTH 16u
+#define ZONE_GROUPS 3u
+
+static const uint32_t zoneBase[ZONE_GROUPS + 1u] = {0u, 4u, 16u, LAIUE_FRAME_MONITOR_MAXIMUM_ZONES};
 
 struct LaiueFrameMonitor
 {
     LaiueFrameMonitorDesc desc;
     char zoneNames[LAIUE_FRAME_MONITOR_MAXIMUM_ZONES][ZONE_NAME_CAPACITY];
     uint32_t zoneCount;
-    uint32_t zoneStride;
 
     /* Кольцо истории: длительность кадра и время каждой зоны в нём. */
     uint64_t *frameNanoseconds;
-    uint64_t *zoneNanoseconds; /* historyFrames × zoneStride */
-    uint32_t head;             /* куда пишется следующий кадр */
+    uint64_t *zoneNanoseconds[ZONE_GROUPS];
+    uint32_t head; /* куда пишется следующий кадр */
     uint32_t filled;
     uint64_t totalFrames;
     uint64_t totalSpikes;
@@ -92,7 +94,8 @@ void LaiueFrameMonitorDestroy(LaiueFrameMonitor *monitor)
     if (monitor == NULL)
         return;
     PlatformFree(monitor->frameNanoseconds);
-    PlatformFree(monitor->zoneNanoseconds);
+    for (uint32_t group = 0u; group < ZONE_GROUPS; ++group)
+        PlatformFree(monitor->zoneNanoseconds[group]);
     PlatformFree(monitor->scratch);
     PlatformFree(monitor->spikes);
     PlatformFree(monitor);
@@ -115,6 +118,42 @@ void LaiueFrameMonitorReset(LaiueFrameMonitor *monitor)
     monitor->spikeFilled = 0u;
 }
 
+static uint32_t ZoneGroup(uint32_t zone)
+{
+    return zone < zoneBase[1] ? 0u : (zone < zoneBase[2] ? 1u : 2u);
+}
+
+static bool EnsureZoneHistory(LaiueFrameMonitor *monitor, uint32_t count, bool clear)
+{
+    uint32_t first = 0u;
+    while (first < ZONE_GROUPS && monitor->zoneNanoseconds[first])
+        ++first;
+    for (uint32_t group = first; group < ZONE_GROUPS && zoneBase[group] < count; ++group)
+    {
+        const size_t width = zoneBase[group + 1u] - zoneBase[group];
+        uint64_t *block =
+            PlatformAllocate(monitor->desc.historyFrames * width * sizeof(*block), clear);
+        if (!block)
+        {
+            for (uint32_t i = first; i < group; ++i)
+            {
+                PlatformFree(monitor->zoneNanoseconds[i]);
+                monitor->zoneNanoseconds[i] = NULL;
+            }
+            return false;
+        }
+        monitor->zoneNanoseconds[group] = block;
+    }
+    return true;
+}
+
+bool LaiueFrameMonitorReserveZones(LaiueFrameMonitor *monitor, uint32_t count)
+{
+    /* A reserved block may stay inactive while the history fills. */
+    return monitor && count <= LAIUE_FRAME_MONITOR_MAXIMUM_ZONES &&
+           EnsureZoneHistory(monitor, count, true);
+}
+
 uint32_t LaiueFrameMonitorRegisterZone(LaiueFrameMonitor *monitor, const char *name)
 {
     if (monitor == NULL || name == NULL || name[0] == '\0')
@@ -131,28 +170,14 @@ uint32_t LaiueFrameMonitorRegisterZone(LaiueFrameMonitor *monitor, const char *n
             return zone;
     if (monitor->zoneCount == LAIUE_FRAME_MONITOR_MAXIMUM_ZONES)
         return LAIUE_FRAME_MONITOR_INVALID_ZONE;
-    /* Copy only live rows. Reallocating the whole buffer can move many
-     * megabytes of unwritten storage during initial zone registration. */
-    const uint32_t stride = monitor->zoneStride;
-    if (monitor->zoneCount == stride)
-    {
-        const uint32_t wider = stride ? 4u * stride : 4u;
-        uint64_t *history =
-            PlatformAllocate((size_t)monitor->desc.historyFrames * wider * sizeof(*history), false);
-        if (!history)
-            return LAIUE_FRAME_MONITOR_INVALID_ZONE;
-        if (stride)
-            for (size_t i = 0u; i < monitor->filled; ++i)
-                memcpy(history + i * wider, monitor->zoneNanoseconds + i * stride,
-                       stride * sizeof(*history));
-        PlatformFree(monitor->zoneNanoseconds);
-        monitor->zoneNanoseconds = history;
-        monitor->zoneStride = wider;
-    }
-    const uint32_t zone = monitor->zoneCount++;
+    /* Only late registration needs zeroed historical rows. Future writes
+     * clear unused columns, so no existing frames need to be moved. */
+    const uint32_t zone = monitor->zoneCount;
+    if (!monitor->zoneNanoseconds[ZoneGroup(zone)] &&
+        !EnsureZoneHistory(monitor, zone + 1u, monitor->filled != 0u))
+        return LAIUE_FRAME_MONITOR_INVALID_ZONE;
+    ++monitor->zoneCount;
     monitor->currentZones[zone] = 0u;
-    for (size_t i = 0u; i < monitor->filled; ++i)
-        monitor->zoneNanoseconds[i * monitor->zoneStride + zone] = 0u;
     memcpy(monitor->zoneNames[zone], copy, ZONE_NAME_CAPACITY);
     return zone;
 }
@@ -163,7 +188,7 @@ const char *LaiueFrameMonitorZoneName(const LaiueFrameMonitor *monitor, uint32_t
 }
 
 static void RecordSpike(LaiueFrameMonitor *monitor, uint64_t duration, uint64_t threshold,
-                        const uint64_t *zones)
+                        const uint64_t *zones, uint32_t zoneCount)
 {
     LaiueFrameMonitorSpike *spike = &monitor->spikes[monitor->spikeHead];
     memset(spike, 0, sizeof(*spike));
@@ -173,7 +198,7 @@ static void RecordSpike(LaiueFrameMonitor *monitor, uint64_t duration, uint64_t 
     spike->thresholdNanoseconds = threshold;
     for (uint32_t slot = 0u; slot < LAIUE_FRAME_MONITOR_SPIKE_ZONES; ++slot)
         spike->zone[slot] = LAIUE_FRAME_MONITOR_INVALID_ZONE;
-    for (uint32_t zone = 0u; zone < monitor->zoneCount; ++zone)
+    for (uint32_t zone = 0u; zone < zoneCount; ++zone)
     {
         uint64_t value = zones[zone];
         uint32_t id = zone;
@@ -198,17 +223,21 @@ static void RecordSpike(LaiueFrameMonitor *monitor, uint64_t duration, uint64_t 
 static void CommitFrame(LaiueFrameMonitor *monitor, uint64_t duration, const uint64_t *zones,
                         uint32_t zoneCount)
 {
-    uint64_t *row = NULL;
-    if (monitor->zoneCount)
+    for (uint32_t group = 0u; zoneBase[group] < monitor->zoneCount; ++group)
     {
-        row = &monitor->zoneNanoseconds[(size_t)monitor->head * monitor->zoneStride];
-        if (zoneCount)
-            memcpy(row, zones, zoneCount * sizeof(*row));
-        if (zoneCount < monitor->zoneCount)
-            memset(row + zoneCount, 0, (monitor->zoneCount - zoneCount) * sizeof(*row));
+        const uint32_t start = zoneBase[group];
+        const uint32_t end = zoneBase[group + 1u];
+        const uint32_t used = end - start;
+        const uint32_t copied =
+            zoneCount <= start ? 0u : (zoneCount < end ? zoneCount : end) - start;
+        uint64_t *row = monitor->zoneNanoseconds[group] + (size_t)monitor->head * used;
+        if (copied)
+            memcpy(row, zones + start, copied * sizeof(*row));
+        if (copied < used)
+            memset(row + copied, 0, (used - copied) * sizeof(*row));
     }
     if (duration > monitor->spikeThreshold)
-        RecordSpike(monitor, duration, monitor->spikeThreshold, row);
+        RecordSpike(monitor, duration, monitor->spikeThreshold, zones, zoneCount);
 
     if (monitor->desc.spikeMedianPercent != 0u)
     {
@@ -321,11 +350,17 @@ static bool Summarize(const LaiueFrameMonitor *monitor, int64_t zone,
     uint64_t *values = monitor->scratch;
     uint64_t sum = 0u;
     uint64_t maximum = 0u;
+    const uint64_t *source = monitor->frameNanoseconds;
+    size_t stride = 1u;
+    if (zone >= 0)
+    {
+        const uint32_t group = ZoneGroup((uint32_t)zone);
+        source = monitor->zoneNanoseconds[group] + ((uint32_t)zone - zoneBase[group]);
+        stride = zoneBase[group + 1u] - zoneBase[group];
+    }
     for (uint32_t index = 0u; index < count; ++index)
     {
-        const uint64_t value =
-            zone < 0 ? monitor->frameNanoseconds[index]
-                     : monitor->zoneNanoseconds[(size_t)index * monitor->zoneStride + (size_t)zone];
+        const uint64_t value = source[index * stride];
         values[index] = value;
         sum += value;
         if (value > maximum)

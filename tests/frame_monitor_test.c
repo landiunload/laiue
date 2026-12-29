@@ -1,4 +1,4 @@
-#include "frame_monitor/frame_monitor.h"
+#include "frame_monitor/frame_monitor_service.h"
 #include "platform/system.h"
 #include "test_runtime.h"
 
@@ -185,9 +185,20 @@ static void TestPartialZones(void)
     LaiueFrameMonitorDestroy(monitor);
 }
 
-static void TestGrowingZones(void)
+static void TestGrowingZones(bool reserve)
 {
     LaiueFrameMonitor *monitor = Create(17u, 0u, 0u);
+    if (reserve)
+    {
+        const LaiueFrameMonitorServiceV1 *api = LaiueFrameMonitorGetStaticServiceV1();
+        Expect(api && api->structSize >= sizeof(*api) && api->reserveZones &&
+                   !api->reserveZones(NULL, 4u) && !api->reserveZones(monitor, 65u) &&
+                   api->reserveZones(monitor, 64u) && api->reserveZones(monitor, 0u) &&
+                   !api->zoneName(monitor, 0u),
+               "reservation does not register zones");
+        for (uint32_t i = 0u; i < 17u; ++i)
+            LaiueFrameMonitorSubmitFrame(monitor, 1u, NULL, 0u);
+    }
     uint64_t row[LAIUE_FRAME_MONITOR_MAXIMUM_ZONES];
     LaiueFrameMonitorSummary result = {.structSize = sizeof(result)};
     for (uint32_t zone = 0u; zone < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++zone)
@@ -224,6 +235,17 @@ static void TestGrowingZones(void)
         Expect(LaiueFrameMonitorGetZoneSummary(monitor, i, &result) &&
                    result.meanNanoseconds == 17u * (100u * (i + 1u) + 10u),
                "all zone rows survive the last wrap");
+    /* Overwrite a full ring with shorter prefixes on either side of each block boundary. */
+    const uint32_t prefixes[] = {17u, 16u, 5u, 4u, 0u};
+    for (size_t n = 0u; n < sizeof(prefixes) / sizeof(prefixes[0]); ++n)
+    {
+        for (uint32_t frame = 0u; frame < 17u; ++frame)
+            LaiueFrameMonitorSubmitFrame(monitor, 200000u, row, prefixes[n]);
+        for (uint32_t i = 0u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
+            Expect(LaiueFrameMonitorGetZoneSummary(monitor, i, &result) &&
+                       result.maximumNanoseconds == (i < prefixes[n] ? row[i] : 0u),
+                   "omitted zones across blocks are cleared on reuse");
+    }
     LaiueFrameMonitorDestroy(monitor);
 }
 
@@ -333,7 +355,8 @@ LAIUE_TEST_ENTRY(FrameMonitorTestEntryPoint)
     TestPercentiles();
     TestSpikes();
     TestPartialZones();
-    TestGrowingZones();
+    TestGrowingZones(false);
+    TestGrowingZones(true);
     TestSpikeThresholds();
     TestClock();
     LaiueTestRuntimeWrite("frame monitor: passed\n");

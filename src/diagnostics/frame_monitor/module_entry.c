@@ -17,6 +17,7 @@ static const LaiueFrameMonitorServiceV1 service = {
     .spikeCount = LaiueFrameMonitorSpikeCount,
     .getSpike = LaiueFrameMonitorGetSpike,
     .reset = LaiueFrameMonitorReset,
+    .reserveZones = LaiueFrameMonitorReserveZones,
 };
 
 typedef struct FrameMonitorModuleState
