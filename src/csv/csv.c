@@ -147,15 +147,27 @@ uint32_t LaiueCsvFeed(LaiueCsvParserV1 *p, const void *input, size_t size)
         }
         if (mode != CSV_CLOSED)
         {
-            const uint64_t stop = mode == CSV_QUOTED ? quoted : plain;
-            while (i < size)
+            if (mode == CSV_QUOTED)
             {
-                const uint8_t byte = (uint8_t)src[i];
-                if (byte < 64u && ((stop >> byte) & 1u))
-                    break;
-                if (used == capacity)
-                    return Fail(p, LAIUE_CSV_LIMIT, base + i);
-                bytes[used++] = src[i++];
+                while (i < size && src[i] && src[i] != '"')
+                {
+                    if (used == capacity)
+                        return Fail(p, LAIUE_CSV_LIMIT, base + i);
+                    bytes[used++] = src[i++];
+                }
+            }
+            else
+            {
+                while (i < size)
+                {
+                    const uint8_t byte = (uint8_t)src[i];
+                    if (byte < 64u && ((plain >> byte) & 1u))
+                        break;
+                    if (used == capacity)
+                        return Fail(p, LAIUE_CSV_LIMIT, base + i);
+                    bytes[used++] = (char)byte;
+                    ++i;
+                }
             }
             if (i == size)
                 break;
