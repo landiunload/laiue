@@ -38,6 +38,8 @@ target_compile_options(laiue_mobile_precise_fp INTERFACE
     -ffp-contract=off)
 
 set(LAIUE_PLATFORM_ADAPTER_TARGET laiue_mobile_core_adapter)
+# This adapter uses the same atomic operations as system_posix.c.
+set(LAIUE_ADAPTER_NATIVE_ATOMICS ON)
 set(LAIUE_PRECISE_FP_TARGET laiue_mobile_precise_fp)
 set(LAIUE_ADAPTER_USE_ENGINE_BUILD_OPTIONS ON)
 # Android and the Apple mobile family have BSD sockets, so laiue.net keeps

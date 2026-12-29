@@ -181,6 +181,20 @@ if(TARGET laiue_deadline)
     laiue_add_harness(laiue_deadline_test DeadlineTestEntryPoint deadline_test.c
         LIBRARIES laiue::deadline TEST laiue.deadline.queue)
 endif()
+if(TARGET laiue_channel)
+    laiue_add_harness(laiue_channel_test ChannelTestEntryPoint channel_test.c
+        LIBRARIES laiue::channel laiue::platform_support TEST laiue.channel.fifo TIMEOUT 30)
+    laiue_add_harness(laiue_channel_rollover_test ChannelRolloverTestEntryPoint
+        channel_rollover_test.c STATIC LIBRARIES laiue::platform_support TEST laiue.channel.rollover)
+endif()
+if(TARGET laiue_snapshot)
+    laiue_add_harness(laiue_snapshot_test SnapshotTestEntryPoint snapshot_test.c
+        LIBRARIES laiue::snapshot laiue::platform_support TEST laiue.snapshot.latest TIMEOUT 30)
+endif()
+if(TARGET laiue_channel AND TARGET laiue_snapshot)
+    laiue_add_harness(laiue_handoff_storage_test HandoffStorageEntryPoint handoff_storage_test.c
+        STATIC LIBRARIES laiue::platform_support TEST laiue.handoff.storage)
+endif()
 
 # Persist.
 if(TARGET laiue_auth)
