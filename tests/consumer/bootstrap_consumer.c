@@ -88,6 +88,40 @@ static bool CheckSnapshot(void)
 }
 #endif
 
+#if defined(LAIUE_CONSUMER_HAS_CSV)
+#include "csv/csv_service.h"
+
+static bool CheckRow(void *context, const LaiueCsvFieldV1 *fields, uint32_t count)
+{
+    ++*(unsigned *)context;
+    return count == 2u && fields[0].size == 3u && !memcmp(fields[0].data, "a;b", 3u) &&
+           fields[1].size == 2u && !memcmp(fields[1].data, "42", 2u);
+}
+
+static bool CheckCsv(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueCsvServiceV1 *api =
+        LaiueModuleOpenServiceV1("csv", LAIUE_CSV_SERVICE_NAME, LAIUE_CSV_SERVICE_ABI_VERSION_1,
+                                 sizeof(*api), &owner, &diagnostic);
+    if (!api)
+        return false;
+    LaiueCsvParserV1 parser = {.structSize = sizeof(parser)};
+    char row[5];
+    LaiueCsvFieldV1 fields[2];
+    unsigned rows = 0u;
+    const bool valid =
+        api->init && api->feed && api->finish &&
+        api->init(&parser, ';', row, sizeof(row), fields, 2u, CheckRow, &rows) == LAIUE_CSV_OK &&
+        api->feed(&parser, "\"a;", 3u) == LAIUE_CSV_OK &&
+        api->feed(&parser, "b\";42", 5u) == LAIUE_CSV_OK && api->finish(&parser) == LAIUE_CSV_OK &&
+        rows == 1u;
+    LaiueModuleHostDestroy(owner);
+    return valid;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_DEADLINE)
 #include "deadline/deadline_service.h"
 
@@ -425,6 +459,10 @@ int main(int argc, char **argv)
 #if defined(LAIUE_CONSUMER_HAS_SNAPSHOT)
     if (!CheckSnapshot())
         return 45;
+#endif
+#if defined(LAIUE_CONSUMER_HAS_CSV)
+    if (!CheckCsv())
+        return 48;
 #endif
 #if defined(LAIUE_CONSUMER_HAS_DEADLINE)
     if (!CheckDeadlines())

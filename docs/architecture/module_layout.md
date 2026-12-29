@@ -16,6 +16,7 @@ logical include names (`physics/...`, `render/...`, and so on).
 | `src/platform/` | `platform`, `window` | OS boundary and window implementation |
 | `src/audio/` | `audio`, `audio_output`, `audio_pack` | mixer/offscreen core, optional platform output provider, and optional sound-pack provider |
 | `src/ui/` | `ui` | backend-neutral UI draw lists |
+| `src/csv/` | `csv` | incremental delimited records in caller-owned storage |
 | `src/numeric/` | `numeric` | infinite-coordinate service provider |
 
 The logical module names remain stable because they are part of target names,

@@ -16,6 +16,11 @@ if(TARGET laiue_guardian AND LAIUE_PLATFORM_WINDOWS AND TARGET laiue_ui)
         guardian_benchmark.c LIBRARIES laiue::ui user32 shell32 psapi DEPENDS laiue_guardian)
 endif()
 
+if(TARGET laiue_csv)
+    laiue_add_harness(laiue_csv_benchmark CsvBenchmarkEntryPoint csv_benchmark.c
+        LIBRARIES laiue::csv)
+endif()
+
 if(TARGET laiue_deadline)
     laiue_add_harness(laiue_deadline_benchmark DeadlineBenchmarkEntryPoint
         deadline_benchmark.c LIBRARIES laiue::deadline laiue::platform_support)
