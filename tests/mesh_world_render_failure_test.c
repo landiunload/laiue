@@ -178,6 +178,30 @@ static uint32_t NativeSubmit(LaiueGraphicsDeviceV2 *device, const LaiueGraphicsD
     return 1u;
 }
 
+static void CheckResidentUpdate(const LaiueMeshWorldRenderServiceV1 *renderApi,
+                                LaiueMeshWorldRendererV1 *renderer, LaiueMeshPositionV1 camera,
+                                uint32_t expectedCells)
+{
+    const uint32_t allocationsBefore = allocateCalls, growsBefore = reallocateCalls;
+    const uint32_t createsBefore = bufferCreates, uploadsBefore = bufferUploads;
+    failAllocateCall = allocateCalls + 1u;
+    failReallocateCall = reallocateCalls + 1u;
+    for (uint32_t frame = 0u; frame < 3u; ++frame)
+    {
+        camera.local[0] += 0.25f;
+        uint32_t pending = UINT32_MAX;
+        LaiueMeshRenderStatsV1 stats = {.structSize = sizeof(stats)};
+        Expect(renderApi->update(renderer, &camera, 200.0f, 1u, &pending) != 0u && pending == 0u &&
+                   renderApi->stats(renderer, &stats) != 0u && stats.cells == expectedCells &&
+                   stats.rebuilt == 0u && stats.pending == 0u && stats.overBudget == 0u,
+               "moving within a resident set succeeds with both allocators unavailable");
+    }
+    Expect(allocateCalls == allocationsBefore && reallocateCalls == growsBefore &&
+               bufferCreates == createsBefore && bufferUploads == uploadsBefore,
+           "resident updates need no CPU allocation or GPU upload");
+    failAllocateCall = failReallocateCall = 0u;
+}
+
 static void CheckAllocationFreeSubmission(const LaiueMeshWorldRenderServiceV1 *renderApi,
                                           LaiueMeshWorldRendererV1 *renderer,
                                           const LaiueMeshPositionV1 *camera)
@@ -239,6 +263,7 @@ static void TestSharedAllocationFailures(const LaiueMeshWorldServiceV1 *worldApi
     const LaiueMeshPositionV1 camera = {{0, 0, 0}, {0, 0, 0}};
     Expect(renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u && liveBuffers == 2u,
            "native initial pair caches");
+    CheckResidentUpdate(renderApi, renderer, camera, 2u);
     LaiueGraphicsDrawItemV2 old;
     uint32_t count = 0u;
     Expect(renderApi->draws(renderer, &camera, NULL, &old, 1u, &count) != 0u && count == 2u,
@@ -355,6 +380,7 @@ LAIUE_TEST_ENTRY(MeshWorldRenderFailureTestEntryPoint)
     const LaiueMeshPositionV1 camera = {{0, 0, 0}, {0, 0, 0}};
     Expect(renderApi->update(renderer, &camera, 200.0f, 0u, NULL) != 0u && liveBuffers == 1u,
            "initial cache");
+    CheckResidentUpdate(renderApi, renderer, camera, 1u);
     for (int64_t i = 1; i < 9; ++i)
     {
         desc.transform.position.cell.x = i;
@@ -380,6 +406,11 @@ LAIUE_TEST_ENTRY(MeshWorldRenderFailureTestEntryPoint)
     failReallocateCall = 0u;
     Expect(renderApi->update(renderer, &camera, 200.0f, 0u, NULL) != 0u && liveBuffers == 9u,
            "allocation failures retry without stale owners");
+    CheckResidentUpdate(renderApi, renderer, camera, 9u);
+    LaiueMeshPositionV1 distant = camera;
+    distant.cell.x = 100;
+    CheckResidentUpdate(renderApi, renderer, distant, 0u);
+    Expect(liveBuffers == 0u, "an empty query can retire every buffer without allocating");
     renderApi->destroy(renderer);
     Expect(liveAllocations == 0u && liveBuffers == 0u, "renderer releases every allocation");
 
