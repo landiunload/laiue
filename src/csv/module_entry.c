@@ -7,6 +7,7 @@ static const LaiueCsvServiceV1 service = {
     .init = LaiueCsvInit,
     .feed = LaiueCsvFeed,
     .finish = LaiueCsvFinish,
+    .writeRow = LaiueCsvWriteRow,
 };
 
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)

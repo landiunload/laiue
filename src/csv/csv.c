@@ -15,6 +15,11 @@ static bool RangeValid(const void *p, size_t count, size_t width)
     return p && count && count <= (UINTPTR_MAX - (uintptr_t)p) / width;
 }
 
+static bool DelimiterValid(char delimiter)
+{
+    return delimiter == ',' || delimiter == ';' || delimiter == '\t';
+}
+
 uint32_t LaiueCsvInit(LaiueCsvParserV1 *p, char delimiter, char *bytes, uint32_t byteCapacity,
                       LaiueCsvFieldV1 *fields, uint32_t fieldCapacity, LaiueCsvRowFn row,
                       void *context)
@@ -23,8 +28,8 @@ uint32_t LaiueCsvInit(LaiueCsvParserV1 *p, char delimiter, char *bytes, uint32_t
         return LAIUE_CSV_INVALID;
     if (p->status == LAIUE_CSV_BUSY)
         return LAIUE_CSV_BUSY;
-    if (!row || (delimiter != ',' && delimiter != ';' && delimiter != '\t') ||
-        !RangeValid(bytes, byteCapacity, 1u) || !RangeValid(fields, fieldCapacity, sizeof(*fields)))
+    if (!row || !DelimiterValid(delimiter) || !RangeValid(bytes, byteCapacity, 1u) ||
+        !RangeValid(fields, fieldCapacity, sizeof(*fields)))
         return LAIUE_CSV_INVALID;
     const size_t fieldBytes = fieldCapacity * sizeof(*fields);
     if (ByteRangesOverlap(p, p->structSize, bytes, byteCapacity) ||
@@ -206,4 +211,69 @@ uint32_t LaiueCsvFinish(LaiueCsvParserV1 *p)
         Emit(p, p->used);
     p->mode = CSV_FINISHED;
     return p->status;
+}
+
+static bool WriteField(const LaiueCsvFieldV1 *field, char delimiter, bool first,
+                       LaiueCsvWriteFn sink, void *context)
+{
+    const char *data = field->data;
+    const uint32_t size = field->size;
+    if (!size)
+        return true;
+
+    /* A leading BOM in the first field is data, not a file signature. */
+    uint32_t i = 0u;
+    if (!(first && size >= 3u && data[0] == bom[0] && data[1] == bom[1] && data[2] == bom[2]))
+    {
+        while (i < size && data[i] != delimiter && data[i] != '"' && data[i] != '\r' &&
+               data[i] != '\n')
+            ++i;
+        if (i == size)
+            return sink(context, data, size);
+    }
+
+    if (!sink(context, "\"", 1u))
+        return false;
+    uint32_t start = 0u;
+    for (; i < size; ++i)
+    {
+        if (data[i] != '"')
+            continue;
+        /* End this span with the run of quotes and start the next span
+         * with the same run. This doubles every quote without a copy. */
+        const uint32_t firstQuote = i;
+        while (i + 1u < size && data[i + 1u] == '"')
+            ++i;
+        if (!sink(context, data + start, i + 1u - start))
+            return false;
+        start = firstQuote;
+    }
+    return sink(context, data + start, size - start) && sink(context, "\"", 1u);
+}
+
+uint32_t LaiueCsvWriteRow(char delimiter, const LaiueCsvFieldV1 *fields, uint32_t count,
+                          LaiueCsvWriteFn sink, void *context)
+{
+    if (!sink || !DelimiterValid(delimiter) || !RangeValid(fields, count, sizeof(*fields)))
+        return LAIUE_CSV_INVALID;
+    uint32_t decoded = 0u;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const LaiueCsvFieldV1 field = fields[i];
+        if (field.size && !RangeValid(field.data, field.size, 1u))
+            return LAIUE_CSV_INVALID;
+        if (field.size > UINT32_MAX - decoded)
+            return LAIUE_CSV_LIMIT;
+        decoded += field.size;
+        for (uint32_t j = 0u; j < field.size; ++j)
+            if (!field.data[j])
+                return LAIUE_CSV_MALFORMED;
+    }
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        if ((i && !sink(context, &delimiter, 1u)) ||
+            !WriteField(&fields[i], delimiter, i == 0u, sink, context))
+            return LAIUE_CSV_CANCELLED;
+    }
+    return sink(context, "\r\n", 2u) ? LAIUE_CSV_OK : LAIUE_CSV_CANCELLED;
 }
