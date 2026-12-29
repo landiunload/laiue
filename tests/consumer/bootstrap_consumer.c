@@ -8,6 +8,55 @@
 #include <string.h>
 #include <wchar.h>
 
+#if defined(LAIUE_CONSUMER_HAS_CHANNEL)
+#include "channel/channel_service.h"
+
+static bool CheckChannel(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueChannelServiceV1 *api = LaiueModuleOpenServiceV1(
+        "channel", LAIUE_CHANNEL_SERVICE_NAME, LAIUE_CHANNEL_SERVICE_ABI_VERSION_1, sizeof(*api),
+        &owner, &diagnostic);
+    if (!api)
+        return false;
+    const uint32_t input[] = {7u, 13u, 39u};
+    uint32_t output[2] = {0};
+    LaiueChannel *channel = api->create(2u, sizeof(input[0]));
+    const bool valid = channel && api->write(channel, input, 3u) == 2u &&
+                       api->read(channel, output, 2u) == 2u && output[0] == 7u && output[1] == 13u;
+    api->destroy(channel);
+    LaiueModuleHostDestroy(owner);
+    return valid;
+}
+#endif
+
+#if defined(LAIUE_CONSUMER_HAS_SNAPSHOT)
+#include "snapshot/snapshot_service.h"
+
+static bool CheckSnapshot(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueSnapshotServiceV1 *api = LaiueModuleOpenServiceV1(
+        "snapshot", LAIUE_SNAPSHOT_SERVICE_NAME, LAIUE_SNAPSHOT_SERVICE_ABI_VERSION_1, sizeof(*api),
+        &owner, &diagnostic);
+    if (!api)
+        return false;
+    LaiueSnapshot *snapshot = api->create(sizeof(uint32_t));
+    uint32_t *frame = api->beginWrite(snapshot);
+    if (frame)
+        *frame = 17u;
+    uint32_t updated = 0u;
+    const uint32_t *value = frame && api->publish(snapshot) ? api->read(snapshot, &updated) : NULL;
+    const bool valid = value && updated && *value == 17u && api->beginWrite(snapshot) &&
+                       api->cancel(snapshot) && api->read(snapshot, &updated) == value && !updated;
+    api->destroy(snapshot);
+    LaiueModuleHostDestroy(owner);
+    return valid;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_DEADLINE)
 #include "deadline/deadline_service.h"
 
@@ -330,6 +379,14 @@ int main(int argc, char **argv)
     LaiueModuleHostConfigV1 config;
     LaiueModuleHostConfigInitialize(&config);
     LaiueModuleDiagnostic diagnostic;
+#if defined(LAIUE_CONSUMER_HAS_CHANNEL)
+    if (!CheckChannel())
+        return 44;
+#endif
+#if defined(LAIUE_CONSUMER_HAS_SNAPSHOT)
+    if (!CheckSnapshot())
+        return 45;
+#endif
 #if defined(LAIUE_CONSUMER_HAS_DEADLINE)
     if (!CheckDeadlines())
         return 43;

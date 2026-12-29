@@ -12,6 +12,11 @@ if(TARGET laiue_deadline)
         deadline_benchmark.c LIBRARIES laiue::deadline laiue::platform_support)
 endif()
 
+if(TARGET laiue_channel AND TARGET laiue_snapshot)
+    laiue_add_harness(laiue_handoff_benchmark HandoffBenchmarkEntryPoint
+        handoff_benchmark.c LIBRARIES laiue::channel laiue::snapshot laiue::platform_support)
+endif()
+
 if(TARGET laiue_latency)
     laiue_add_harness(laiue_latency_benchmark LatencyBenchmarkEntryPoint
         latency_benchmark.c LIBRARIES laiue::latency laiue::platform_support)
