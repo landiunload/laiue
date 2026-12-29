@@ -385,6 +385,67 @@ static void TestNames(void)
     LaiuePersistDocumentDestroy(document);
 }
 
+static bool ProduceEmpty(void *context, LaiuePersistSectionWriter *writer)
+{
+    uint32_t *calls = context;
+    ++*calls;
+    return LaiuePersistSectionWrite(writer, NULL, 0u);
+}
+
+static bool ProduceOnRetry(void *context, LaiuePersistSectionWriter *writer)
+{
+    uint32_t *calls = context;
+    ++*calls;
+    if (*calls == 3u)
+        return LaiuePersistSectionWrite(writer, "done", 4u);
+    if (!LaiuePersistSectionWrite(writer, "partial", 7u) || *calls == 1u)
+        return false;
+    /* Второй раз producer возвращает true, несмотря на ошибку записи. */
+    (void)LaiuePersistSectionWrite(writer, NULL, 1u);
+    return true;
+}
+
+static void TestProducerRetry(void)
+{
+    char path[sizeof(savePath)];
+    Suffixed(path, savePath, "-retry");
+    LaiuePersistSaveDesc save = SaveDesc(path, 0u, LAIUE_PERSIST_CODEC_LZ);
+    LaiuePersistDocument *document = NewDocument(1u);
+    uint32_t emptyCalls = 0u, attempts = 0u;
+    LaiuePersistSectionDesc desc = Section("empty", 1u);
+    ExpectStatus(LaiuePersistDocumentAddProduced(document, &desc, ProduceEmpty, &emptyCalls),
+                 LAIUE_PERSIST_OK, "add empty producer");
+    desc = Section("retry", 1u);
+    ExpectStatus(LaiuePersistDocumentAddProduced(document, &desc, ProduceOnRetry, &attempts),
+                 LAIUE_PERSIST_OK, "add retry producer");
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_PRODUCER_FAILED,
+                 "producer rejects partial output");
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_INVALID_ARGUMENT,
+                 "retry reports writer error");
+    PlatformPathInformation information;
+    Expect(PlatformGetPathInformationUtf8(path, &information) && !information.exists,
+           "failed producers publish no file");
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "retry from scratch");
+
+    /* Задание забирает уже построенный документ. */
+    LaiuePersistJob *job = NULL;
+    ExpectStatus(LaiuePersistSaveStart(document, &save, &job), LAIUE_PERSIST_OK,
+                 "transfer completed sections");
+    ExpectStatus(LaiuePersistJobWait(job), LAIUE_PERSIST_OK, "save completed sections");
+    LaiuePersistJobDestroy(job);
+    Expect(emptyCalls == 1u && attempts == 3u, "reuse all completed sections including empty");
+    LaiuePersistReader *reader =
+        OpenSave(path, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    ExpectStatus(LaiuePersistReaderRead(reader, 0u, NULL, 0u), LAIUE_PERSIST_OK,
+                 "empty produced section");
+    uint8_t bytes[4] = {0};
+    ExpectStatus(LaiuePersistReaderRead(reader, 1u, bytes, sizeof(bytes)), LAIUE_PERSIST_OK,
+                 "read retried section");
+    Expect(memcmp(bytes, "done", sizeof(bytes)) == 0, "only successful output survived");
+    LaiuePersistClose(reader);
+    Expect(PlatformFileDeleteUtf8(path), "cleanup retry");
+}
+
 static void TestDuplicate(void)
 {
     LaiuePersistDocument *document = NewDocument(1u);
@@ -950,6 +1011,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     Expect(LaiueTaskPoolGetExecutor(pool, &executor), "executor");
 
     TestNames();
+    TestProducerRetry();
     TestDuplicate();
     TestRoundTripAndBackups(&executor);
     TestCorruptionFallback();

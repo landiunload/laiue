@@ -336,17 +336,20 @@ static LaiuePersistStatus ProduceSections(SaveState *state)
     for (uint32_t index = 0u; index < document->count; ++index)
     {
         PersistSection *section = &document->sections[index];
-        if (section->kind != PERSIST_SECTION_PRODUCED || section->chunks.count != 0u)
+        if (section->kind != PERSIST_SECTION_PRODUCED)
             continue;
         if (Cancelled(state))
             return LAIUE_PERSIST_CANCELLED;
         LaiuePersistSectionWriter writer;
         PersistWriterInit(&writer, &section->chunks);
         const bool produced = section->producer(section->producerContext, &writer);
-        if (!produced)
-            return LAIUE_PERSIST_PRODUCER_FAILED;
-        if (writer.status != LAIUE_PERSIST_OK)
-            return writer.status;
+        if (!produced || writer.status != LAIUE_PERSIST_OK)
+        {
+            PersistChunksRelease(&section->chunks);
+            return produced ? writer.status : LAIUE_PERSIST_PRODUCER_FAILED;
+        }
+        /* Готовую секцию сохраняем в документе, даже если она пустая. */
+        section->kind = PERSIST_SECTION_OWNED;
         AddBytesTotal(state, section->chunks.size);
     }
     return LAIUE_PERSIST_OK;
