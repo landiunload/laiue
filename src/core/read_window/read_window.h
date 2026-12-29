@@ -77,22 +77,31 @@ static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, voi
 
     /* Avoid filling the cache for isolated seeks or large transfers.
      * A following nearby read can start a new sequential run. */
-    const uint64_t gap = offset >= window->next ? offset - window->next : window->next - offset;
+    const uint64_t previousEnd = window->next;
+    const uint64_t gap = offset >= previousEnd ? offset - previousEnd : previousEnd - offset;
     window->next = offset + count;
     if (count >= capacity || gap >= capacity)
         return window->readAt(window->context, offset, bytes, count);
 
-    const uint64_t remaining = window->sizeBytes - offset;
+    /* A backward scan would miss on every forward fill. Include the last
+     * endpoint and read towards zero. The gap check keeps offset in range. */
+    uint64_t start = offset;
+    uint64_t remaining = window->sizeBytes - offset;
+    if (window->next < previousEnd)
+    {
+        start = previousEnd > capacity ? previousEnd - capacity : 0u;
+        remaining = previousEnd - start;
+    }
     const uint32_t fetch = remaining < capacity ? (uint32_t)remaining : capacity;
     window->valid = 0u;
-    if (!window->readAt(window->context, offset, window->bytes, fetch))
+    if (!window->readAt(window->context, start, window->bytes, fetch))
     {
         /* A failed speculative fill may have overwritten the old range.
          * Retry only the bytes the caller actually needs, never a failed exact read. */
         return fetch != count && window->readAt(window->context, offset, bytes, count);
     }
-    window->start = offset;
+    window->start = start;
     window->valid = fetch;
-    memcpy(bytes, window->bytes, count);
+    memcpy(bytes, window->bytes + (size_t)(offset - start), count);
     return 1u;
 }

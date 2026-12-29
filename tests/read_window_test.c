@@ -76,6 +76,47 @@ static void AccessPatterns(void)
     Read(&window, 49u, 1u, 9u, 56u);
 }
 
+static void Reverse(void)
+{
+    Source source = {.size = UINT64_MAX};
+    LaiueReadWindowV1 window;
+    uint8_t cache[8];
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+    Read(&window, UINT64_MAX - 2u, 2u, 1u, 2u);
+    Read(&window, UINT64_MAX - 4u, 2u, 2u, 10u);
+    Read(&window, UINT64_MAX - 6u, 2u, 2u, 10u);
+    Read(&window, UINT64_MAX - 8u, 2u, 2u, 10u);
+    Read(&window, UINT64_MAX - 10u, 2u, 3u, 18u);
+    Read(&window, 6u, 2u, 4u, 20u);
+    Read(&window, 4u, 2u, 5u, 28u);
+    Read(&window, 0u, 2u, 5u, 28u);
+    Read(&window, 16u, 2u, 6u, 30u);
+    source.failures = 1u;
+    Read(&window, 13u, 2u, 8u, 40u);
+    Read(&window, 11u, 2u, 9u, 48u);
+    Read(&window, 1u, 2u, 10u, 50u);
+    Read(&window, 0u, 1u, 11u, 53u);
+}
+
+static void MixedRanges(void)
+{
+    Source source = {.size = 37u};
+    LaiueReadWindowV1 window;
+    uint8_t cache[11], output[16];
+    for (uint32_t capacity = 0u; capacity <= sizeof(cache); ++capacity)
+    {
+        CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, capacity));
+        for (uint32_t i = 0u; i < 2048u; ++i)
+        {
+            const uint32_t count = 1u + (i % 16u);
+            const uint32_t offset = (i * 13u) % (38u - count);
+            CHECK(LaiueReadWindowReadAt(&window, offset, output, count));
+            for (uint32_t j = 0u; j < count; ++j)
+                CHECK(output[j] == Value(offset + j));
+        }
+    }
+}
+
 static void Failures(void)
 {
     Source source = {.size = 16u};
@@ -132,6 +173,8 @@ static void Boundaries(void)
 LAIUE_TEST_ENTRY(ReadWindowTestEntryPoint)
 {
     AccessPatterns();
+    Reverse();
+    MixedRanges();
     Failures();
     Boundaries();
     LAIUE_TEST_SUCCESS();
