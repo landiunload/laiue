@@ -94,6 +94,32 @@ else()
 endif()
 add_library(laiue::platform_support ALIAS laiue_platform_support)
 
+# Separate desktop executable. No game module links to the guardian.
+set(_guardian_default OFF)
+if(LAIUE_BUILD_GRAPHICS AND (LAIUE_PLATFORM_WINDOWS OR
+   (LAIUE_PLATFORM_POSIX AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND X11_FOUND)))
+    set(_guardian_default ON)
+endif()
+option(LAIUE_BUILD_GUARDIAN "Build the independent desktop recovery menu" ${_guardian_default})
+if(LAIUE_BUILD_GUARDIAN)
+    if(LAIUE_PLATFORM_WINDOWS)
+        add_executable(laiue_guardian guardian_windows.c guardian.h executable_windows.h)
+        target_link_libraries(laiue_guardian PRIVATE user32 gdi32 shell32)
+        laiue_configure_standalone_executable(laiue_guardian GuardianEntryPoint WINDOWED)
+    elseif(LAIUE_PLATFORM_POSIX AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(NOT TARGET X11::X11)
+            find_package(X11 REQUIRED GLOBAL)
+        endif()
+        add_executable(laiue_guardian guardian_x11.c guardian.h)
+        target_link_libraries(laiue_guardian PRIVATE X11::X11)
+        laiue_configure_standalone_executable(laiue_guardian GuardianEntryPoint)
+    else()
+        message(FATAL_ERROR "The desktop guardian requires Windows or Linux with X11")
+    endif()
+    add_executable(laiue::guardian ALIAS laiue_guardian)
+    set_target_properties(laiue_guardian PROPERTIES EXPORT_NAME guardian)
+endif()
+
 # Окно — самостоятельный platform provider, а не свойство конкретного
 # graphics backend-а. Поэтому Win32-окно собирается и для D3D12, и для
 # Vulkan; headless Vulkan по-прежнему можно использовать без загрузки этого

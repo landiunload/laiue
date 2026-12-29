@@ -16,6 +16,12 @@ if(LAIUE_TEST_MIXED)
 endif()
 
 add_executable(laiue_consumer consumer.c)
+if(TARGET laiue::guardian)
+    add_custom_command(TARGET laiue_consumer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:laiue::guardian>"
+            "$<TARGET_FILE_DIR:laiue_consumer>"
+        VERBATIM)
+endif()
 target_compile_features(laiue_consumer PRIVATE c_std_17)
 target_link_libraries(laiue_consumer PRIVATE laiue::engine)
 if(TARGET laiue::render)

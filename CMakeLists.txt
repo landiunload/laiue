@@ -263,6 +263,11 @@ if(LAIUE_ENABLE_SDK_INSTALL_RESOLVED)
     include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
 
+if(TARGET laiue_guardian)
+    install(TARGETS laiue_guardian EXPORT laiueTargets
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Engine)
+endif()
+
 install(TARGETS ${LAIUE_RUNTIME_TARGETS} laiue_engine
         laiue_graphics_api laiue_voxel_api laiue_character_api
     EXPORT laiueTargets
@@ -452,6 +457,9 @@ add_custom_target(laiue_engine_bundle
     COMMAND_EXPAND_LISTS
     COMMENT "Staging the laiue engine SDK"
     VERBATIM)
+if(TARGET laiue_guardian)
+    add_dependencies(laiue_engine_bundle laiue_guardian)
+endif()
 add_custom_target(distribution DEPENDS laiue_engine_bundle)
 
 set(CPACK_PACKAGE_NAME "laiue-engine")
@@ -598,6 +606,7 @@ if(BUILD_TESTING)
                 "-DENGINE_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
                 "-DENGINE_MULTI_CONFIG=${LAIUE_IS_MULTI_CONFIG}"
                 "-DHOST_WIN32=${WIN32}"
+                "-DGUARDIAN_TEST=$<IF:$<TARGET_EXISTS:laiue_guardian_windows_test>,$<TARGET_FILE:laiue_guardian_windows_test>,>"
                 "-DENGINE_SANITIZERS=$<OR:$<BOOL:${LAIUE_ENABLE_SANITIZERS}>,$<BOOL:${LAIUE_BUILD_FUZZERS}>>"
                 "-DENGINE_C_COMPILER=${CMAKE_C_COMPILER}"
                 "-DENGINE_VERSION=${PROJECT_VERSION}"
