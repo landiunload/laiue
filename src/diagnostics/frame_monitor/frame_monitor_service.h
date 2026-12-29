@@ -34,7 +34,12 @@ typedef struct LaiueFrameMonitorServiceV1
                      LaiueFrameMonitorSpike *outSpike);
     void (*reset)(LaiueFrameMonitor *monitor);
     uintptr_t reserved[8];
+    /* Optional V1 extension. Check structSize before accessing. */
+    bool (*reserveZones)(LaiueFrameMonitor *monitor, uint32_t count);
 } LaiueFrameMonitorServiceV1;
+
+#define LAIUE_FRAME_MONITOR_SERVICE_V1_BASE_SIZE                                                   \
+    ((uint32_t)offsetof(LaiueFrameMonitorServiceV1, reserveZones))
 
 LAIUE_FRAME_MONITOR_API const LaiueFrameMonitorServiceV1 *LaiueFrameMonitorGetStaticServiceV1(void);
 LAIUE_FRAME_MONITOR_API const LaiueModuleApiV1 *LaiueFrameMonitorGetStaticModuleApiV1(void);

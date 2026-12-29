@@ -75,7 +75,13 @@ typedef struct LaiueFrameMonitorSpike
 LAIUE_FRAME_MONITOR_API bool LaiueFrameMonitorCreate(const LaiueFrameMonitorDesc *desc,
                                                      LaiueFrameMonitor **outMonitor);
 LAIUE_FRAME_MONITOR_API void LaiueFrameMonitorDestroy(LaiueFrameMonitor *monitor);
-/* Имя копируется (до 31 байта). Повторное имя возвращает тот же номер. */
+/* Резерв на count зон всего, без регистрации и изменения истории.
+ * Меньший запрос и Reset сохраняют резерв. При ошибке изменений нет. */
+LAIUE_FRAME_MONITOR_API bool LaiueFrameMonitorReserveZones(LaiueFrameMonitor *monitor,
+                                                           uint32_t count);
+/* Имя копируется (до 31 байта). Повторное имя возвращает тот же номер.
+ * Регистрируйте зоны до измерений. При нехватке памяти возвращается
+ * LAIUE_FRAME_MONITOR_INVALID_ZONE, прежние зоны и история сохраняются. */
 LAIUE_FRAME_MONITOR_API uint32_t LaiueFrameMonitorRegisterZone(LaiueFrameMonitor *monitor,
                                                                const char *name);
 LAIUE_FRAME_MONITOR_API const char *LaiueFrameMonitorZoneName(const LaiueFrameMonitor *monitor,

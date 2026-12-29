@@ -1,5 +1,6 @@
 /* The timed loops use the same deterministic inputs. Reference conversion
  * and full output checks run outside the measured intervals. */
+#include "benchmark_csv.h"
 #include "numeric/decimal_service.h"
 #include "platform/system.h"
 #include "test_runtime.h"
@@ -37,20 +38,6 @@ static void Generate(Sample *sample, uint32_t digits)
     }
     sample->text[sample->length] = '\0';
     sample->value = ReferenceUInt128(sample->text, sample->length);
-}
-
-static void Column(uint64_t value)
-{
-    char text[22];
-    uint32_t start = sizeof(text) - 1u;
-    text[start] = '\0';
-    do
-    {
-        text[--start] = (char)('0' + value % 10u);
-        value /= 10u;
-    } while (value);
-    text[--start] = ',';
-    LaiueTestRuntimeWrite(text + start);
 }
 
 static void Measure(const char *scenario, uint32_t digits, uint32_t valid)
@@ -92,10 +79,10 @@ static void Measure(const char *scenario, uint32_t digits, uint32_t valid)
         checksum += parsed[i].hi ^ parsed[i].lo ^ (uint64_t)formatted[i][0];
     }
     LaiueTestRuntimeWrite(scenario);
-    Column((uint64_t)SAMPLES * PASSES);
-    Column(middle - start);
-    Column(end - middle);
-    Column(checksum);
+    BenchmarkColumn((uint64_t)SAMPLES * PASSES);
+    BenchmarkColumn(middle - start);
+    BenchmarkColumn(end - middle);
+    BenchmarkColumn(checksum);
     LaiueTestRuntimeWrite("\n");
 }
 

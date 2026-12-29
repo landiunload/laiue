@@ -29,7 +29,8 @@
 | `scene` | камера, матрицы и panorama; streaming и raycast — отдельные providers |
 | `ui` | подготовка команд интерфейса без окна и графического устройства |
 | `navigation` | поиск путей: граф сетей с видами транспорта, сетка свободного движения, поля потока; см. [navigation.md](navigation.md) |
-| `frame_monitor` | только Debug/RelWithDebInfo: время кадра и зон, перцентили, журнал спайков; см. [diagnostics.md](diagnostics.md) |
+| `latency` | статистика последних измерений в наносекундах, включая Release и headless. См. [diagnostics.md](diagnostics.md) |
+| `frame_monitor` | время кадра и зон, перцентили и журнал спайков в Debug и RelWithDebInfo. См. [diagnostics.md](diagnostics.md) |
 | `persist` | сохранения: секции с версиями, контрольные суммы, атомарная замена файла, фоновые запись и загрузка; см. [persist.md](persist.md) |
 | `net` | транспорт сообщений поверх датаграмм без сетевой политики: шифрованные соединения, каналы надёжной и ненадёжной доставки, управление перегрузкой, UDP и симулятор сети; см. [net.md](net.md) |
 

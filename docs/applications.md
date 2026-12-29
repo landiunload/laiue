@@ -73,6 +73,35 @@ if (LaiueModuleHostAcquireServiceV1(host, LAIUE_DECIMAL_SERVICE_NAME,
 `LAIUE_MODULE_PROFILE_ALLOW_PARTIAL` независимые модули могут запуститься,
 а причины пропуска попадут в отчёт загрузки.
 
+## Сводка задержек
+
+Добавьте `latency` в список `laiue_use_modules` и подключите
+`latency/latency_service.h` вместе с `mod/module_host.h`. Пример берёт
+уже измеренные длительности задач и проверяет бюджет 5 мс.
+
+```c
+LaiueModuleHost *owner = NULL;
+LaiueModuleDiagnostic error;
+const LaiueLatencyServiceV1 *api = LaiueModuleOpenServiceV1(
+    "latency", LAIUE_LATENCY_SERVICE_NAME, LAIUE_LATENCY_SERVICE_ABI_VERSION_1,
+    sizeof(*api), &owner, &error);
+if (api) {
+    uint64_t samples[256], scratch[256];
+    LaiueLatencyWindowV1 window = {.structSize = sizeof(window)};
+    LaiueLatencySummaryV1 result = {.structSize = sizeof(result)};
+    if (api->init(&window, samples, 256) &&
+        api->submit(&window, 3100000) && api->submit(&window, 6400000) &&
+        api->summarize(&window, 5000000, scratch, 256, &result)) {
+        /* result.overBudget == 1, result.maximumNanoseconds == 6400000 */
+    }
+    LaiueModuleHostDestroy(owner);
+}
+```
+
+Для постоянного наблюдения храните окно между вызовами и запрашивайте
+сводку по необходимости. При отсутствии сервиса основная работа приложения
+продолжается. [Контракт и методика измерений](diagnostics.md).
+
 ## Фоновые задачи
 
 Подключите `laiue_use_modules(my_app task)` и `task/task_service.h`.

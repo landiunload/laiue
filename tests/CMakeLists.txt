@@ -212,11 +212,19 @@ laiue_add_harness(laiue_persist_test PersistTestEntryPoint persist_test.c
     LIBRARIES laiue::persist laiue::task laiue::platform_support
     TEST laiue.persist.roundtrip TIMEOUT 120)
 
+if(TARGET laiue_latency)
+    laiue_add_harness(laiue_latency_test LatencyTestEntryPoint latency_test.c
+        LIBRARIES laiue::latency TEST laiue.latency.window)
+endif()
+
 # Frame monitor: debug-only diagnostics.
 if(TARGET laiue_frame_monitor)
     laiue_add_diagnostics_test(laiue_frame_monitor_test FrameMonitorTestEntryPoint
         laiue.diagnostics.frame_monitor frame_monitor_test.c
         LIBRARIES laiue::frame_monitor laiue::platform_support)
+    laiue_add_diagnostics_test(laiue_frame_monitor_memory_test FrameMonitorMemoryEntry
+        laiue.diagnostics.zone_storage frame_monitor_memory_test.c
+        STATIC LIBRARIES laiue::platform_support)
 endif()
 
 # Navigation.

@@ -1,4 +1,4 @@
-#include "frame_monitor/frame_monitor.h"
+#include "frame_monitor/frame_monitor_service.h"
 #include "platform/system.h"
 #include "test_runtime.h"
 
@@ -152,6 +152,115 @@ static void TestSpikes(void)
     LaiueFrameMonitorDestroy(monitor);
 }
 
+static void TestPartialZones(void)
+{
+    LaiueFrameMonitor *monitor = Create(16u, 100u, 0u);
+    const uint32_t first = LaiueFrameMonitorRegisterZone(monitor, "first");
+    const uint64_t zones[] = {4u, 16u};
+    LaiueFrameMonitorSubmitFrame(monitor, 80u, zones, 2u);
+    const uint32_t late = LaiueFrameMonitorRegisterZone(monitor, "late");
+    LaiueFrameMonitorSummary summary = {.structSize = sizeof(summary)};
+    Expect(LaiueFrameMonitorGetZoneSummary(monitor, late, &summary) && summary.frames == 1u &&
+               summary.maximumNanoseconds == 0u,
+           "unregistered zones do not appear in earlier frames");
+
+    for (uint32_t frame = 0u; frame < 16u; ++frame)
+        LaiueFrameMonitorSubmitFrame(monitor, 80u, zones, 2u);
+    LaiueFrameMonitorSubmitFrame(monitor, 101u, zones, 1u);
+    Expect(LaiueFrameMonitorGetZoneSummary(monitor, late, &summary) &&
+               summary.meanNanoseconds == 15u,
+           "an omitted zone replaces its old sample with zero when the ring wraps");
+    LaiueFrameMonitorSpike spike = {.structSize = sizeof(spike)};
+    Expect(LaiueFrameMonitorGetSpike(monitor, 0u, &spike) && spike.frameIndex == 17u &&
+               spike.zone[0] == first && spike.zoneNanoseconds[0] == 4u &&
+               spike.zone[1] == LAIUE_FRAME_MONITOR_INVALID_ZONE,
+           "a spike includes only submitted zones");
+
+    LaiueFrameMonitorReset(monitor);
+    LaiueFrameMonitorSubmitFrame(monitor, 101u, NULL, 0u);
+    Expect(LaiueFrameMonitorGetZoneSummary(monitor, first, &summary) &&
+               summary.maximumNanoseconds == 0u && LaiueFrameMonitorGetSpike(monitor, 0u, &spike) &&
+               spike.zone[0] == LAIUE_FRAME_MONITOR_INVALID_ZONE,
+           "a frame without zones after reset clears the reused row");
+    LaiueFrameMonitorDestroy(monitor);
+}
+
+static void TestGrowingZones(bool reserve)
+{
+    LaiueFrameMonitor *monitor = Create(17u, 0u, 0u);
+    if (reserve)
+    {
+        const LaiueFrameMonitorServiceV1 *api = LaiueFrameMonitorGetStaticServiceV1();
+        Expect(api && api->structSize >= sizeof(*api) && api->reserveZones &&
+                   !api->reserveZones(NULL, 4u) && !api->reserveZones(monitor, 65u) &&
+                   api->reserveZones(monitor, 64u) && api->reserveZones(monitor, 0u) &&
+                   !api->zoneName(monitor, 0u),
+               "reservation does not register zones");
+        for (uint32_t i = 0u; i < 17u; ++i)
+            LaiueFrameMonitorSubmitFrame(monitor, 1u, NULL, 0u);
+    }
+    uint64_t row[LAIUE_FRAME_MONITOR_MAXIMUM_ZONES];
+    LaiueFrameMonitorSummary result = {.structSize = sizeof(result)};
+    for (uint32_t zone = 0u; zone < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++zone)
+    {
+        const char name[] = {'z', (char)('A' + zone / 10u), (char)('0' + zone % 10u), 0};
+        Expect(LaiueFrameMonitorRegisterZone(monitor, name) == zone, "grow zone storage");
+        Expect(LaiueFrameMonitorGetZoneSummary(monitor, zone, &result) &&
+                   result.maximumNanoseconds == 0u,
+               "older samples for a new zone start at zero");
+        if (zone != 0u)
+        {
+            Expect(LaiueFrameMonitorGetZoneSummary(monitor, zone - 1u, &result) &&
+                       result.p50Nanoseconds == 17u * (100u * zone + 10u) &&
+                       result.maximumNanoseconds == 17u * (100u * zone + 18u),
+                   "growth preserves history across a wrapped ring");
+            /* The zero must evict frame 2, leaving 3 through 18. Scaling
+             * by 17 keeps a one-frame indexing error visible in the mean. */
+            LaiueFrameMonitorSubmitFrame(monitor, 1u, NULL, 0u);
+            Expect(LaiueFrameMonitorGetZoneSummary(monitor, zone - 1u, &result) &&
+                       result.meanNanoseconds == 1600u * zone + 168u,
+                   "growth preserves the oldest row");
+        }
+        for (uint32_t frame = 0u; frame < 19u; ++frame)
+        {
+            for (uint32_t i = 0u; i <= zone; ++i)
+                row[i] = 17u * (100u * (i + 1u) + frame);
+            LaiueFrameMonitorSubmitFrame(monitor, 200000u, row, zone + 1u);
+        }
+    }
+    Expect(LaiueFrameMonitorRegisterZone(monitor, "excess") == LAIUE_FRAME_MONITOR_INVALID_ZONE &&
+               LaiueFrameMonitorRegisterZone(monitor, "zA0") == 0u,
+           "existing zones remain available at capacity");
+    for (uint32_t i = 0u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
+        Expect(LaiueFrameMonitorGetZoneSummary(monitor, i, &result) &&
+                   result.meanNanoseconds == 17u * (100u * (i + 1u) + 10u),
+               "all zone rows survive the last wrap");
+    /* Overwrite a full ring with shorter prefixes on either side of each block boundary. */
+    const uint32_t prefixes[] = {17u, 16u, 5u, 4u, 0u};
+    for (size_t n = 0u; n < sizeof(prefixes) / sizeof(prefixes[0]); ++n)
+    {
+        for (uint32_t frame = 0u; frame < 17u; ++frame)
+            LaiueFrameMonitorSubmitFrame(monitor, 200000u, row, prefixes[n]);
+        for (uint32_t i = 0u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
+            Expect(LaiueFrameMonitorGetZoneSummary(monitor, i, &result) &&
+                       result.maximumNanoseconds == (i < prefixes[n] ? row[i] : 0u),
+                   "omitted zones across blocks are cleared on reuse");
+    }
+    LaiueFrameMonitorReset(monitor);
+    for (uint32_t frame = 0u; frame < 17u; ++frame)
+        LaiueFrameMonitorSubmitFrame(monitor, 200000u, row, LAIUE_FRAME_MONITOR_MAXIMUM_ZONES);
+    for (uint32_t frame = 0u; frame < 17u; ++frame)
+    {
+        LaiueFrameMonitorBeginFrame(monitor);
+        LaiueFrameMonitorEndFrame(monitor);
+    }
+    for (uint32_t i = 0u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
+        Expect(LaiueFrameMonitorGetZoneSummary(monitor, i, &result) &&
+                   result.maximumNanoseconds == 0u,
+               "timed frames overwrite submitted values in every block");
+    LaiueFrameMonitorDestroy(monitor);
+}
+
 static void TestSpikeThresholds(void)
 {
     LaiueFrameMonitorSpike spike = {.structSize = sizeof(spike)};
@@ -175,6 +284,12 @@ static void TestSpikeThresholds(void)
     Expect(LaiueFrameMonitorSpikeCount(monitor) == 1u &&
                LaiueFrameMonitorGetSpike(monitor, 0u, &spike) && spike.thresholdNanoseconds == 80u,
            "a zero median disables the relative threshold until the first positive median");
+    LaiueFrameMonitorReset(monitor);
+    LaiueFrameMonitorSubmitFrame(monitor, 10u, NULL, 0u);
+    LaiueFrameMonitorSubmitFrame(monitor, 21u, NULL, 0u);
+    Expect(LaiueFrameMonitorSpikeCount(monitor) == 1u &&
+               LaiueFrameMonitorGetSpike(monitor, 0u, &spike) && spike.thresholdNanoseconds == 20u,
+           "reset clears zero samples as well as the threshold");
     LaiueFrameMonitorReset(monitor);
     LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
     LaiueFrameMonitorSubmitFrame(monitor, UINT64_MAX, NULL, 0u);
@@ -251,6 +366,9 @@ LAIUE_TEST_ENTRY(FrameMonitorTestEntryPoint)
 #endif
     TestPercentiles();
     TestSpikes();
+    TestPartialZones();
+    TestGrowingZones(false);
+    TestGrowingZones(true);
     TestSpikeThresholds();
     TestClock();
     LaiueTestRuntimeWrite("frame monitor: passed\n");
