@@ -41,7 +41,7 @@ static void Measure(const char *scenario, uint32_t count, uint32_t step)
         LaiueTestRuntimeExit(1);
     LaiueTestRuntimeWrite(scenario);
     BenchmarkColumn(count);
-    BenchmarkColumn(writes * count);
+    BenchmarkColumn((uint64_t)writes * count);
     BenchmarkColumn(mid - start);
     BenchmarkColumn(reads);
     BenchmarkColumn(end - mid);
