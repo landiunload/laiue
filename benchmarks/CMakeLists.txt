@@ -4,6 +4,8 @@ set(laiue_src "${PROJECT_SOURCE_DIR}/src")
 
 laiue_add_harness(laiue_arena_benchmark ArenaBenchmarkEntryPoint arena_benchmark.c
     LIBRARIES laiue::platform_support)
+laiue_add_harness(laiue_config_benchmark ConfigBenchmarkEntryPoint config_benchmark.c
+    BOOTSTRAP)
 laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
     application_benchmark.c LIBRARIES laiue_numeric laiue::platform_support)
 laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint

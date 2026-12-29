@@ -116,6 +116,7 @@ if(NOT (LAIUE_ENABLE_SANITIZERS OR LAIUE_BUILD_FUZZERS))
 endif()
 
 laiue_add_harness(laiue_arena_test ArenaTestEntryPoint arena_test.c TEST laiue.arena.scopes)
+laiue_add_harness(laiue_config_test ConfigTestEntryPoint config_test.c TEST laiue.config.slices)
 laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.transitions)
 
 # Platform.

@@ -73,6 +73,29 @@ if (LaiueModuleHostAcquireServiceV1(host, LAIUE_DECIMAL_SERVICE_NAME,
 `LAIUE_MODULE_PROFILE_ALLOW_PARTIAL` независимые модули могут запуститься,
 а причины пропуска попадут в отчёт загрузки.
 
+## Настройки без копирования
+
+Заголовок `config/config.h` входит в SDK вместе с `laiue::bootstrap`.
+Например, можно прочитать `limit = 250` из буфера без завершающего нуля.
+
+```c
+LaiueConfigSliceV1 rest = {data, size}, line, key, value;
+while (rest.size) {
+    if (!LaiueConfigNextLine(&rest, &line)) return false;
+    if (!line.size || line.data[0] == '#') continue;
+    if (!LaiueConfigSplit(line, '=', &key, &value) || !key.size) return false;
+    if (LaiueConfigEquals(key, "limit") && !LaiueConfigParseU32(value, &limit))
+        return false;
+}
+```
+
+До создания среза проверьте, что длина не превышает `UINT32_MAX`.
+Все срезы ссылаются на исходные байты. `NextLine` принимает LF, CRLF и
+последнюю строку без переноса, отклоняет NUL. `Split` делит по первому
+разделителю. Обе функции убирают по краям пробелы, табуляцию и CR.
+`ParseU32` принимает только десятичные цифры и сохраняет старое значение
+при ошибке. Правила комментариев и повторов ключей задаёт приложение.
+
 ## Временная память кадра или задачи
 
 `arena/arena.h` входит в SDK вместе с `laiue::bootstrap`. Достаточно

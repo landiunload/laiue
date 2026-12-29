@@ -38,7 +38,9 @@ typedef struct LaiueModuleManifestV1
 /* Caller-owned scratch for the text form distributed as `module.laiue`.
  * Parsing never opens or loads the named binary.  Keeping all strings and
  * arrays in this object makes the resulting manifest independent of a parser
- * heap and lets a profile retain it until explicit artifact validation. */
+ * heap and lets a profile retain it until explicit artifact validation.
+ * Read the manifest only on success. Unused slots and bytes past string
+ * terminators are scratch and need not be cleared on reuse. */
 typedef struct LaiueModuleManifestStorageV1
 {
     uint32_t structSize;
@@ -72,8 +74,9 @@ LAIUE_MOD_API LaiueModuleStatus LaiueModuleManifestValidateApi(
     LaiueModuleManifestDiagnostic *diagnostic);
 
 /* Parses the bounded UTF-8 text representation used by module.laiue into
- * caller-owned storage, then runs the same structural validator.  The input
- * is not required to be NUL-terminated.  No library is opened or executed. */
+ * caller-owned storage, then runs the same structural validator. Pass the
+ * byte count excluding any terminator. NUL in that range is invalid.
+ * No library is opened or executed. */
 LAIUE_MOD_API LaiueModuleStatus LaiueModuleManifestParseTextV1(
     const char *text, uint32_t textSize, LaiueModuleManifestStorageV1 *storage,
     LaiueModuleManifestDiagnostic *diagnostic);

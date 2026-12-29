@@ -8,6 +8,20 @@
 #include <string.h>
 #include <wchar.h>
 
+#if defined(LAIUE_CONSUMER_HAS_CONFIG)
+#include "config/config.h"
+
+static bool CheckConfig(void)
+{
+    static const char text[] = "limit = 250\r\n";
+    LaiueConfigSliceV1 rest = {text, sizeof(text) - 1u}, line, key, value;
+    uint32_t limit;
+    return LaiueConfigNextLine(&rest, &line) && !rest.size &&
+           LaiueConfigSplit(line, '=', &key, &value) && LaiueConfigEquals(key, "limit") &&
+           LaiueConfigParseU32(value, &limit) && limit == 250u;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_ARENA)
 #include "arena/arena.h"
 
@@ -399,6 +413,10 @@ int main(int argc, char **argv)
 #if defined(LAIUE_CONSUMER_HAS_ARENA)
     if (!CheckArena())
         return 46;
+#endif
+#if defined(LAIUE_CONSUMER_HAS_CONFIG)
+    if (!CheckConfig())
+        return 47;
 #endif
 #if defined(LAIUE_CONSUMER_HAS_CHANNEL)
     if (!CheckChannel())
