@@ -6,7 +6,7 @@ logical include names (`physics/...`, `render/...`, and so on).
 
 | Folder | Logical modules | Responsibility |
 |---|---|---|
-| `src/core/` | `arena`, `flow`, `crypto`, `math`, `runtime` | caller-owned scratch memory, branch tables, internal cryptography, scalar math and no-CRT runtime |
+| `src/core/` | `arena`, `config`, `flow`, `crypto`, `math`, `runtime` | caller-owned scratch memory, configuration slices, branch tables, internal cryptography, scalar math and no-CRT runtime |
 | `src/assets/` | `content`, `media` | resource catalogs and format codecs |
 | `src/graphics/` | `graphics`, `input`, `mesh`, `render`, `scene_math`, `scene`, `voxel_render` | graphics contract, input, meshing, backends, shared scene math, presentation scene and voxel-to-render adapter |
 | `src/jobs/` | `task`, `deadline`, `channel`, `snapshot` | work scheduler, deadline queue, bounded SPSC message queue and triple-buffered SPSC snapshots |
@@ -16,6 +16,7 @@ logical include names (`physics/...`, `render/...`, and so on).
 | `src/platform/` | `platform`, `window` | OS boundary and window implementation |
 | `src/audio/` | `audio`, `audio_output`, `audio_pack` | mixer/offscreen core, optional platform output provider, and optional sound-pack provider |
 | `src/ui/` | `ui` | backend-neutral UI draw lists |
+| `src/csv/` | `csv` | incremental delimited records in caller-owned storage |
 | `src/numeric/` | `numeric` | infinite-coordinate service provider |
 
 The logical module names remain stable because they are part of target names,

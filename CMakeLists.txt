@@ -95,6 +95,11 @@ add_subdirectory(src/numeric)
 add_subdirectory(src/assets/media)
 add_subdirectory(src/platform)
 add_subdirectory(src/jobs/task)
+option(LAIUE_BUILD_CSV "Build the streaming CSV reader" ON)
+if(LAIUE_BUILD_CSV)
+    add_subdirectory(src/csv)
+endif()
+
 option(LAIUE_BUILD_DEADLINE "Build the standalone deadline queue" ON)
 if(LAIUE_BUILD_DEADLINE)
     add_subdirectory(src/jobs/deadline)
@@ -313,6 +318,7 @@ install(FILES "${PROJECT_SOURCE_DIR}/src/api.h"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/laiue"
     COMPONENT Engine)
 laiue_install_headers(laiue_bootstrap arena core/arena/arena.h)
+laiue_install_headers(laiue_bootstrap config core/config/config.h)
 laiue_install_headers(laiue_bootstrap flow core/flow/flow.h)
 laiue_install_headers(laiue_numeric numeric
     numeric/infinite_coord.h numeric/numeric_service.h numeric/decimal_service.h)
@@ -338,6 +344,7 @@ laiue_install_headers(laiue_auth auth auth/auth.h auth/auth_service.h)
 laiue_install_headers(laiue_kv kv kv/kv.h kv/kv_service.h)
 laiue_install_headers(laiue_journal journal journal/journal.h journal/journal_service.h)
 laiue_install_headers(laiue_http http http/http.h http/http_service.h)
+laiue_install_headers(laiue_csv csv csv/csv.h csv/csv_service.h)
 laiue_install_headers(laiue_latency latency
     diagnostics/latency/latency.h diagnostics/latency/latency_service.h)
 # Заголовки диагностики ставятся всегда: без LAIUE_DIAGNOSTICS их макросы пусты.

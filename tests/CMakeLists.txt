@@ -116,6 +116,7 @@ if(NOT (LAIUE_ENABLE_SANITIZERS OR LAIUE_BUILD_FUZZERS))
 endif()
 
 laiue_add_harness(laiue_arena_test ArenaTestEntryPoint arena_test.c TEST laiue.arena.scopes)
+laiue_add_harness(laiue_config_test ConfigTestEntryPoint config_test.c TEST laiue.config.slices)
 laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.transitions)
 
 # Platform.
@@ -189,6 +190,11 @@ laiue_add_harness(laiue_task_queue_start_test TaskQueueStartEntry task_queue_sta
     STATIC LIBRARIES laiue::platform_support TEST laiue.task.queue_start TIMEOUT 30)
 laiue_add_harness(laiue_task_pool_test TaskPoolTestEntryPoint task_pool_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.pool TIMEOUT 20)
+if(TARGET laiue_csv)
+    laiue_add_harness(laiue_csv_test CsvTestEntryPoint csv_test.c
+        LIBRARIES laiue::csv TEST laiue.csv.stream)
+endif()
+
 if(TARGET laiue_deadline)
     laiue_add_harness(laiue_deadline_test DeadlineTestEntryPoint deadline_test.c
         LIBRARIES laiue::deadline TEST laiue.deadline.queue)

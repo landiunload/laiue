@@ -1,5 +1,6 @@
 #include "mod/module_manifest.h"
 
+#include "config/config.h"
 #include "platform/system.h"
 
 #include <stddef.h>
@@ -15,8 +16,8 @@ static void Clear(LaiueModuleManifestDiagnostic *diagnostic)
     }
 }
 
-static LaiueModuleStatus Fail(LaiueModuleManifestDiagnostic *diagnostic,
-                              LaiueModuleStatus status, const char *message)
+static LaiueModuleStatus Fail(LaiueModuleManifestDiagnostic *diagnostic, LaiueModuleStatus status,
+                              const char *message)
 {
     if (diagnostic != NULL)
     {
@@ -56,19 +57,16 @@ static bool Token(const char *value)
                             (character >= 'A' && character <= 'Z') ||
                             (character >= '0' && character <= '9');
         if ((!alphaNumeric && character != '.' && character != '_' && character != '-') ||
-            length + 1u >= LAIUE_MODULE_MAX_NAME ||
-            (character == '.' && previousDot))
+            length + 1u >= LAIUE_MODULE_MAX_NAME || (character == '.' && previousDot))
             return false;
         previousDot = character == '.';
         ++length;
     }
     unsigned char first = (unsigned char)value[0];
     unsigned char last = (unsigned char)value[length - 1u];
-    bool firstAlphaNumeric = (first >= 'a' && first <= 'z') ||
-                             (first >= 'A' && first <= 'Z') ||
+    bool firstAlphaNumeric = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') ||
                              (first >= '0' && first <= '9');
-    bool lastAlphaNumeric = (last >= 'a' && last <= 'z') ||
-                            (last >= 'A' && last <= 'Z') ||
+    bool lastAlphaNumeric = (last >= 'a' && last <= 'z') || (last >= 'A' && last <= 'Z') ||
                             (last >= '0' && last <= '9');
     return firstAlphaNumeric && lastAlphaNumeric;
 }
@@ -83,101 +81,48 @@ static bool Leaf(const char *value)
     return true;
 }
 
-static bool SpanEquals(const char *text, uint32_t begin, uint32_t end,
-                       const char *literal)
+/* Only the published view and counts are valid outside a parse. */
+static void ClearResult(LaiueModuleManifestStorageV1 *storage)
 {
-    uint32_t index = 0u;
-    while (literal[index] != '\0' && begin + index < end &&
-           text[begin + index] == literal[index])
-        ++index;
-    return literal[index] == '\0' && begin + index == end;
-}
-
-static bool IsSpace(char value)
-{
-    return value == ' ' || value == '\t' || value == '\r';
-}
-
-static void TrimSpan(const char *text, uint32_t *begin, uint32_t *end)
-{
-    while (*begin < *end && IsSpace(text[*begin]))
-        ++*begin;
-    while (*end > *begin && IsSpace(text[*end - 1u]))
-        --*end;
-}
-
-static bool CopySpan(char *destination, uint32_t capacity, const char *text,
-                     uint32_t begin, uint32_t end)
-{
-    if (destination == NULL || capacity == 0u || end <= begin || end - begin >= capacity)
-        return false;
-    uint32_t index = 0u;
-    while (begin < end)
-        destination[index++] = text[begin++];
-    destination[index] = '\0';
-    return true;
-}
-
-static bool ParseUnsignedSpan(const char *text, uint32_t begin, uint32_t end,
-                              uint32_t *outValue)
-{
-    TrimSpan(text, &begin, &end);
-    if (begin == end || outValue == NULL)
-        return false;
-    uint32_t value = 0u;
-    while (begin < end)
+    if (storage)
     {
-        const unsigned char digit = (unsigned char)text[begin++];
-        if (digit < (unsigned char)'0' || digit > (unsigned char)'9')
-            return false;
-        const uint32_t next = value * 10u + (uint32_t)(digit - (unsigned char)'0');
-        if (next < value)
-            return false;
-        value = next;
+        storage->manifest = (LaiueModuleManifestV1){0};
+        storage->providesCount = 0u;
+        storage->requiresCount = 0u;
     }
-    *outValue = value;
+}
+
+static bool CopyField(char destination[LAIUE_MODULE_MAX_NAME], LaiueConfigSliceV1 value)
+{
+    if (!value.size || value.size >= LAIUE_MODULE_MAX_NAME)
+        return false;
+    memcpy(destination, value.data, value.size);
+    destination[value.size] = '\0';
     return true;
 }
 
-static bool ParseServiceList(const char *text, uint32_t begin, uint32_t end,
+static bool ParseServiceList(LaiueConfigSliceV1 list,
                              char names[LAIUE_MODULE_MANIFEST_MAX_SERVICES][LAIUE_MODULE_MAX_NAME],
                              LaiueModuleRequirementV1 *requirements,
                              uint32_t versions[LAIUE_MODULE_MANIFEST_MAX_SERVICES],
-                             const char **outProvides,
-                             uint32_t *outCount)
+                             const char **outProvides, uint32_t *outCount)
 {
-    if (outCount == NULL)
-        return false;
     *outCount = 0u;
-    TrimSpan(text, &begin, &end);
-    if (begin == end)
-        return true;
-    while (begin < end)
+    while (list.size)
     {
         if (*outCount >= LAIUE_MODULE_MANIFEST_MAX_SERVICES)
             return false;
-        uint32_t itemEnd = begin;
-        while (itemEnd < end && text[itemEnd] != ',')
-            ++itemEnd;
-        uint32_t itemBegin = begin;
-        TrimSpan(text, &itemBegin, &itemEnd);
-        if (itemBegin == itemEnd)
-            return false;
-        uint32_t colon = itemBegin;
-        while (colon < itemEnd && text[colon] != ':')
-            ++colon;
-        uint32_t nameEnd = colon;
-        TrimSpan(text, &itemBegin, &nameEnd);
-        if (!CopySpan(names[*outCount], LAIUE_MODULE_MAX_NAME, text,
-                      itemBegin, nameEnd) || !Token(names[*outCount]))
-            return false;
+        LaiueConfigSliceV1 item = list;
+        if (!LaiueConfigSplit(list, ',', &item, &list))
+            list.size = 0u;
         uint32_t version = 1u;
-        if (colon < itemEnd)
-        {
-            uint32_t versionBegin = colon + 1u;
-            if (!ParseUnsignedSpan(text, versionBegin, itemEnd, &version) || version == 0u)
-                return false;
-        }
+        LaiueConfigSliceV1 number;
+        if (LaiueConfigSplit(item, ':', &item, &number) &&
+            (!LaiueConfigParseU32(number, &version) || !version))
+            return false;
+        /* ManifestValidate checks every service token before publication. */
+        if (!CopyField(names[*outCount], item))
+            return false;
         if (requirements != NULL)
         {
             requirements[*outCount].name = names[*outCount];
@@ -188,181 +133,151 @@ static bool ParseServiceList(const char *text, uint32_t begin, uint32_t end,
         if (outProvides != NULL)
             outProvides[*outCount] = names[*outCount];
         ++*outCount;
-        begin = itemEnd;
-        if (begin < end)
-            ++begin;
-        while (begin < end && IsSpace(text[begin]))
-            ++begin;
     }
     return true;
 }
 
-LaiueModuleStatus LaiueModuleManifestParseTextV1(
-    const char *text, uint32_t textSize, LaiueModuleManifestStorageV1 *storage,
-    LaiueModuleManifestDiagnostic *diagnostic)
+LaiueModuleStatus LaiueModuleManifestParseTextV1(const char *text, uint32_t textSize,
+                                                 LaiueModuleManifestStorageV1 *storage,
+                                                 LaiueModuleManifestDiagnostic *diagnostic)
 {
     Clear(diagnostic);
+    ClearResult(storage);
     if (text == NULL || storage == NULL || textSize == 0u ||
         textSize > LAIUE_MODULE_MANIFEST_TEXT_CAPACITY)
         return Fail(diagnostic, LAIUE_MODULE_INVALID_ARGUMENT, "manifest text is invalid");
-    memset(storage, 0, sizeof(*storage));
     storage->structSize = sizeof(*storage);
     storage->abiVersion = LAIUE_MODULE_MANIFEST_ABI_VERSION_1;
-    uint32_t offset = 0u;
+    LaiueConfigSliceV1 rest = {text, textSize};
     bool header = false;
-    bool seenId = false;
-    bool seenAuthor = false;
-    bool seenVersion = false;
-    bool seenPlatform = false;
-    bool seenBinary = false;
     bool seenProvides = false;
     bool seenRequires = false;
     bool seenOptional = false;
-    uint32_t optional = 0u;
-    while (offset < textSize)
+    LaiueModuleManifestV1 parsed = {
+        .structSize = sizeof(parsed),
+        .abiVersion = LAIUE_MODULE_MANIFEST_ABI_VERSION_1,
+        .provides = storage->provides,
+        .requiresServices = storage->requiresServices,
+    };
+    while (rest.size)
     {
-        uint32_t lineBegin = offset;
-        while (offset < textSize && text[offset] != '\n')
-            ++offset;
-        uint32_t lineEnd = offset;
-        if (offset < textSize)
-            ++offset;
-        TrimSpan(text, &lineBegin, &lineEnd);
-        if (lineBegin == lineEnd || text[lineBegin] == '#')
+        LaiueConfigSliceV1 line;
+        if (!LaiueConfigNextLine(&rest, &line))
+            return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID, "manifest contains NUL");
+        if (!line.size || line.data[0] == '#')
             continue;
         if (!header)
         {
-            if (!SpanEquals(text, lineBegin, lineEnd, "LAIUE MODULE 1"))
+            if (!LaiueConfigEquals(line, "LAIUE MODULE 1"))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest header is invalid");
             header = true;
             continue;
         }
-        uint32_t equals = lineBegin;
-        while (equals < lineEnd && text[equals] != '=')
-            ++equals;
-        if (equals == lineEnd)
+        LaiueConfigSliceV1 key, value;
+        if (!LaiueConfigSplit(line, '=', &key, &value))
             return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                         "manifest assignment is invalid");
-        uint32_t keyBegin = lineBegin;
-        uint32_t keyEnd = equals;
-        uint32_t valueBegin = equals + 1u;
-        uint32_t valueEnd = lineEnd;
-        TrimSpan(text, &keyBegin, &keyEnd);
-        TrimSpan(text, &valueBegin, &valueEnd);
-        if (SpanEquals(text, keyBegin, keyEnd, "id"))
+        if (LaiueConfigEquals(key, "id"))
         {
-            if (seenId || !CopySpan(storage->id, sizeof(storage->id), text,
-                                    valueBegin, valueEnd))
+            if (parsed.id || !CopyField(storage->id, value))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest id is duplicated or invalid");
-            seenId = true;
+            parsed.id = storage->id;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "author"))
+        else if (LaiueConfigEquals(key, "author"))
         {
-            if (seenAuthor || !CopySpan(storage->author, sizeof(storage->author), text,
-                                        valueBegin, valueEnd))
+            if (parsed.author || !CopyField(storage->author, value))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest author is duplicated or invalid");
-            seenAuthor = true;
+            parsed.author = storage->author;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "version"))
+        else if (LaiueConfigEquals(key, "version"))
         {
-            if (seenVersion || !CopySpan(storage->version, sizeof(storage->version), text,
-                                         valueBegin, valueEnd))
+            if (parsed.version || !CopyField(storage->version, value))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest version is duplicated or invalid");
-            seenVersion = true;
+            parsed.version = storage->version;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "platform"))
+        else if (LaiueConfigEquals(key, "platform"))
         {
-            if (seenPlatform || !CopySpan(storage->platform, sizeof(storage->platform), text,
-                                          valueBegin, valueEnd))
+            if (parsed.platform || !CopyField(storage->platform, value))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest platform is duplicated or invalid");
-            seenPlatform = true;
+            parsed.platform = storage->platform;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "binary"))
+        else if (LaiueConfigEquals(key, "binary"))
         {
-            if (seenBinary || !CopySpan(storage->binary, sizeof(storage->binary), text,
-                                        valueBegin, valueEnd))
+            if (parsed.binary || !CopyField(storage->binary, value))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest binary is duplicated or invalid");
-            seenBinary = true;
+            parsed.binary = storage->binary;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "provides"))
+        else if (LaiueConfigEquals(key, "provides"))
         {
-            if (seenProvides || !ParseServiceList(
-                                    text, valueBegin, valueEnd, storage->providedNames, NULL,
-                                    storage->providedVersions, &storage->provides[0],
-                                    &storage->providesCount))
+            if (seenProvides ||
+                !ParseServiceList(value, storage->providedNames, NULL, storage->providedVersions,
+                                  storage->provides, &parsed.providesCount))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest providers are duplicated or invalid");
             seenProvides = true;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "requires"))
+        else if (LaiueConfigEquals(key, "requires"))
         {
-            if (seenRequires || !ParseServiceList(
-                                    text, valueBegin, valueEnd, storage->requiredNames,
-                                    storage->requiresServices, NULL, NULL,
-                                    &storage->requiresCount))
+            if (seenRequires ||
+                !ParseServiceList(value, storage->requiredNames, storage->requiresServices, NULL,
+                                  NULL, &parsed.requiresCount))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest requirements are duplicated or invalid");
             seenRequires = true;
         }
-        else if (SpanEquals(text, keyBegin, keyEnd, "optional"))
+        else if (LaiueConfigEquals(key, "optional"))
         {
             if (seenOptional)
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest optional flag is duplicated");
-            if (SpanEquals(text, valueBegin, valueEnd, "true"))
-                optional = LAIUE_MODULE_MANIFEST_OPTIONAL;
-            else if (!SpanEquals(text, valueBegin, valueEnd, "false"))
+            if (LaiueConfigEquals(value, "true"))
+                parsed.flags = LAIUE_MODULE_MANIFEST_OPTIONAL;
+            else if (!LaiueConfigEquals(value, "false"))
                 return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                             "manifest optional flag is invalid");
             seenOptional = true;
         }
         else
-            return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
-                        "manifest key is unknown");
+            return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID, "manifest key is unknown");
     }
-    if (!header || !seenId || !seenAuthor || !seenVersion || !seenPlatform || !seenBinary)
+    if (!header || !parsed.id || !parsed.author || !parsed.version || !parsed.platform ||
+        !parsed.binary)
         return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                     "manifest is missing a required field");
-    storage->manifest = (LaiueModuleManifestV1){
-        .structSize = sizeof(storage->manifest),
-        .abiVersion = LAIUE_MODULE_MANIFEST_ABI_VERSION_1,
-        .id = storage->id,
-        .author = storage->author,
-        .version = storage->version,
-        .platform = storage->platform,
-        .binary = storage->binary,
-        .provides = storage->provides,
-        .providesCount = storage->providesCount,
-        .requiresServices = storage->requiresServices,
-        .requiresCount = storage->requiresCount,
-        .flags = optional,
-    };
-    return LaiueModuleManifestValidate(&storage->manifest, diagnostic);
+    LaiueModuleStatus status = LaiueModuleManifestValidate(&parsed, diagnostic);
+    if (status == LAIUE_MODULE_OK)
+    {
+        storage->providesCount = parsed.providesCount;
+        storage->requiresCount = parsed.requiresCount;
+        storage->manifest = parsed;
+    }
+    return status;
 }
 
-LaiueModuleStatus LaiueModuleManifestParseFileV1(
-    const wchar_t *path, uint64_t maximumBytes,
-    LaiueModuleManifestStorageV1 *storage, LaiueModuleManifestDiagnostic *diagnostic)
+LaiueModuleStatus LaiueModuleManifestParseFileV1(const wchar_t *path, uint64_t maximumBytes,
+                                                 LaiueModuleManifestStorageV1 *storage,
+                                                 LaiueModuleManifestDiagnostic *diagnostic)
 {
     Clear(diagnostic);
+    ClearResult(storage);
     if (path == NULL || path[0] == L'\0' || storage == NULL || maximumBytes == 0u ||
         maximumBytes > LAIUE_MODULE_MANIFEST_TEXT_CAPACITY)
-        return Fail(diagnostic, LAIUE_MODULE_INVALID_ARGUMENT, "manifest file arguments are invalid");
+        return Fail(diagnostic, LAIUE_MODULE_INVALID_ARGUMENT,
+                    "manifest file arguments are invalid");
     uint8_t *bytes = NULL;
     uint64_t size = 0u;
     if (!PlatformReadEntireFile(path, maximumBytes, &bytes, &size))
         return Fail(diagnostic, LAIUE_MODULE_LOAD_FAILED, "manifest file could not be read");
-    LaiueModuleStatus status = size > UINT32_MAX
-                                   ? LAIUE_MODULE_DESCRIPTOR_INVALID
-                                   : LaiueModuleManifestParseTextV1(
-                                         (const char *)bytes, (uint32_t)size,
-                                         storage, diagnostic);
+    LaiueModuleStatus status =
+        size > UINT32_MAX ? LAIUE_MODULE_DESCRIPTOR_INVALID
+                          : LaiueModuleManifestParseTextV1((const char *)bytes, (uint32_t)size,
+                                                           storage, diagnostic);
     PlatformFree(bytes);
     if (status == LAIUE_MODULE_DESCRIPTOR_INVALID && diagnostic != NULL &&
         diagnostic->message[0] == '\0')
@@ -421,11 +336,9 @@ LaiueModuleStatus LaiueModuleManifestValidateApi(const LaiueModuleManifestV1 *ma
         api->abiVersion != LAIUE_MODULE_ABI_VERSION_1)
         return Fail(diagnostic, LAIUE_MODULE_ABI_MISMATCH, "module API ABI is invalid");
     if (api->descriptor.structSize < offsetof(LaiueModuleDescriptorV1, reserved))
-        return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
-                    "module descriptor is truncated");
+        return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID, "module descriptor is truncated");
     if (api->descriptor.abiVersion != LAIUE_MODULE_ABI_VERSION_1)
-        return Fail(diagnostic, LAIUE_MODULE_ABI_MISMATCH,
-                    "module descriptor ABI is invalid");
+        return Fail(diagnostic, LAIUE_MODULE_ABI_MISMATCH, "module descriptor ABI is invalid");
     if (!Equal(manifest->id, api->descriptor.id) ||
         !Equal(manifest->version, api->descriptor.version))
         return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
@@ -446,7 +359,8 @@ LaiueModuleStatus LaiueModuleManifestValidateApi(const LaiueModuleManifestV1 *ma
     {
         const LaiueModuleRequirementV1 *required = &manifest->requiresServices[index];
         const LaiueModuleRequirementV1 *declared = &api->descriptor.requiresServices[index];
-        if (!Equal(required->name, declared->name) || required->minimumVersion != declared->minimumVersion)
+        if (!Equal(required->name, declared->name) ||
+            required->minimumVersion != declared->minimumVersion)
             return Fail(diagnostic, LAIUE_MODULE_DESCRIPTOR_INVALID,
                         "manifest requirement list differs");
     }

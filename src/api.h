@@ -99,6 +99,12 @@
 #define LAIUE_TASK_API LAIUE_IMPORT
 #endif
 
+#if defined(LAIUE_BUILD_CSV)
+#define LAIUE_CSV_API LAIUE_EXPORT
+#else
+#define LAIUE_CSV_API LAIUE_IMPORT
+#endif
+
 #if defined(LAIUE_BUILD_DEADLINE)
 #define LAIUE_DEADLINE_API LAIUE_EXPORT
 #else

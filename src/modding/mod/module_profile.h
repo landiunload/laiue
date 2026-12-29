@@ -9,7 +9,8 @@
 
 /* Caller-owned storage for the small text profile used by examples and
  * packaging tools.  Parsing is metadata-only: it does not open a library or
- * execute a module. */
+ * execute a module. Read the profile only on success. Unused slots and
+ * bytes past string terminators are scratch and may retain previous data. */
 typedef struct LaiueModuleProfileStorageV1
 {
     uint32_t structSize;
@@ -31,7 +32,8 @@ typedef struct LaiueModuleProfileStorageV1
  *   provider = service.name:module.id
  *
  * `flags = strict` is also accepted. Paths are UTF-8 and are converted to
- * the platform wide-character path held by the storage object. */
+ * the platform wide-character path held by the storage object. Pass the
+ * byte count excluding any terminator. NUL in that range is invalid. */
 LAIUE_MOD_API LaiueModuleStatus LaiueModuleProfileParseTextV1(
     const char *text, uint32_t textSize, LaiueModuleProfileStorageV1 *storage,
     LaiueModuleDiagnostic *diagnostic);

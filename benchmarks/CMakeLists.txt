@@ -4,6 +4,8 @@ set(laiue_src "${PROJECT_SOURCE_DIR}/src")
 
 laiue_add_harness(laiue_arena_benchmark ArenaBenchmarkEntryPoint arena_benchmark.c
     LIBRARIES laiue::platform_support)
+laiue_add_harness(laiue_config_benchmark ConfigBenchmarkEntryPoint config_benchmark.c
+    BOOTSTRAP)
 laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
     application_benchmark.c LIBRARIES laiue_numeric laiue::platform_support)
 laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
@@ -12,6 +14,11 @@ laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
 if(TARGET laiue_guardian AND LAIUE_PLATFORM_WINDOWS AND TARGET laiue_ui)
     laiue_add_harness(laiue_guardian_benchmark GuardianBenchmarkEntryPoint
         guardian_benchmark.c LIBRARIES laiue::ui user32 shell32 psapi DEPENDS laiue_guardian)
+endif()
+
+if(TARGET laiue_csv)
+    laiue_add_harness(laiue_csv_benchmark CsvBenchmarkEntryPoint csv_benchmark.c
+        LIBRARIES laiue::csv)
 endif()
 
 if(TARGET laiue_deadline)
