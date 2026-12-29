@@ -28,6 +28,21 @@ static inline void PlatformFileSourceClose(void *context)
     }
 }
 
+/* An embedded source stays at a fixed address. Its owner closes source->file. */
+static inline bool PlatformFileSourceInit(PlatformFileSource *source, const char *path,
+                                          void *storage, uint32_t capacity)
+{
+    source->file = (PlatformReadFile){0};
+    uint64_t size = 0u;
+    if (!PlatformFileOpenRead(path, &source->file, &size))
+        return false;
+    if (LaiueReadWindowInit(&source->window, &source->file, PlatformFileSourceRead, size, storage,
+                            capacity))
+        return true;
+    PlatformFileClose(&source->file);
+    return false;
+}
+
 static inline PlatformFileSource *PlatformFileSourceOpen(const char *path, uint32_t capacity,
                                                          bool *outOfMemory)
 {
@@ -40,17 +55,9 @@ static inline PlatformFileSource *PlatformFileSourceOpen(const char *path, uint3
         *outOfMemory = true;
         return NULL;
     }
-    source->file = (PlatformReadFile){0};
-    uint64_t size = 0u;
-    if (!PlatformFileOpenRead(path, &source->file, &size))
+    if (!PlatformFileSourceInit(source, path, source + 1, capacity))
     {
         PlatformFree(source);
-        return NULL;
-    }
-    if (!LaiueReadWindowInit(&source->window, &source->file, PlatformFileSourceRead, size,
-                             source + 1, capacity))
-    {
-        PlatformFileSourceClose(source);
         return NULL;
     }
     return source;

@@ -794,10 +794,14 @@ static void CheckFileAndAbi(void)
            "host size prevents out-of-bounds tail access");
     const char *path = "audio-stream-test.mp3";
     const wchar_t *widePath = L"audio-stream-test.mp3";
+    AudioDevice *device = Device(MP3_SOUND_RATE);
+    AudioStream *stream = (AudioStream *)(uintptr_t)1u;
+    Expect(PlatformWriteEntireFile(widePath, MP3_SOUND_FILE, 2u), "truncated file fixture");
+    Expect(AudioStreamOpenFile(device, path, &stream) == AUDIO_RESULT_SOURCE_REJECTED &&
+               stream == NULL && PlatformDeleteFile(widePath),
+           "rejected inspection releases the embedded file before retry");
     Expect(PlatformWriteEntireFile(widePath, MP3_SOUND_FILE, sizeof(MP3_SOUND_FILE)),
            "file fixture");
-    AudioDevice *device = Device(MP3_SOUND_RATE);
-    AudioStream *stream = NULL;
     Expect(AudioStreamOpenFile(device, path, &stream) == AUDIO_RESULT_OK, "UTF-8 file stream open");
     AudioVoiceParameters parameters = {1.0f, -1.0f, 1.0f, false};
     AudioVoice voice = AudioVoicePlayStream(device, stream, &parameters);

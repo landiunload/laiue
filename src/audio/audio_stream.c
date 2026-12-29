@@ -108,15 +108,21 @@ static uint32_t Worker(void *context)
     return 0u;
 }
 
-static AudioResult AllocateStream(AudioDevice *device, const AudioStreamDescription *description,
-                                  PlatformFileSource *file, bool worker, AudioStream **outStream)
+typedef struct FileStream
 {
-    if (outStream != NULL)
-        *outStream = NULL;
-    if (device == NULL || description == NULL || outStream == NULL ||
-        description->structSize < sizeof(*description) || description->readAt == NULL)
-        return AUDIO_RESULT_INVALID_ARGUMENT;
-    AudioStream *stream = (AudioStream *)PlatformAllocate(sizeof(*stream), false);
+    AudioStream stream;
+    PlatformFileSource source;
+} FileStream;
+
+static void CloseStreamFile(void *context)
+{
+    PlatformFileClose(&((PlatformFileSource *)context)->file);
+}
+
+static AudioResult StartStream(AudioStream *stream, AudioDevice *device,
+                               const AudioStreamDescription *description, PlatformFileSource *file,
+                               bool worker, AudioStream **outStream)
+{
     if (stream == NULL)
         return AUDIO_RESULT_OUT_OF_MEMORY;
     /* Each packet, including its interpolation sample, is fully written
@@ -124,13 +130,7 @@ static AudioResult AllocateStream(AudioDevice *device, const AudioStreamDescript
     memset(stream, 0, offsetof(AudioStream, packets));
     stream->device = device;
     stream->source = *description;
-    if (file)
-    {
-        /* The ring is still empty and no worker exists during inspection. */
-        _Static_assert(sizeof(stream->packets) >= AUDIO_FILE_WINDOW_BYTES, "probe fits in ring");
-        file->window.bytes = (uint8_t *)stream->packets;
-        file->window.capacity = AUDIO_FILE_WINDOW_BYTES;
-    }
+    stream->sourceOwned = file != NULL;
     SoundReader reader = {stream, ReadSource, description->sizeBytes};
     AudioResult result = AUDIO_RESULT_SOURCE_REJECTED;
     SoundStreamPlan plan;
@@ -196,7 +196,13 @@ failed:
 AudioResult AudioStreamAllocate(AudioDevice *device, const AudioStreamDescription *description,
                                 bool worker, AudioStream **outStream)
 {
-    return AllocateStream(device, description, NULL, worker, outStream);
+    if (outStream != NULL)
+        *outStream = NULL;
+    if (device == NULL || description == NULL || outStream == NULL ||
+        description->structSize < sizeof(*description) || description->readAt == NULL)
+        return AUDIO_RESULT_INVALID_ARGUMENT;
+    return StartStream(PlatformAllocate(sizeof(AudioStream), false), device, description, NULL,
+                       worker, outStream);
 }
 
 AudioResult AudioStreamAllocateFile(AudioDevice *device, const char *path, bool worker,
@@ -206,16 +212,20 @@ AudioResult AudioStreamAllocateFile(AudioDevice *device, const char *path, bool 
         *outStream = NULL;
     if (path == NULL || device == NULL || outStream == NULL)
         return AUDIO_RESULT_INVALID_ARGUMENT;
-    bool outOfMemory;
-    PlatformFileSource *file = PlatformFileSourceOpen(path, 0u, &outOfMemory);
-    if (file == NULL)
-        return outOfMemory ? AUDIO_RESULT_OUT_OF_MEMORY : AUDIO_RESULT_SOURCE_REJECTED;
-    AudioStreamDescription description = {sizeof(description), file, PlatformFileSourceReadAt,
-                                          PlatformFileSourceClose, file->window.sizeBytes};
-    AudioResult result = AllocateStream(device, &description, file, worker, outStream);
-    if (result != AUDIO_RESULT_OK)
-        PlatformFileSourceClose(file);
-    return result;
+    FileStream *file = PlatformAllocate(sizeof(*file), false);
+    if (!file)
+        return AUDIO_RESULT_OUT_OF_MEMORY;
+    /* The ring is still empty and no worker exists during inspection. */
+    _Static_assert(sizeof(file->stream.packets) >= AUDIO_FILE_WINDOW_BYTES, "probe fits in ring");
+    if (!PlatformFileSourceInit(&file->source, path, file->stream.packets, AUDIO_FILE_WINDOW_BYTES))
+    {
+        PlatformFree(file);
+        return AUDIO_RESULT_SOURCE_REJECTED;
+    }
+    AudioStreamDescription description = {sizeof(description), &file->source,
+                                          PlatformFileSourceReadAt, CloseStreamFile,
+                                          file->source.window.sizeBytes};
+    return StartStream(&file->stream, device, &description, &file->source, worker, outStream);
 }
 
 void AudioStreamShutdown(AudioStream *stream)
@@ -347,8 +357,8 @@ bool AudioStreamGetStats(const AudioStream *stream, AudioStreamStats *stats)
     if (packets > AUDIO_STREAM_PACKET_COUNT)
         packets = AUDIO_STREAM_PACKET_COUNT;
     stats->bufferedFrames = packets * AUDIO_STREAM_PACKET_FRAMES;
-    stats->memoryBytes = sizeof(*stream) + stream->info.scratchBytes +
-                         (stream->builtInFile ? sizeof(PlatformFileSource) : 0u);
+    stats->memoryBytes =
+        (stream->builtInFile ? sizeof(FileStream) : sizeof(*stream)) + stream->info.scratchBytes;
     stats->underruns = (uint64_t)PlatformAtomicLoadI64(&stream->underruns);
     stats->result = (AudioResult)PlatformAtomicLoadU32Acquire(&stream->result);
     return true;
