@@ -246,6 +246,18 @@ static void TestGrowingZones(bool reserve)
                        result.maximumNanoseconds == (i < prefixes[n] ? row[i] : 0u),
                    "omitted zones across blocks are cleared on reuse");
     }
+    LaiueFrameMonitorReset(monitor);
+    for (uint32_t frame = 0u; frame < 17u; ++frame)
+        LaiueFrameMonitorSubmitFrame(monitor, 200000u, row, LAIUE_FRAME_MONITOR_MAXIMUM_ZONES);
+    for (uint32_t frame = 0u; frame < 17u; ++frame)
+    {
+        LaiueFrameMonitorBeginFrame(monitor);
+        LaiueFrameMonitorEndFrame(monitor);
+    }
+    for (uint32_t i = 0u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
+        Expect(LaiueFrameMonitorGetZoneSummary(monitor, i, &result) &&
+                   result.maximumNanoseconds == 0u,
+               "timed frames overwrite submitted values in every block");
     LaiueFrameMonitorDestroy(monitor);
 }
 

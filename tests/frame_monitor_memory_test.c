@@ -1,6 +1,8 @@
 #include "platform/system.h"
 #include "test_runtime.h"
 
+#include <string.h>
+
 static uint32_t attempts;
 static uint32_t failAt;
 static uint32_t live;
@@ -11,7 +13,11 @@ static void *TestAllocate(size_t size, bool zero)
         return NULL;
     void *block = PlatformAllocate(size, zero);
     if (block)
+    {
+        if (!zero)
+            memset(block, 0xa5, size);
         ++live;
+    }
     return block;
 }
 
@@ -52,7 +58,8 @@ LAIUE_TEST_ENTRY(FrameMonitorMemoryEntry)
     failAt = UINT32_MAX;
     Check(LaiueFrameMonitorRegisterZone(monitor, "first") == 0u, "retry registration");
     const uint64_t value = 42u;
-    LaiueFrameMonitorSubmitFrame(monitor, value, &value, 1u);
+    for (uint32_t i = 0u; i < 32u; ++i)
+        LaiueFrameMonitorSubmitFrame(monitor, value, &value, 1u);
     failAt = attempts + 2u;
     Check(!LaiueFrameMonitorReserveZones(monitor, 64u) && live == initial + 1u,
           "failed growth retains previous storage");
@@ -63,8 +70,12 @@ LAIUE_TEST_ENTRY(FrameMonitorMemoryEntry)
     Check(LaiueFrameMonitorReserveZones(monitor, 64u), "retry reservation");
     const uint32_t before = attempts;
     failAt = before + 1u;
+    Check(LaiueFrameMonitorRegisterZone(monitor, "second") == 1u &&
+              LaiueFrameMonitorGetZoneSummary(monitor, 1u, &result) &&
+              result.maximumNanoseconds == 0u,
+          "never-registered columns stay zero after wrap");
     LaiueFrameMonitorReset(monitor);
-    for (uint32_t i = 1u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
+    for (uint32_t i = 2u; i < LAIUE_FRAME_MONITOR_MAXIMUM_ZONES; ++i)
     {
         const char name[] = {'z', (char)('0' + i / 10u), (char)('0' + i % 10u), 0};
         Check(LaiueFrameMonitorRegisterZone(monitor, name) == i, "register reserved zone");

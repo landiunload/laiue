@@ -223,19 +223,6 @@ static void RecordSpike(LaiueFrameMonitor *monitor, uint64_t duration, uint64_t 
 static void CommitFrame(LaiueFrameMonitor *monitor, uint64_t duration, const uint64_t *zones,
                         uint32_t zoneCount)
 {
-    for (uint32_t group = 0u; zoneBase[group] < monitor->zoneCount; ++group)
-    {
-        const uint32_t start = zoneBase[group];
-        const uint32_t end = zoneBase[group + 1u];
-        const uint32_t used = end - start;
-        const uint32_t copied =
-            zoneCount <= start ? 0u : (zoneCount < end ? zoneCount : end) - start;
-        uint64_t *row = monitor->zoneNanoseconds[group] + (size_t)monitor->head * used;
-        if (copied)
-            memcpy(row, zones + start, copied * sizeof(*row));
-        if (copied < used)
-            memset(row + copied, 0, (used - copied) * sizeof(*row));
-    }
     if (duration > monitor->spikeThreshold)
         RecordSpike(monitor, duration, monitor->spikeThreshold, zones, zoneCount);
 
@@ -281,10 +268,27 @@ void LaiueFrameMonitorBeginFrame(LaiueFrameMonitor *monitor)
 {
     if (monitor == NULL)
         return;
-    memset(monitor->currentZones, 0, monitor->zoneCount * sizeof(uint64_t));
+    /* Clear whole blocks for fixed-width stores in EndFrame. A new zone
+     * registered mid-frame starts at zero as well. */
+    if (monitor->zoneCount > zoneBase[2])
+        memset(monitor->currentZones, 0, sizeof(monitor->currentZones));
+    else
+        memset(monitor->currentZones, 0, zoneBase[2] * sizeof(uint64_t));
     monitor->stackDepth = 0u;
     monitor->inFrame = true;
     monitor->frameStart = PlatformMonotonicNanoseconds();
+}
+
+/* Fixed-width copies for the fully initialized internal row. */
+static inline void StoreMeasuredGroup(LaiueFrameMonitor *monitor, uint32_t group)
+{
+    const uint32_t start = zoneBase[group];
+    if (monitor->zoneCount > start)
+    {
+        const size_t width = zoneBase[group + 1u] - start;
+        memcpy(monitor->zoneNanoseconds[group] + monitor->head * width,
+               monitor->currentZones + start, width * sizeof(uint64_t));
+    }
 }
 
 void LaiueFrameMonitorEndFrame(LaiueFrameMonitor *monitor)
@@ -300,6 +304,9 @@ void LaiueFrameMonitorEndFrame(LaiueFrameMonitor *monitor)
             now - monitor->stackStart[monitor->stackDepth];
     }
     monitor->inFrame = false;
+    StoreMeasuredGroup(monitor, 0u);
+    StoreMeasuredGroup(monitor, 1u);
+    StoreMeasuredGroup(monitor, 2u);
     CommitFrame(monitor, now - monitor->frameStart, monitor->currentZones, monitor->zoneCount);
 }
 
@@ -330,6 +337,22 @@ void LaiueFrameMonitorSubmitFrame(LaiueFrameMonitor *monitor, uint64_t durationN
         return;
     if (zoneCount > monitor->zoneCount)
         zoneCount = monitor->zoneCount;
+    for (uint32_t group = 0u; zoneBase[group] < monitor->zoneCount; ++group)
+    {
+        const uint32_t start = zoneBase[group];
+        const uint32_t end = zoneBase[group + 1u];
+        const uint32_t used = end - start;
+        const uint32_t copied =
+            zoneCount <= start ? 0u : (zoneCount < end ? zoneCount : end) - start;
+        uint64_t *row = monitor->zoneNanoseconds[group] + (size_t)monitor->head * used;
+        if (copied)
+            memcpy(row, zoneNanoseconds + start, copied * sizeof(*row));
+        /* Once the ring is full, never-registered columns are already zero.
+         * Missing registered samples must still clear the reused slot. */
+        if (copied < used &&
+            (monitor->filled != monitor->desc.historyFrames || zoneCount < monitor->zoneCount))
+            memset(row + copied, 0, (used - copied) * sizeof(*row));
+    }
     CommitFrame(monitor, durationNanoseconds, zoneNanoseconds, zoneCount);
 }
 
