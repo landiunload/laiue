@@ -312,6 +312,7 @@ endfunction()
 install(FILES "${PROJECT_SOURCE_DIR}/src/api.h"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/laiue"
     COMPONENT Engine)
+laiue_install_headers(laiue_bootstrap arena core/arena/arena.h)
 laiue_install_headers(laiue_bootstrap flow core/flow/flow.h)
 laiue_install_headers(laiue_numeric numeric
     numeric/infinite_coord.h numeric/numeric_service.h numeric/decimal_service.h)

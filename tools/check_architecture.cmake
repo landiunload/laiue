@@ -11,6 +11,7 @@ set(allowed_content content mod platform)
 # Криптография — чистые вычисления: ни ОС, ни других модулей.
 set(allowed_crypto crypto)
 set(allowed_deadline deadline math mod)
+set(allowed_arena arena)
 set(allowed_flow flow)
 set(allowed_frame_monitor frame_monitor math mod platform)
 set(allowed_latency latency math mod)
@@ -64,7 +65,7 @@ set(allowed_world mod numeric platform world)
 # Модули, отсутствующие в списке, привязаны к платформе или бэкенду
 # осознанно: platform — сама граница ОС, а render, ui, audio и input пока
 # написаны на Win32/D3D12 либо Vulkan.
-set(portable_modules animation auth channel character content crypto deadline flow frame_monitor graphics http journal kv latency math media mesh mesh_world mesh_world_render mod model navigation net numeric persist physics profile runtime scene snapshot task voxel voxel_render world)
+set(portable_modules animation arena auth channel character content crypto deadline flow frame_monitor graphics http journal kv latency math media mesh mesh_world mesh_world_render mod model navigation net numeric persist physics profile runtime scene snapshot task voxel voxel_render world)
 set(portable_system_headers
     assert.h float.h inttypes.h iso646.h limits.h stdalign.h stdarg.h
     stdbool.h stddef.h stdint.h stdnoreturn.h string.h wchar.h
@@ -104,6 +105,7 @@ set(canonical_prefix_persist "persist")
 set(canonical_prefix_net "net")
 set(canonical_prefix_math "core/math")
 set(canonical_prefix_crypto "core/crypto")
+set(canonical_prefix_arena "core/arena")
 set(canonical_prefix_flow "core/flow")
 set(canonical_prefix_runtime "core/runtime")
 set(canonical_prefix_media "assets/media")

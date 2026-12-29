@@ -2,6 +2,8 @@
 # prints its timings and a checksum that must not change between builds.
 set(laiue_src "${PROJECT_SOURCE_DIR}/src")
 
+laiue_add_harness(laiue_arena_benchmark ArenaBenchmarkEntryPoint arena_benchmark.c
+    LIBRARIES laiue::platform_support)
 laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
     application_benchmark.c LIBRARIES laiue_numeric laiue::platform_support)
 laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
