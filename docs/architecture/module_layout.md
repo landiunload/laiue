@@ -10,6 +10,7 @@ logical include names (`physics/...`, `render/...`, and so on).
 | `src/assets/` | `content`, `media` | resource catalogs and format codecs |
 | `src/graphics/` | `graphics`, `input`, `mesh`, `render`, `scene_math`, `scene`, `voxel_render` | graphics contract, input, meshing, backends, shared scene math, presentation scene and voxel-to-render adapter |
 | `src/jobs/` | `task` | optional work scheduler |
+| `src/diagnostics/` | `latency`, `frame_monitor` | caller-owned duration windows and a separate debug frame profiler |
 | `src/simulation/` | `world`, `physics`, `character`, `voxel` | world coordinates, deterministic simulation and voxel provider |
 | `src/modding/` | `mod` | bootstrap-compatible native module ABI and host |
 | `src/platform/` | `platform`, `window` | OS boundary and window implementation |

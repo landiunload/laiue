@@ -8,6 +8,35 @@
 #include <string.h>
 #include <wchar.h>
 
+#if defined(LAIUE_CONSUMER_HAS_LATENCY)
+#include "latency/latency_service.h"
+
+static bool CheckLatency(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueLatencyServiceV1 *api = LaiueModuleOpenServiceV1(
+        "latency", LAIUE_LATENCY_SERVICE_NAME, LAIUE_LATENCY_SERVICE_ABI_VERSION_1, sizeof(*api),
+        &owner, &diagnostic);
+    if (!api)
+        return false;
+    LaiueLatencyWindowV1 window = {.structSize = sizeof(window)};
+    LaiueLatencySummaryV1 summary = {.structSize = sizeof(summary)};
+    uint64_t samples[4], scratch[4];
+    const uint64_t durations[] = {9999u, 20u, 10u, 40u, 31u};
+    bool valid =
+        api->init && api->submit && api->summarize && api->init(&window, samples, 4u) == 1u;
+    for (size_t i = 0; valid && i < sizeof(durations) / sizeof(*durations); ++i)
+        valid = api->submit(&window, durations[i]) == 1u;
+    valid = valid && api->summarize(&window, 31u, scratch, 4u, &summary) == 1u &&
+            summary.count == 4u && summary.overBudget == 1u && summary.meanNanoseconds == 25u &&
+            summary.p50Nanoseconds == 20u && summary.p95Nanoseconds == 40u &&
+            summary.p99Nanoseconds == 40u && summary.maximumNanoseconds == 40u;
+    LaiueModuleHostDestroy(owner);
+    return valid;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_SERVICES)
 #include "http/http_service.h"
 #include "journal/journal_service.h"
@@ -275,6 +304,11 @@ int main(int argc, char **argv)
     LaiueModuleHostConfigV1 config;
     LaiueModuleHostConfigInitialize(&config);
     LaiueModuleDiagnostic diagnostic;
+#if defined(LAIUE_CONSUMER_HAS_LATENCY)
+    /* Also runs before the SDK-wide DLL copy, with numeric moved out of the way. */
+    if (!CheckLatency())
+        return 42;
+#endif
     if (argc == 2)
     {
         /* The adapter's providers are outside the executable directory. */
