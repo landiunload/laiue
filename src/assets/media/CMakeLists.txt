@@ -29,6 +29,7 @@ add_library(laiue_media_support STATIC
     png_decode.h
     sound.c
     sound.h
+    sound_stream_internal.h
     wave_decode.c
     wave_decode.h)
 target_link_libraries(laiue_media_support PRIVATE laiue::build_options)

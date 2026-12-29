@@ -130,6 +130,8 @@ laiue_add_harness(laiue_read_window_benchmark ReadWindowBenchmarkEntryPoint
 
 # Audio.
 if(TARGET laiue_audio)
+    laiue_add_harness(laiue_audio_open_benchmark AudioOpenBenchmarkEntryPoint
+        audio_open_benchmark.c LIBRARIES laiue_audio)
     laiue_add_harness(laiue_audio_mixer_benchmark AudioMixerBenchmarkEntryPoint
         audio_mixer_benchmark.c LIBRARIES laiue_audio)
     laiue_add_harness(laiue_audio_stream_benchmark AudioStreamBenchmarkEntryPoint

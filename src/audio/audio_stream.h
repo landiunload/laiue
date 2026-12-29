@@ -38,7 +38,8 @@ typedef struct AudioStreamStats
 LAIUE_AUDIO_API AudioResult AudioStreamCreate(AudioDevice *device,
                                               const AudioStreamDescription *description,
                                               AudioStream **outStream);
-/* UTF-8 path; holds one open regular file until destroy/device teardown. */
+/* UTF-8 path. Keep file contents unchanged until destroy/device teardown.
+ * The stream holds an open regular file and reads ahead in bounded blocks. */
 LAIUE_AUDIO_API AudioResult AudioStreamOpenFile(AudioDevice *device, const char *path,
                                                 AudioStream **outStream);
 LAIUE_AUDIO_API void AudioStreamDestroy(AudioStream *stream);
