@@ -244,6 +244,18 @@ laiue_add_harness(laiue_persist_test PersistTestEntryPoint persist_test.c
     LIBRARIES laiue::persist laiue::task laiue::platform_support
     TEST laiue.persist.roundtrip TIMEOUT 120)
 
+configure_file("${laiue_src}/persist/persist_document.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/persist_failure_document.c" COPYONLY)
+add_library(laiue_persist_failure_subject OBJECT
+    "${CMAKE_CURRENT_BINARY_DIR}/persist_failure_document.c")
+target_link_libraries(laiue_persist_failure_subject PRIVATE laiue_common)
+target_compile_definitions(laiue_persist_failure_subject PRIVATE
+    LAIUE_STATIC=1 PlatformAllocate=PersistTestAllocate
+    PlatformReallocate=PersistTestReallocate PlatformFree=PersistTestFree)
+laiue_add_harness(laiue_persist_failure_test PersistFailureTestEntryPoint
+    persist_failure_test.c $<TARGET_OBJECTS:laiue_persist_failure_subject>
+    STATIC LIBRARIES laiue::platform_support TEST laiue.persist.allocation_failure)
+
 if(TARGET laiue_latency)
     laiue_add_harness(laiue_latency_test LatencyTestEntryPoint latency_test.c
         LIBRARIES laiue::latency TEST laiue.latency.window)
