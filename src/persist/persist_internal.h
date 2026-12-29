@@ -82,11 +82,20 @@ typedef struct PersistEntry
 /* Данные секции кусками по размеру блока сжатия: блок — ровно кусок. */
 typedef struct PersistChunks
 {
-    uint8_t **chunks;
+    union
+    {
+        uint8_t *local[2];
+        uint8_t **table;
+    };
     uint32_t count;
-    uint32_t capacity;
+    uint32_t capacity; /* zero selects local */
     uint64_t size;
 } PersistChunks;
+
+static inline uint8_t *PersistChunkAt(const PersistChunks *chunks, uint64_t index)
+{
+    return chunks->capacity ? chunks->table[index] : chunks->local[index];
+}
 
 typedef enum PersistSectionKind
 {
@@ -103,13 +112,25 @@ typedef struct PersistSection
     uint32_t flags;
     uint64_t tag;
     PersistSectionKind kind;
-    PersistChunks chunks;
-    const uint8_t *borrowed;
-    uint64_t borrowedSize;
-    LaiuePersistProducerFn producer;
-    void *producerContext;
-    LaiuePersistReader *source;
-    uint32_t sourceIndex;
+    union
+    {
+        PersistChunks chunks;
+        struct
+        {
+            const uint8_t *bytes;
+            uint64_t size;
+        } borrowed;
+        struct
+        {
+            LaiuePersistProducerFn run;
+            void *context;
+        } producer;
+        struct
+        {
+            LaiuePersistReader *reader;
+            uint32_t index;
+        } source;
+    };
 } PersistSection;
 
 struct LaiuePersistSectionWriter
@@ -128,7 +149,13 @@ struct LaiuePersistDocument
     uint32_t count;
     uint32_t capacity;
     LaiuePersistSectionWriter writer;
+    bool saving;
 };
+
+static inline bool PersistCanEdit(const LaiuePersistDocument *document)
+{
+    return document && !document->writer.open && !document->saving;
+}
 
 struct LaiuePersistReader
 {

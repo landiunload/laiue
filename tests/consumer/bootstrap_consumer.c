@@ -8,6 +8,23 @@
 #include <string.h>
 #include <wchar.h>
 
+#if defined(LAIUE_CONSUMER_HAS_ARENA)
+#include "arena/arena.h"
+
+static bool CheckArena(void)
+{
+    unsigned char storage[64];
+    LaiueArenaV1 pool;
+    if (!LaiueArenaInit(&pool, storage, sizeof(storage)) || !LaiueArenaTake(&pool, 3u, 1u, 1u))
+        return false;
+    const size_t mark = pool.used;
+    void *temporary = LaiueArenaTake(&pool, 4u, 8u, 8u);
+    return temporary && (uintptr_t)temporary % 8u == 0u &&
+           !LaiueArenaTake(&pool, sizeof(storage), 1u, 1u) && LaiueArenaRewind(&pool, mark) &&
+           LaiueArenaTake(&pool, 4u, 8u, 8u) == temporary;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_CHANNEL)
 #include "channel/channel_service.h"
 
@@ -379,6 +396,10 @@ int main(int argc, char **argv)
     LaiueModuleHostConfigV1 config;
     LaiueModuleHostConfigInitialize(&config);
     LaiueModuleDiagnostic diagnostic;
+#if defined(LAIUE_CONSUMER_HAS_ARENA)
+    if (!CheckArena())
+        return 46;
+#endif
 #if defined(LAIUE_CONSUMER_HAS_CHANNEL)
     if (!CheckChannel())
         return 44;

@@ -150,9 +150,40 @@ void PersistChunksRelease(PersistChunks *chunks)
     if (chunks == NULL)
         return;
     for (uint32_t index = 0u; index < chunks->count; ++index)
-        PlatformFree(chunks->chunks[index]);
-    PlatformFree((void *)chunks->chunks);
+        PlatformFree(PersistChunkAt(chunks, index));
+    if (chunks->capacity)
+        PlatformFree((void *)chunks->table);
     memset(chunks, 0, sizeof(*chunks));
+}
+
+static uint8_t *AppendBlock(PersistChunks *chunks)
+{
+    if (chunks->count == (chunks->capacity ? chunks->capacity : 2u))
+    {
+        if (chunks->capacity > UINT32_MAX / 2u)
+            return NULL;
+        const uint32_t capacity = chunks->capacity ? chunks->capacity * 2u : 8u;
+#if SIZE_MAX <= UINT32_MAX
+        if (capacity > SIZE_MAX / sizeof(*chunks->table))
+            return NULL;
+#endif
+        uint8_t **grown =
+            (uint8_t **)PlatformReallocate(chunks->capacity ? (void *)chunks->table : NULL,
+                                           (size_t)capacity * sizeof(*grown), false);
+        if (!grown)
+            return NULL;
+        if (!chunks->capacity)
+            memcpy((void *)grown, (const void *)chunks->local, sizeof(chunks->local));
+        chunks->table = grown;
+        chunks->capacity = capacity;
+    }
+    uint8_t *chunk = PlatformAllocate(LAIUE_PERSIST_LZ_BLOCK_SIZE, false);
+    if (chunk)
+    {
+        uint8_t **slots = chunks->capacity ? chunks->table : chunks->local;
+        slots[chunks->count++] = chunk;
+    }
+    return chunk;
 }
 
 bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size)
@@ -161,29 +192,13 @@ bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size
     while (size != 0u)
     {
         const uint32_t used = (uint32_t)(chunks->size % LAIUE_PERSIST_LZ_BLOCK_SIZE);
-        if (used == 0u && chunks->size / LAIUE_PERSIST_LZ_BLOCK_SIZE == chunks->count)
-        {
-            if (chunks->count == chunks->capacity)
-            {
-                if (chunks->capacity > UINT32_MAX / 2u)
-                    return false;
-                const uint32_t capacity = chunks->capacity == 0u ? 8u : chunks->capacity * 2u;
-                uint8_t **grown = (uint8_t **)PlatformReallocate(
-                    (void *)chunks->chunks, (size_t)capacity * sizeof(uint8_t *), false);
-                if (grown == NULL)
-                    return false;
-                chunks->chunks = grown;
-                chunks->capacity = capacity;
-            }
-            uint8_t *chunk = PlatformAllocate(LAIUE_PERSIST_LZ_BLOCK_SIZE, false);
-            if (chunk == NULL)
-                return false;
-            chunks->chunks[chunks->count++] = chunk;
-        }
+        uint8_t *chunk = used ? PersistChunkAt(chunks, chunks->count - 1u) : AppendBlock(chunks);
+        if (!chunk)
+            return false;
         uint32_t part = LAIUE_PERSIST_LZ_BLOCK_SIZE - used;
         if (part > size)
             part = (uint32_t)size;
-        memcpy(chunks->chunks[chunks->size / LAIUE_PERSIST_LZ_BLOCK_SIZE] + used, source, part);
+        memcpy(chunk + used, source, part);
         source += part;
         size -= part;
         chunks->size += part;
@@ -298,10 +313,11 @@ LaiuePersistStatus LaiuePersistDocumentCreate(const LaiuePersistDocumentDesc *de
 
 void LaiuePersistDocumentDestroy(LaiuePersistDocument *document)
 {
-    if (document == NULL)
+    if (document == NULL || document->saving)
         return;
     for (uint32_t index = 0u; index < document->count; ++index)
-        PersistChunksRelease(&document->sections[index].chunks);
+        if (document->sections[index].kind == PERSIST_SECTION_OWNED)
+            PersistChunksRelease(&document->sections[index].chunks);
     PlatformFree(document->sections);
     PlatformFree(document);
 }
@@ -312,7 +328,7 @@ LaiuePersistStatus LaiuePersistDocumentBeginSection(LaiuePersistDocument *docume
 {
     if (outWriter != NULL)
         *outWriter = NULL;
-    if (document == NULL || outWriter == NULL || !SectionDescValid(desc) || document->writer.open)
+    if (!PersistCanEdit(document) || outWriter == NULL || !SectionDescValid(desc))
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     PersistSection *section = AppendSection(document, desc, PERSIST_SECTION_OWNED);
     if (section == NULL)
@@ -327,14 +343,13 @@ LaiuePersistStatus LaiuePersistDocumentAddBorrowed(LaiuePersistDocument *documen
                                                    const LaiuePersistSectionDesc *desc,
                                                    const void *bytes, uint64_t size)
 {
-    if (document == NULL || !SectionDescValid(desc) || (bytes == NULL && size != 0u) ||
-        document->writer.open)
+    if (!PersistCanEdit(document) || !SectionDescValid(desc) || (bytes == NULL && size != 0u))
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     PersistSection *section = AppendSection(document, desc, PERSIST_SECTION_BORROWED);
     if (section == NULL)
         return LAIUE_PERSIST_OUT_OF_MEMORY;
-    section->borrowed = bytes;
-    section->borrowedSize = size;
+    section->borrowed.bytes = bytes;
+    section->borrowed.size = size;
     return LAIUE_PERSIST_OK;
 }
 
@@ -342,13 +357,13 @@ LaiuePersistStatus LaiuePersistDocumentAddProduced(LaiuePersistDocument *documen
                                                    const LaiuePersistSectionDesc *desc,
                                                    LaiuePersistProducerFn producer, void *context)
 {
-    if (document == NULL || !SectionDescValid(desc) || producer == NULL || document->writer.open)
+    if (!PersistCanEdit(document) || !SectionDescValid(desc) || producer == NULL)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     PersistSection *section = AppendSection(document, desc, PERSIST_SECTION_PRODUCED);
     if (section == NULL)
         return LAIUE_PERSIST_OUT_OF_MEMORY;
-    section->producer = producer;
-    section->producerContext = context;
+    section->producer.run = producer;
+    section->producer.context = context;
     return LAIUE_PERSIST_OK;
 }
 
@@ -357,7 +372,7 @@ LaiuePersistStatus LaiuePersistDocumentCopySection(LaiuePersistDocument *documen
                                                    uint32_t sectionIndex)
 {
     const PersistEntry *entry = PersistReaderEntry(reader, sectionIndex);
-    if (document == NULL || entry == NULL || document->writer.open)
+    if (!PersistCanEdit(document) || entry == NULL)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     const LaiuePersistSectionDesc desc = {
         .structSize = sizeof(desc),
@@ -371,8 +386,8 @@ LaiuePersistStatus LaiuePersistDocumentCopySection(LaiuePersistDocument *documen
         return LAIUE_PERSIST_OUT_OF_MEMORY;
     /* Неизвестные флаги чужой версии переносятся как есть. */
     section->flags = entry->flags;
-    section->source = reader;
-    section->sourceIndex = sectionIndex;
+    section->source.reader = reader;
+    section->source.index = sectionIndex;
     return LAIUE_PERSIST_OK;
 }
 
@@ -384,7 +399,7 @@ static const char *DocumentNameAt(const void *context, uint32_t index)
 LaiuePersistStatus LaiuePersistDocumentCopyRemaining(LaiuePersistDocument *document,
                                                      LaiuePersistReader *reader)
 {
-    if (document == NULL || reader == NULL || document->writer.open)
+    if (!PersistCanEdit(document) || reader == NULL)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     const uint32_t existing = document->count;
     uint32_t *sorted = NULL;

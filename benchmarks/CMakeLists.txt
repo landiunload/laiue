@@ -2,6 +2,8 @@
 # prints its timings and a checksum that must not change between builds.
 set(laiue_src "${PROJECT_SOURCE_DIR}/src")
 
+laiue_add_harness(laiue_arena_benchmark ArenaBenchmarkEntryPoint arena_benchmark.c
+    LIBRARIES laiue::platform_support)
 laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
     application_benchmark.c LIBRARIES laiue_numeric laiue::platform_support)
 laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
@@ -64,6 +66,8 @@ laiue_add_harness(laiue_navigation_benchmark NavigationBenchmarkEntryPoint navig
     LIBRARIES laiue::navigation laiue::task laiue::platform_support)
 laiue_add_harness(laiue_persist_benchmark PersistBenchmarkEntryPoint persist_benchmark.c
     LIBRARIES laiue::persist laiue::task laiue::platform_support)
+laiue_add_harness(laiue_persist_writer_benchmark PersistWriterBenchmarkEntryPoint
+    persist_writer_benchmark.c LIBRARIES laiue::persist laiue::platform_support)
 laiue_add_harness(laiue_net_benchmark NetBenchmarkEntryPoint net_benchmark.c
     LIBRARIES laiue::net laiue::platform_support)
 laiue_add_harness(laiue_net_unreliable_queue_benchmark NetUnreliableQueueBenchmarkEntryPoint

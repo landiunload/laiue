@@ -42,6 +42,25 @@ typedef struct DeviceIndexState
     uint32_t rangeMaximum;
 } DeviceIndexState;
 
+/* Keep only what a later upload, draw or release needs. The slot kind
+ * selects the active member. Sampler settings live in the backend. */
+typedef struct DevicePipelineShaders
+{
+    LaiueGraphicsHandle vertexShader;
+    LaiueGraphicsHandle fragmentShader;
+} DevicePipelineShaders;
+
+typedef union DeviceDescriptor
+{
+    struct
+    {
+        uint32_t width;
+        uint32_t height;
+        uint32_t mipLevels;
+    } texture;
+    DevicePipelineShaders pipeline;
+} DeviceDescriptor;
+
 typedef struct LaiueGraphicsDeviceState
 {
     LaiueGraphicsDeviceV1 device;
@@ -56,9 +75,7 @@ typedef struct LaiueGraphicsDeviceState
     uint16_t freeSlots[DEVICE_HANDLE_CAPACITY];
     uint64_t sizes[DEVICE_HANDLE_CAPACITY];
     uint32_t usageFlags[DEVICE_HANDLE_CAPACITY];
-    LaiueGraphicsTextureDescV1 textures[DEVICE_HANDLE_CAPACITY];
-    LaiueGraphicsSamplerDescV1 samplers[DEVICE_HANDLE_CAPACITY];
-    LaiueGraphicsPipelineDescV1 pipelines[DEVICE_HANDLE_CAPACITY];
+    DeviceDescriptor descriptors[DEVICE_HANDLE_CAPACITY];
     uint32_t shaderRefCounts[DEVICE_HANDLE_CAPACITY];
     uint32_t shaderStages[DEVICE_HANDLE_CAPACITY];
     uint32_t vertexCounts[DEVICE_HANDLE_CAPACITY];
@@ -323,27 +340,20 @@ static bool DeviceSamplerIsValid(const LaiueGraphicsSamplerDescV1 *description)
            description->addressModeW <= LAIUE_GRAPHICS_ADDRESS_BORDER;
 }
 
-static bool DevicePipelineIsValid(const LaiueGraphicsPipelineDescV1 *description)
-{
-    return description != NULL && description->topology <= LAIUE_GRAPHICS_TOPOLOGY_POINTS;
-}
-
 static bool DevicePipelineHandlesAreLive(const LaiueGraphicsDeviceState *state,
-                                         const LaiueGraphicsPipelineDescV1 *description)
+                                         const DevicePipelineShaders *shaders)
 {
-    if (state == NULL || !DevicePipelineIsValid(description))
-        return false;
-    if (description->vertexShader != 0u)
+    if (shaders->vertexShader != 0u)
     {
-        if (!DeviceHandleIsLive(state, description->vertexShader, DEVICE_HANDLE_SHADER) ||
-            state->shaderStages[DeviceHandleSlot(description->vertexShader) - 1u] !=
+        if (!DeviceHandleIsLive(state, shaders->vertexShader, DEVICE_HANDLE_SHADER) ||
+            state->shaderStages[DeviceHandleSlot(shaders->vertexShader) - 1u] !=
                 LAIUE_GRAPHICS_SHADER_STAGE_VERTEX)
             return false;
     }
-    if (description->fragmentShader != 0u)
+    if (shaders->fragmentShader != 0u)
     {
-        if (!DeviceHandleIsLive(state, description->fragmentShader, DEVICE_HANDLE_SHADER) ||
-            state->shaderStages[DeviceHandleSlot(description->fragmentShader) - 1u] !=
+        if (!DeviceHandleIsLive(state, shaders->fragmentShader, DEVICE_HANDLE_SHADER) ||
+            state->shaderStages[DeviceHandleSlot(shaders->fragmentShader) - 1u] !=
                 LAIUE_GRAPHICS_SHADER_STAGE_FRAGMENT)
             return false;
     }
@@ -417,21 +427,18 @@ static bool DeviceIndexRangeIsValid(LaiueGraphicsDeviceState *state, uint32_t sl
     DeviceIndexState *index = (DeviceIndexState *)state->backendResources[slot];
     if (index == NULL || index->buffer == NULL || count == 0u || count % 3u != 0u)
         return false;
-    uint32_t minimum = index->minimum;
-    uint32_t maximum = index->maximum;
-    if ((int64_t)minimum + vertexOffset < 0 || (int64_t)maximum + vertexOffset >= vertexCount)
+    if ((int64_t)index->minimum + vertexOffset >= 0 &&
+        (int64_t)index->maximum + vertexOffset < vertexCount)
+        return true;
+    if (index->firstIndex != first || index->indexCount != count)
     {
-        if (index->firstIndex != first || index->indexCount != count)
-        {
-            DeviceIndexBounds((const uint32_t *)state->storage[slot], first, count,
-                              &index->rangeMinimum, &index->rangeMaximum);
-            index->firstIndex = first;
-            index->indexCount = count;
-        }
-        minimum = index->rangeMinimum;
-        maximum = index->rangeMaximum;
+        DeviceIndexBounds((const uint32_t *)state->storage[slot], first, count,
+                          &index->rangeMinimum, &index->rangeMaximum);
+        index->firstIndex = first;
+        index->indexCount = count;
     }
-    return (int64_t)minimum + vertexOffset >= 0 && (int64_t)maximum + vertexOffset < vertexCount;
+    return (int64_t)index->rangeMinimum + vertexOffset >= 0 &&
+           (int64_t)index->rangeMaximum + vertexOffset < vertexCount;
 }
 
 static uint32_t DeviceCreateInternal(const LaiueModuleHostV1 *host,
@@ -444,7 +451,7 @@ static uint32_t DeviceCreateInternal(const LaiueModuleHostV1 *host,
     LaiueGraphicsDeviceState *state =
         (LaiueGraphicsDeviceState *)(host != NULL && host->allocate != NULL
                                          ? host->allocate(host->context, sizeof(*state))
-                                         : PlatformAllocate(sizeof(*state), true));
+                                         : PlatformAllocate(sizeof(*state), false));
     if (state == NULL)
         return 0u;
     memset(state, 0, sizeof(*state));
@@ -673,8 +680,9 @@ static uint32_t DeviceCreateTexture(LaiueGraphicsDeviceV1 *device,
         *outTexture = 0u;
         return 0u;
     }
-    state->textures[index] = *description;
-    state->textures[index].structSize = sizeof(state->textures[index]);
+    state->descriptors[index].texture.width = description->extent.width;
+    state->descriptors[index].texture.height = description->extent.height;
+    state->descriptors[index].texture.mipLevels = description->mipLevels;
     state->backendResources[index] = backendTexture;
     return 1u;
 }
@@ -702,8 +710,6 @@ static uint32_t DeviceCreateSampler(LaiueGraphicsDeviceV1 *device,
         *outSampler = 0u;
         return 0u;
     }
-    state->samplers[index] = *description;
-    state->samplers[index].structSize = sizeof(state->samplers[index]);
     state->backendResources[index] = backendSampler;
     return 1u;
 }
@@ -716,16 +722,16 @@ static uint32_t DeviceCreatePipeline(LaiueGraphicsDeviceV1 *device,
     if (outPipeline == NULL)
         return 0u;
     *outPipeline = 0u;
-    if (state == NULL || description == NULL ||
-        description->structSize < sizeof(*description) || !DevicePipelineIsValid(description))
+    if (state == NULL || description == NULL || description->structSize < sizeof(*description) ||
+        description->topology > LAIUE_GRAPHICS_TOPOLOGY_POINTS)
         return 0u;
-    if (!DevicePipelineHandlesAreLive(state, description))
+    const DevicePipelineShaders shaders = {description->vertexShader, description->fragmentShader};
+    if (!DevicePipelineHandlesAreLive(state, &shaders))
         return 0u;
     if (!DeviceAllocateHandle(state, DEVICE_HANDLE_PIPELINE, 0u, outPipeline))
         return 0u;
     const uint32_t index = DeviceHandleSlot(*outPipeline) - 1u;
-    state->pipelines[index] = *description;
-    state->pipelines[index].structSize = sizeof(state->pipelines[index]);
+    state->descriptors[index].pipeline = shaders;
     if (description->vertexShader != 0u)
         ++state->shaderRefCounts[DeviceHandleSlot(description->vertexShader) - 1u];
     if (description->fragmentShader != 0u)
@@ -859,11 +865,11 @@ static uint32_t DeviceUploadTexture(LaiueGraphicsDeviceV1 *device,
         return 0u;
 
     const uint32_t index = DeviceHandleSlot(upload->texture) - 1u;
-    const LaiueGraphicsTextureDescV1 *description = &state->textures[index];
-    if (upload->mipLevel >= description->mipLevels)
+    const DeviceDescriptor *slot = &state->descriptors[index];
+    if (upload->mipLevel >= slot->texture.mipLevels)
         return 0u;
-    const uint32_t shiftedWidth = description->extent.width >> upload->mipLevel;
-    const uint32_t shiftedHeight = description->extent.height >> upload->mipLevel;
+    const uint32_t shiftedWidth = slot->texture.width >> upload->mipLevel;
+    const uint32_t shiftedHeight = slot->texture.height >> upload->mipLevel;
     const uint32_t mipWidth = shiftedWidth == 0u ? 1u : shiftedWidth;
     const uint32_t mipHeight = shiftedHeight == 0u ? 1u : shiftedHeight;
     const uint64_t tightRowPitch = (uint64_t)mipWidth * 4u;
@@ -944,10 +950,9 @@ static void DeviceReleaseSlot(LaiueGraphicsDeviceState *state, uint32_t index)
     state->releasePending[index] = 0u;
     if (kind == DEVICE_HANDLE_PIPELINE)
     {
-        const LaiueGraphicsHandle vertexShader = state->pipelines[index].vertexShader;
-        const LaiueGraphicsHandle fragmentShader = state->pipelines[index].fragmentShader;
-        DeviceReleaseShaderReference(state, vertexShader);
-        DeviceReleaseShaderReference(state, fragmentShader);
+        const DevicePipelineShaders *pipeline = &state->descriptors[index].pipeline;
+        DeviceReleaseShaderReference(state, pipeline->vertexShader);
+        DeviceReleaseShaderReference(state, pipeline->fragmentShader);
     }
     if (state->meshes[index] != NULL)
         RendererDestroyMesh(state->renderer, state->meshes[index]);
@@ -976,9 +981,6 @@ static void DeviceReleaseSlot(LaiueGraphicsDeviceState *state, uint32_t index)
     state->freeSlots[state->freeCount++] = (uint16_t)index;
     state->sizes[index] = 0u;
     state->usageFlags[index] = 0u;
-    memset(&state->textures[index], 0, sizeof(state->textures[index]));
-    memset(&state->samplers[index], 0, sizeof(state->samplers[index]));
-    memset(&state->pipelines[index], 0, sizeof(state->pipelines[index]));
     if (kind != DEVICE_HANDLE_SHADER)
         state->shaderRefCounts[index] = 0u;
     state->shaderStages[index] = 0u;
@@ -1039,42 +1041,26 @@ static bool DeviceValidateDraw(const LaiueGraphicsDeviceState *state,
                                LaiueGraphicsHandle texture,
                                LaiueGraphicsHandle sampler)
 {
-    return state != NULL &&
-           (pipeline == 0u ||
+    if (state == NULL ||
+        (vertexBuffer != 0u && !DeviceHandleIsLive(state, vertexBuffer, DEVICE_HANDLE_BUFFER)) ||
+        (indexBuffer != 0u && !DeviceHandleIsLive(state, indexBuffer, DEVICE_HANDLE_BUFFER)))
+        return false;
+    if ((pipeline | texture | sampler) == 0u)
+        return true;
+    return (pipeline == 0u ||
             (DeviceHandleIsLive(state, pipeline, DEVICE_HANDLE_PIPELINE) &&
              DevicePipelineHandlesAreLive(
-                 state, &state->pipelines[DeviceHandleSlot(pipeline) - 1u]))) &&
-           (vertexBuffer == 0u || DeviceHandleIsLive(state, vertexBuffer, DEVICE_HANDLE_BUFFER)) &&
-           (indexBuffer == 0u || DeviceHandleIsLive(state, indexBuffer, DEVICE_HANDLE_BUFFER)) &&
+                 state, &state->descriptors[DeviceHandleSlot(pipeline) - 1u].pipeline))) &&
            DeviceOptionalBindingsAreLive(state, texture, sampler);
 }
 
-static bool DeviceDrawMesh(const LaiueGraphicsDeviceState *state,
-                           LaiueGraphicsHandle vertexBuffer,
-                           const float origin[3], float scale,
-                           uint32_t firstVertex, uint32_t vertexCount,
-                           const RendererTexture *texture,
-                           const RendererSampler *sampler)
+static void DeviceDrawPulledMesh(const LaiueGraphicsDeviceState *state, uint32_t index,
+                                 const float origin[3], float scale)
 {
-    if (state == NULL || vertexBuffer == 0u)
-        return true;
-    const uint32_t index = DeviceHandleSlot(vertexBuffer) - 1u;
-    if (index >= DEVICE_HANDLE_CAPACITY || state->meshes[index] == NULL)
-        return true;
-    if (DeviceBufferIsGeneric(state, index))
-    {
-        const uint32_t available = state->vertexCounts[index];
-        if (firstVertex > available ||
-            (vertexCount != UINT32_MAX &&
-             vertexCount > available - firstVertex))
-            return false;
-        RendererDrawGenericMeshRangeBound(
-            state->renderer, state->meshes[index], origin,
-            scale == 0.0f ? 1.0f : scale, firstVertex, vertexCount, texture, sampler);
-        return true;
-    }
-    if ((state->usageFlags[index] & LAIUE_GRAPHICS_BUFFER_USAGE_VERTEX_PULLING) == 0u)
-        return true;
+    /* A zero vertex handle maps to UINT32_MAX and draws nothing. */
+    if (index >= DEVICE_HANDLE_CAPACITY || state->meshes[index] == NULL ||
+        (state->usageFlags[index] & LAIUE_GRAPHICS_BUFFER_USAGE_VERTEX_PULLING) == 0u)
+        return;
     if (scale == 0.0f || scale == 1.0f)
     {
         const float zeroOrigin[3] = {0.0f, 0.0f, 0.0f};
@@ -1092,13 +1078,11 @@ static bool DeviceDrawMesh(const LaiueGraphicsDeviceState *state,
         instance.rotation[3] = 1.0f;
         RendererDrawMeshInstances(state->renderer, state->meshes[index], &instance, 1u);
     }
-    return true;
 }
 
 /* DeviceValidateDraw checked the lifetime of every nonzero handle for this
  * synchronous submission. Generic geometry also requires a vertex buffer. */
-static bool DeviceDrawValidatedGeometry(LaiueGraphicsDeviceState *state,
-                                        LaiueGraphicsHandle vertexBuffer,
+static bool DeviceDrawValidatedGeometry(LaiueGraphicsDeviceState *state, uint32_t vertexSlot,
                                         LaiueGraphicsHandle indexBuffer, uint32_t first,
                                         uint32_t count, int32_t vertexOffset, const float origin[3],
                                         const float *scale, const RendererTexture *texture,
@@ -1106,11 +1090,7 @@ static bool DeviceDrawValidatedGeometry(LaiueGraphicsDeviceState *state,
                                         const LaiueGraphicsInstanceV2 *instances,
                                         uint32_t instanceCount)
 {
-    if (vertexBuffer == 0u)
-        return false;
-    const uint32_t vertexSlot = DeviceHandleSlot(vertexBuffer) - 1u;
-    if (!DeviceBufferIsGeneric(state, vertexSlot) || state->meshes[vertexSlot] == NULL ||
-        (scale != NULL && !DeviceFloatIsFinite(scale)))
+    if (state->meshes[vertexSlot] == NULL || (scale != NULL && !DeviceFloatIsFinite(scale)))
         return false;
     RendererGeometryDraw draw = {.structSize = sizeof(draw),
                                  .mesh = state->meshes[vertexSlot],
@@ -1170,18 +1150,19 @@ static uint32_t DeviceSubmit(LaiueGraphicsDeviceV1 *device,
         if (!DeviceValidateDraw(state, item->pipeline, item->vertexBuffer,
                                 item->indexBuffer, 0u, 0u))
             return 0u;
-        if (item->vertexBuffer != 0u &&
-            DeviceBufferIsGeneric(state, DeviceHandleSlot(item->vertexBuffer) - 1u))
+        const uint32_t vertexSlot = DeviceHandleSlot(item->vertexBuffer) - 1u;
+        if (item->vertexBuffer != 0u && DeviceBufferIsGeneric(state, vertexSlot))
         {
-            if (!DeviceDrawValidatedGeometry(
-                    state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
-                    item->indexBuffer != 0u ? item->indexCount : UINT32_MAX, item->vertexOffset,
-                    NULL, NULL, NULL, NULL, NULL, 0u))
+            if (!DeviceDrawValidatedGeometry(state, vertexSlot, item->indexBuffer, item->firstIndex,
+                                             item->indexBuffer != 0u ? item->indexCount
+                                                                     : UINT32_MAX,
+                                             item->vertexOffset, NULL, NULL, NULL, NULL, NULL, 0u))
                 return 0u;
         }
-        else if (item->indexBuffer != 0u ||
-                 !DeviceDrawMesh(state, item->vertexBuffer, NULL, 1.0f, 0u, UINT32_MAX, NULL, NULL))
+        else if (item->indexBuffer != 0u)
             return 0u;
+        else
+            DeviceDrawPulledMesh(state, vertexSlot, NULL, 1.0f);
     }
     state->submittedItems += itemCount;
     return 1u;
@@ -1424,20 +1405,19 @@ static uint32_t DeviceV2Submit(LaiueGraphicsDeviceV2 *device,
             if (samplerResource == NULL)
                 return 0u;
         }
-        if (item->vertexBuffer != 0u &&
-            DeviceBufferIsGeneric(state, DeviceHandleSlot(item->vertexBuffer) - 1u))
+        const uint32_t vertexSlot = DeviceHandleSlot(item->vertexBuffer) - 1u;
+        if (item->vertexBuffer != 0u && DeviceBufferIsGeneric(state, vertexSlot))
         {
-            if (!DeviceDrawValidatedGeometry(state, item->vertexBuffer, item->indexBuffer,
-                                             item->firstIndex, item->indexCount, item->vertexOffset,
+            if (!DeviceDrawValidatedGeometry(state, vertexSlot, item->indexBuffer, item->firstIndex,
+                                             item->indexCount, item->vertexOffset,
                                              item->originRelative, &item->scale, textureResource,
                                              samplerResource, NULL, 0u))
                 return 0u;
         }
-        else if (item->indexBuffer != 0u ||
-                 !DeviceDrawMesh(state, item->vertexBuffer, item->originRelative,
-                                 item->scale == 0.0f ? 1.0f : item->scale, 0u, UINT32_MAX,
-                                 textureResource, samplerResource))
+        else if (item->indexBuffer != 0u)
             return 0u;
+        else
+            DeviceDrawPulledMesh(state, vertexSlot, item->originRelative, item->scale);
     }
     state->submittedItems += itemCount;
     return 1u;
@@ -1528,6 +1508,9 @@ static uint32_t DeviceV2SubmitInstances(LaiueGraphicsDeviceV2 *device,
     if (!DeviceValidateDraw(state, item->pipeline, item->vertexBuffer, item->indexBuffer, texture,
                             sampler))
         return 0u;
+    const uint32_t vertexSlot = DeviceHandleSlot(item->vertexBuffer) - 1u;
+    if (item->vertexBuffer == 0u || !DeviceBufferIsGeneric(state, vertexSlot))
+        return 0u;
     for (uint32_t index = 0u; index < instanceCount; ++index)
         if (!DeviceInstanceValid(&instances[index]))
             return 0u;
@@ -1540,7 +1523,7 @@ static uint32_t DeviceV2SubmitInstances(LaiueGraphicsDeviceV2 *device,
             ? NULL
             : (const RendererSampler *)state->backendResources[DeviceHandleSlot(sampler) - 1u];
     if ((texture != 0u && textureResource == NULL) || (sampler != 0u && samplerResource == NULL) ||
-        !DeviceDrawValidatedGeometry(state, item->vertexBuffer, item->indexBuffer, item->firstIndex,
+        !DeviceDrawValidatedGeometry(state, vertexSlot, item->indexBuffer, item->firstIndex,
                                      item->indexCount, item->vertexOffset, item->originRelative,
                                      &item->scale, textureResource, samplerResource, instances,
                                      instanceCount))

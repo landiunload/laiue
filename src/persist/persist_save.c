@@ -72,11 +72,13 @@ static uint64_t SectionInputSize(const PersistSection *section)
     switch (section->kind)
     {
     case PERSIST_SECTION_BORROWED:
-        return section->borrowedSize;
+        return section->borrowed.size;
     case PERSIST_SECTION_COPIED:
-        return PersistReaderEntry(section->source, section->sourceIndex)->storedSize;
-    default:
+        return PersistReaderEntry(section->source.reader, section->source.index)->storedSize;
+    case PERSIST_SECTION_OWNED:
         return section->chunks.size;
+    default:
+        return 0u; /* Pending producer. */
     }
 }
 
@@ -93,8 +95,8 @@ static const uint8_t *SectionBlock(const PersistSection *section, uint64_t block
     *outLength = size - offset < LAIUE_PERSIST_LZ_BLOCK_SIZE ? (uint32_t)(size - offset)
                                                              : LAIUE_PERSIST_LZ_BLOCK_SIZE;
     if (section->kind == PERSIST_SECTION_BORROWED)
-        return section->borrowed + offset;
-    return section->chunks.chunks[blockIndex];
+        return section->borrowed.bytes + offset;
+    return PersistChunkAt(&section->chunks, blockIndex);
 }
 
 static void CompressRange(void *context, uint32_t begin, uint32_t end)
@@ -191,7 +193,7 @@ static LaiuePersistStatus WriteGenerated(SaveState *state, uint32_t position, Pe
 static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *section,
                                       PersistEntry *entry)
 {
-    const PersistEntry *source = PersistReaderEntry(section->source, section->sourceIndex);
+    const PersistEntry *source = PersistReaderEntry(section->source.reader, section->source.index);
     entry->rawSize = source->rawSize;
     entry->codec = source->codec;
     entry->rawCrc = source->rawCrc;
@@ -204,7 +206,7 @@ static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *se
         uint64_t part = source->storedSize - offset;
         if (part > PERSIST_IO_CHUNK)
             part = PERSIST_IO_CHUNK;
-        LaiuePersistStatus status = PersistReaderReadStored(section->source, source, offset,
+        LaiuePersistStatus status = PersistReaderReadStored(section->source.reader, source, offset,
                                                             state->copyBuffer, (uint32_t)part);
         if (status != LAIUE_PERSIST_OK)
             return status;
@@ -336,17 +338,22 @@ static LaiuePersistStatus ProduceSections(SaveState *state)
     for (uint32_t index = 0u; index < document->count; ++index)
     {
         PersistSection *section = &document->sections[index];
-        if (section->kind != PERSIST_SECTION_PRODUCED || section->chunks.count != 0u)
+        if (section->kind != PERSIST_SECTION_PRODUCED)
             continue;
         if (Cancelled(state))
             return LAIUE_PERSIST_CANCELLED;
         LaiuePersistSectionWriter writer;
-        PersistWriterInit(&writer, &section->chunks);
-        const bool produced = section->producer(section->producerContext, &writer);
-        if (!produced)
-            return LAIUE_PERSIST_PRODUCER_FAILED;
-        if (writer.status != LAIUE_PERSIST_OK)
-            return writer.status;
+        PersistChunks pending = {0};
+        PersistWriterInit(&writer, &pending);
+        const bool produced = section->producer.run(section->producer.context, &writer);
+        if (!produced || writer.status != LAIUE_PERSIST_OK)
+        {
+            PersistChunksRelease(&pending);
+            return produced ? writer.status : LAIUE_PERSIST_PRODUCER_FAILED;
+        }
+        /* Готовую секцию сохраняем в документе, даже если она пустая. */
+        section->chunks = pending;
+        section->kind = PERSIST_SECTION_OWNED;
         AddBytesTotal(state, section->chunks.size);
     }
     return LAIUE_PERSIST_OK;
@@ -355,9 +362,9 @@ static LaiuePersistStatus ProduceSections(SaveState *state)
 LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePersistSaveDesc *desc,
                                   PersistProgressCounters *progress)
 {
-    if (document == NULL || desc == NULL || desc->structSize < sizeof(*desc) ||
+    if (!PersistCanEdit(document) || desc == NULL || desc->structSize < sizeof(*desc) ||
         desc->path == NULL || desc->backupCount > LAIUE_PERSIST_MAXIMUM_BACKUPS ||
-        desc->codec > LAIUE_PERSIST_CODEC_LZ || document->writer.open)
+        desc->codec > LAIUE_PERSIST_CODEC_LZ)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     if (desc->executor != NULL && desc->executor->structSize < sizeof(LaiueTaskExecutor))
         return LAIUE_PERSIST_INVALID_ARGUMENT;
@@ -391,6 +398,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
         AddBytesTotal(&state, known);
     }
 
+    document->saving = true;
     LaiuePersistStatus status = ProduceSections(&state);
     if (status != LAIUE_PERSIST_OK)
         goto cleanup;
@@ -478,6 +486,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
         (void)PlatformFileDeleteUtf8(temporary);
 
 cleanup:
+    document->saving = false;
     PlatformFree(paths);
     PlatformFree(state.order);
     PlatformFree(state.directory);

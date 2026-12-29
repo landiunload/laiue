@@ -211,7 +211,10 @@ typedef struct LaiuePersistLoadDesc
 } LaiuePersistLoadDesc;
 
 /* ---- Документ ---------------------------------------------------------
- * Документ принадлежит одному потоку. Он не читает файлов и не делает I/O. */
+ * Документ принадлежит одному потоку. Он не читает файлов и не делает I/O.
+ * До завершения сохранения нельзя изменять, передавать или уничтожать тот
+ * же документ из callback. Повторный вход отклоняется без передачи владения,
+ * DocumentDestroy во время сохранения ничего не делает. */
 
 LAIUE_PERSIST_API LaiuePersistStatus LaiuePersistDocumentCreate(
     const LaiuePersistDocumentDesc *desc, LaiuePersistDocument **outDocument);
@@ -226,7 +229,10 @@ LAIUE_PERSIST_API LaiuePersistStatus LaiuePersistDocumentBeginSection(
 LAIUE_PERSIST_API LaiuePersistStatus
 LaiuePersistDocumentAddBorrowed(LaiuePersistDocument *document, const LaiuePersistSectionDesc *desc,
                                 const void *bytes, uint64_t size);
-/* Секция, которую producer построит уже на потоке сохранения. */
+/* На потоке сохранения producer строит секцию. Документ сохраняет готовую
+ * секцию, в том числе пустую. Если producer вернул false или
+ * LaiuePersistSectionWrite сообщил об ошибке, документ отбрасывает частичный
+ * результат и при повторном сохранении снова вызывает producer для этой секции. */
 LAIUE_PERSIST_API LaiuePersistStatus
 LaiuePersistDocumentAddProduced(LaiuePersistDocument *document, const LaiuePersistSectionDesc *desc,
                                 LaiuePersistProducerFn producer, void *context);
@@ -476,7 +482,9 @@ static inline bool LaiuePersistCursorFinished(const LaiuePersistCursor *cursor)
 
 /* ---- Сохранение ---------------------------------------------------------- */
 
-/* Синхронно на вызывающем потоке. Документ после вызова можно уничтожить. */
+/* Синхронно на вызывающем потоке. Документ можно уничтожить или сохранить
+ * повторно. Для повтора нужны заимствованные данные, открытые источники
+ * копируемых секций и контексты оставшихся вызовов producer. */
 LAIUE_PERSIST_API LaiuePersistStatus LaiuePersistSave(LaiuePersistDocument *document,
                                                       const LaiuePersistSaveDesc *desc);
 /* В фоне: документ переходит заданию и уничтожается им, в том числе при

@@ -124,7 +124,7 @@ LaiuePersistStatus LaiuePersistSaveStart(LaiuePersistDocument *document,
 {
     if (outJob != NULL)
         *outJob = NULL;
-    if (document == NULL)
+    if (document == NULL || document->saving)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     if (desc == NULL || outJob == NULL || desc->structSize < sizeof(*desc) || desc->path == NULL ||
         document->writer.open ||
