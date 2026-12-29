@@ -1,9 +1,9 @@
 /* Sum the time to submit each batch and the time until every result has
  * been collected. Pool lifetime, warmup, input generation and comparison
  * are outside both timers. The direct loop has no submission phase. */
+#include "benchmark_csv.h"
 #include "platform/system.h"
 #include "task/task_queue.h"
-#include "test_runtime.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,20 +31,6 @@ static void Require(bool ok, const char *reason)
         LaiueTestRuntimeWrite("\n");
         LaiueTestRuntimeExit(1);
     }
-}
-
-static void Number(uint64_t value)
-{
-    char text[22];
-    uint32_t i = sizeof(text) - 1u;
-    text[i] = '\0';
-    do
-    {
-        text[--i] = (char)('0' + value % 10u);
-        value /= 10u;
-    } while (value);
-    text[--i] = ',';
-    LaiueTestRuntimeWrite(text + i);
 }
 
 /* Independent integer recurrences, with no locks or shared output cells. */
@@ -127,14 +113,14 @@ static void Measure(uint32_t workers, uint32_t work, uint32_t batches, bool trac
         LaiueTestRuntimeWrite("task_queue,tracked");
     else
         LaiueTestRuntimeWrite(workers ? "task_queue,async" : "task_queue,direct");
-    Number(workers);
-    Number(work);
-    Number(BATCH);
-    Number(batches);
-    Number(BATCH * batches);
-    Number(submission);
-    Number(total);
-    Number(checksum);
+    BenchmarkColumn(workers);
+    BenchmarkColumn(work);
+    BenchmarkColumn(BATCH);
+    BenchmarkColumn(batches);
+    BenchmarkColumn((uint64_t)BATCH * batches);
+    BenchmarkColumn(submission);
+    BenchmarkColumn(total);
+    BenchmarkColumn(checksum);
     LaiueTestRuntimeWrite("\n");
 }
 

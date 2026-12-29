@@ -69,6 +69,14 @@ static void Take(LaiueTaskQueue *queue, uint64_t ticket, uint32_t expected)
     CHECK(LaiueTaskQueueTake(queue, ticket, &result) == LAIUE_TASK_QUEUE_INVALID);
 }
 
+static void RejectTicket(LaiueTaskQueue *queue, uint64_t ticket)
+{
+    uint32_t result = 123u;
+    CHECK(LaiueTaskQueueTake(queue, ticket, &result) == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(result == 123u);
+    CHECK(LaiueTaskQueueCancel(queue, ticket) == LAIUE_TASK_QUEUE_INVALID);
+}
+
 static void Arguments(void)
 {
     CHECK(!LaiueTaskQueueCreate(0u, 1u));
@@ -88,15 +96,13 @@ static void Arguments(void)
     CHECK(queue);
     CHECK(LaiueTaskQueueSubmit(queue, NULL, NULL, &ticket) == LAIUE_TASK_QUEUE_INVALID);
     CHECK(LaiueTaskQueueSubmit(queue, Constant, NULL, NULL) == LAIUE_TASK_QUEUE_INVALID);
-    CHECK(LaiueTaskQueueTake(queue, 0u, &result) == LAIUE_TASK_QUEUE_INVALID);
-    CHECK(LaiueTaskQueueCancel(queue, 0u) == LAIUE_TASK_QUEUE_INVALID);
+    RejectTicket(queue, 0u);
     ticket = Submit(queue, Constant, NULL);
     CHECK(LaiueTaskQueueTake(queue, ticket, NULL) == LAIUE_TASK_QUEUE_INVALID);
     Take(queue, ticket, UINT32_MAX);
     uint64_t next = Submit(queue, Constant, NULL);
     CHECK(next != ticket);
-    CHECK(LaiueTaskQueueCancel(queue, ticket) == LAIUE_TASK_QUEUE_INVALID);
-    CHECK(LaiueTaskQueueTake(queue, ticket, &result) == LAIUE_TASK_QUEUE_INVALID);
+    RejectTicket(queue, ticket);
     Take(queue, next, UINT32_MAX);
     LaiueTaskQueueDestroy(queue);
 }
@@ -109,10 +115,21 @@ static void Fifo(void)
     uint32_t order = 0u;
     const uint64_t running = Submit(queue, Park, &gate);
     Await(&gate.entered, 1u);
+    for (uint64_t candidate = 1u; candidate <= 4u; ++candidate)
+        if (candidate != running)
+            RejectTicket(queue, candidate);
+
+    /* Recycle a cancelled task while there is still spare capacity. */
+    const uint64_t retired = Submit(queue, Count, &order);
+    CHECK(LaiueTaskQueueCancel(queue, retired) == LAIUE_TASK_QUEUE_OK);
+    uint32_t result = 123u;
+    CHECK(LaiueTaskQueueTake(queue, retired, &result) == LAIUE_TASK_QUEUE_CANCELLED);
+    RejectTicket(queue, retired);
     const uint64_t first = Submit(queue, Count, &order);
+    CHECK(first != retired);
+    RejectTicket(queue, retired);
     const uint64_t cancelled = Submit(queue, Count, &order);
     const uint64_t second = Submit(queue, Count, &order);
-    uint32_t result = 123u;
     uint64_t extra = 0u;
     CHECK(LaiueTaskQueueCancel(queue, running) == LAIUE_TASK_QUEUE_BUSY);
     CHECK(LaiueTaskQueueTake(queue, second, &result) == LAIUE_TASK_QUEUE_PENDING);
@@ -125,8 +142,8 @@ static void Fifo(void)
 
     /* Reusing the middle slot must put the new task at the tail. */
     const uint64_t third = Submit(queue, Count, &order);
-    CHECK(third != cancelled && LaiueTaskQueueCancel(queue, cancelled) == LAIUE_TASK_QUEUE_INVALID);
-    CHECK(LaiueTaskQueueTake(queue, cancelled, &result) == LAIUE_TASK_QUEUE_INVALID);
+    CHECK(third != cancelled);
+    RejectTicket(queue, cancelled);
     LaiueTaskQueueStop(queue);
     LaiueTaskQueueStop(queue);
     PlatformAtomicStoreU32Release(&gate.release, 1u);

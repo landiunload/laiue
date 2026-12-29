@@ -1,4 +1,5 @@
 #include "latency/latency.h"
+#include "math/byte_ranges.h"
 #include "math/sample_statistics.h"
 
 #include <stdbool.h>
@@ -6,18 +7,11 @@
 
 _Static_assert(LAIUE_LATENCY_MAXIMUM_SAMPLES <= SAMPLE_STATISTICS_LIMIT, "sample window too large");
 
-static bool Overlap(const void *a, size_t aBytes, const void *b, size_t bBytes)
-{
-    const uintptr_t x = (uintptr_t)a;
-    const uintptr_t y = (uintptr_t)b;
-    return x <= y ? y - x < aBytes : x - y < bBytes;
-}
-
 uint32_t LaiueLatencyInit(LaiueLatencyWindowV1 *window, uint64_t *samples, uint32_t capacity)
 {
     if (!window || window->structSize < sizeof(*window) || !samples || capacity == 0u ||
         capacity > LAIUE_LATENCY_MAXIMUM_SAMPLES ||
-        Overlap(window, window->structSize, samples, capacity * sizeof(*samples)))
+        ByteRangesOverlap(window, window->structSize, samples, capacity * sizeof(*samples)))
         return 0u;
     *window = (LaiueLatencyWindowV1){
         .structSize = window->structSize,
@@ -48,8 +42,8 @@ uint32_t LaiueLatencySubmit(LaiueLatencyWindowV1 *window, uint64_t nanoseconds)
 
 static bool OverlapsWindow(const LaiueLatencyWindowV1 *window, const void *data, size_t bytes)
 {
-    return Overlap(data, bytes, window, window->structSize) ||
-           Overlap(data, bytes, window->samples, window->capacity * sizeof(uint64_t));
+    return ByteRangesOverlap(data, bytes, window, window->structSize) ||
+           ByteRangesOverlap(data, bytes, window->samples, window->capacity * sizeof(uint64_t));
 }
 
 uint32_t LaiueLatencySummarize(const LaiueLatencyWindowV1 *window, uint64_t budgetNanoseconds,
@@ -62,7 +56,7 @@ uint32_t LaiueLatencySummarize(const LaiueLatencyWindowV1 *window, uint64_t budg
     const uint32_t count = window->count;
     const size_t bytes = count * sizeof(*scratch);
     if (count && (!scratch || scratchCapacity < count || OverlapsWindow(window, scratch, bytes) ||
-                  Overlap(scratch, bytes, out, out->structSize)))
+                  ByteRangesOverlap(scratch, bytes, out, out->structSize)))
         return 0u;
 
     LaiueLatencySummaryV1 result = {.structSize = out->structSize, .count = count};

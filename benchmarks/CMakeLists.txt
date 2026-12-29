@@ -7,6 +7,11 @@ laiue_add_harness(laiue_application_benchmark ApplicationBenchmarkEntryPoint
 laiue_add_harness(laiue_uint128_benchmark UInt128BenchmarkEntryPoint
     uint128_benchmark.c LIBRARIES laiue_numeric)
 
+if(TARGET laiue_deadline)
+    laiue_add_harness(laiue_deadline_benchmark DeadlineBenchmarkEntryPoint
+        deadline_benchmark.c LIBRARIES laiue::deadline laiue::platform_support)
+endif()
+
 if(TARGET laiue_latency)
     laiue_add_harness(laiue_latency_benchmark LatencyBenchmarkEntryPoint
         latency_benchmark.c LIBRARIES laiue::latency laiue::platform_support)
@@ -41,6 +46,8 @@ laiue_add_harness(laiue_task_completion_benchmark TaskCompletionBenchmarkEntry t
     LIBRARIES laiue::task laiue::platform_support)
 laiue_add_harness(laiue_task_queue_benchmark TaskQueueBenchmarkEntry task_queue_benchmark.c
     LIBRARIES laiue::task laiue::platform_support)
+laiue_add_harness(laiue_task_queue_start_benchmark TaskQueueStartBenchmarkEntry
+    task_queue_start_benchmark.c LIBRARIES laiue::task laiue::platform_support)
 laiue_add_harness(laiue_task_pool_benchmark TaskPoolBenchmarkEntryPoint task_pool_benchmark.c
     LIBRARIES laiue::task)
 laiue_add_harness(laiue_navigation_benchmark NavigationBenchmarkEntryPoint navigation_benchmark.c

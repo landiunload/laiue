@@ -173,8 +173,14 @@ laiue_add_harness(laiue_keysym_test KeysymTestEntryPoint keysym_test.c
     "${laiue_src}/platform/keysym.c" INCLUDES "${laiue_src}" TEST laiue.platform.keysym)
 laiue_add_harness(laiue_task_queue_test TaskQueueTestEntry task_queue_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.queue TIMEOUT 40)
+laiue_add_harness(laiue_task_queue_start_test TaskQueueStartEntry task_queue_start_test.c
+    STATIC LIBRARIES laiue::platform_support TEST laiue.task.queue_start TIMEOUT 30)
 laiue_add_harness(laiue_task_pool_test TaskPoolTestEntryPoint task_pool_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.pool TIMEOUT 20)
+if(TARGET laiue_deadline)
+    laiue_add_harness(laiue_deadline_test DeadlineTestEntryPoint deadline_test.c
+        LIBRARIES laiue::deadline TEST laiue.deadline.queue)
+endif()
 
 # Persist.
 if(TARGET laiue_auth)

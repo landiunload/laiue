@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+_Static_assert(LAIUE_TASK_QUEUE_MAX_CAPACITY <= UINT16_MAX, "slot count must fit");
+
 typedef enum JobState
 {
     QUEUED,
@@ -41,6 +43,7 @@ struct LaiueTaskQueue
     uint32_t outstanding;
     bool stopped;
     bool completions;
+    uint16_t unused;
 };
 
 /* The queue, slots and worker handles share one allocation. */
@@ -144,9 +147,11 @@ static LaiueTaskQueue *Create(uint32_t workers, uint32_t capacity, bool completi
 
     const size_t size =
         sizeof(LaiueTaskQueue) + capacity * sizeof(QueueJob) + workers * sizeof(PlatformThread);
-    LaiueTaskQueue *queue = PlatformAllocate(size, true);
+    LaiueTaskQueue *queue = PlatformAllocate(size, false);
     if (!queue)
         return NULL;
+    *queue = (LaiueTaskQueue){
+        .capacity = capacity, .unused = (uint16_t)capacity, .completions = completions};
     if (!PlatformMutexInitialize(&queue->mutex))
     {
         PlatformFree(queue);
@@ -157,13 +162,6 @@ static LaiueTaskQueue *Create(uint32_t workers, uint32_t capacity, bool completi
         PlatformMutexDestroy(&queue->mutex);
         PlatformFree(queue);
         return NULL;
-    }
-    queue->completions = completions;
-    queue->capacity = capacity;
-    for (uint32_t i = 0u; i < capacity; ++i)
-    {
-        Slots(queue)[i].next = queue->available;
-        queue->available = &Slots(queue)[i];
     }
     while (queue->started < workers)
     {
@@ -192,7 +190,9 @@ LaiueTaskQueue *LaiueTaskQueueCreateWithCompletions(uint32_t workers, uint32_t c
 static QueueJob *Find(LaiueTaskQueue *queue, uint64_t ticket)
 {
     const uint32_t slot = (uint32_t)(ticket % LAIUE_TASK_QUEUE_MAX_CAPACITY);
-    if (!ticket || slot >= queue->capacity || Slots(queue)[slot].ticket != ticket)
+    /* Slots below unused have never been initialized. */
+    if (!ticket || slot < queue->unused || slot >= queue->capacity ||
+        Slots(queue)[slot].ticket != ticket)
         return NULL;
     return &Slots(queue)[slot];
 }
@@ -207,11 +207,14 @@ uint32_t LaiueTaskQueueSubmit(LaiueTaskQueue *queue, LaiueTaskFunction function,
     uint32_t status = LAIUE_TASK_QUEUE_OK;
     if (queue->stopped || queue->sequence == UINT64_MAX / LAIUE_TASK_QUEUE_MAX_CAPACITY)
         status = LAIUE_TASK_QUEUE_STOPPED;
-    else if (!job)
+    else if (!job && !queue->unused)
         status = LAIUE_TASK_QUEUE_FULL;
     else
     {
-        queue->available = job->next;
+        if (job)
+            queue->available = job->next;
+        else
+            job = &Slots(queue)[--queue->unused];
         const uint64_t id =
             ++queue->sequence * LAIUE_TASK_QUEUE_MAX_CAPACITY + (uint32_t)(job - Slots(queue));
         job->function = function;
