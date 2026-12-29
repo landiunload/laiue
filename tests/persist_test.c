@@ -492,6 +492,11 @@ static void TestOwnedBlocks(void)
         start = ends[i];
     }
     ExpectStatus(LaiuePersistSectionEnd(writer), LAIUE_PERSIST_OK, "finish multi-block section");
+    desc = Section("c", 1u);
+    ExpectStatus(LaiuePersistDocumentBeginSection(document, &desc, &writer), LAIUE_PERSIST_OK,
+                 "begin two-block section");
+    Expect(LaiuePersistSectionWrite(writer, bigData, block + 1u), "use both inline slots");
+    ExpectStatus(LaiuePersistSectionEnd(writer), LAIUE_PERSIST_OK, "finish two-block section");
     uint8_t *output = PlatformAllocate(BIG_SIZE, false);
     Expect(output != NULL, "allocate readback");
     const LaiuePersistCodec codecs[] = {LAIUE_PERSIST_CODEC_NONE, LAIUE_PERSIST_CODEC_LZ};
@@ -507,6 +512,10 @@ static void TestOwnedBlocks(void)
         ExpectStatus(LaiuePersistReaderRead(reader, 1u, output, BIG_SIZE), LAIUE_PERSIST_OK,
                      "read owned blocks");
         Expect(memcmp(output, bigData, BIG_SIZE) == 0, "all owned bytes survived growth");
+        memset(output, 0, block + 1u);
+        ExpectStatus(LaiuePersistReaderRead(reader, 2u, output, block + 1u), LAIUE_PERSIST_OK,
+                     "read two-block section");
+        Expect(memcmp(output, bigData, block + 1u) == 0, "both inline slots survived save");
         LaiuePersistClose(reader);
     }
     PlatformFree(output);

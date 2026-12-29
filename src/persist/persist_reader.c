@@ -460,7 +460,8 @@ static bool BlobFromChunks(PersistChunks *chunks, LaiuePersistBlob *blob)
         const uint64_t part = chunks->size - offset < LAIUE_PERSIST_LZ_BLOCK_SIZE
                                   ? chunks->size - offset
                                   : LAIUE_PERSIST_LZ_BLOCK_SIZE;
-        memcpy(data + offset, chunks->chunks[offset / LAIUE_PERSIST_LZ_BLOCK_SIZE], (size_t)part);
+        memcpy(data + offset, PersistChunkAt(chunks, offset / LAIUE_PERSIST_LZ_BLOCK_SIZE),
+               (size_t)part);
     }
     LaiuePersistBlobRelease(blob);
     blob->data = data;

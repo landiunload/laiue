@@ -150,9 +150,40 @@ void PersistChunksRelease(PersistChunks *chunks)
     if (chunks == NULL)
         return;
     for (uint32_t index = 0u; index < chunks->count; ++index)
-        PlatformFree(chunks->chunks[index]);
-    PlatformFree((void *)chunks->chunks);
+        PlatformFree(PersistChunkAt(chunks, index));
+    if (chunks->capacity)
+        PlatformFree((void *)chunks->table);
     memset(chunks, 0, sizeof(*chunks));
+}
+
+static uint8_t *AppendBlock(PersistChunks *chunks)
+{
+    if (chunks->count == (chunks->capacity ? chunks->capacity : 2u))
+    {
+        if (chunks->capacity > UINT32_MAX / 2u)
+            return NULL;
+        const uint32_t capacity = chunks->capacity ? chunks->capacity * 2u : 8u;
+#if SIZE_MAX <= UINT32_MAX
+        if (capacity > SIZE_MAX / sizeof(*chunks->table))
+            return NULL;
+#endif
+        uint8_t **grown =
+            (uint8_t **)PlatformReallocate(chunks->capacity ? (void *)chunks->table : NULL,
+                                           (size_t)capacity * sizeof(*grown), false);
+        if (!grown)
+            return NULL;
+        if (!chunks->capacity)
+            memcpy((void *)grown, (const void *)chunks->local, sizeof(chunks->local));
+        chunks->table = grown;
+        chunks->capacity = capacity;
+    }
+    uint8_t *chunk = PlatformAllocate(LAIUE_PERSIST_LZ_BLOCK_SIZE, false);
+    if (chunk)
+    {
+        uint8_t **slots = chunks->capacity ? chunks->table : chunks->local;
+        slots[chunks->count++] = chunk;
+    }
+    return chunk;
 }
 
 bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size)
@@ -161,29 +192,13 @@ bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size
     while (size != 0u)
     {
         const uint32_t used = (uint32_t)(chunks->size % LAIUE_PERSIST_LZ_BLOCK_SIZE);
-        if (used == 0u && chunks->size / LAIUE_PERSIST_LZ_BLOCK_SIZE == chunks->count)
-        {
-            if (chunks->count == chunks->capacity)
-            {
-                if (chunks->capacity > UINT32_MAX / 2u)
-                    return false;
-                const uint32_t capacity = chunks->capacity == 0u ? 8u : chunks->capacity * 2u;
-                uint8_t **grown = (uint8_t **)PlatformReallocate(
-                    (void *)chunks->chunks, (size_t)capacity * sizeof(uint8_t *), false);
-                if (grown == NULL)
-                    return false;
-                chunks->chunks = grown;
-                chunks->capacity = capacity;
-            }
-            uint8_t *chunk = PlatformAllocate(LAIUE_PERSIST_LZ_BLOCK_SIZE, false);
-            if (chunk == NULL)
-                return false;
-            chunks->chunks[chunks->count++] = chunk;
-        }
+        uint8_t *chunk = used ? PersistChunkAt(chunks, chunks->count - 1u) : AppendBlock(chunks);
+        if (!chunk)
+            return false;
         uint32_t part = LAIUE_PERSIST_LZ_BLOCK_SIZE - used;
         if (part > size)
             part = (uint32_t)size;
-        memcpy(chunks->chunks[chunks->size / LAIUE_PERSIST_LZ_BLOCK_SIZE] + used, source, part);
+        memcpy(chunk + used, source, part);
         source += part;
         size -= part;
         chunks->size += part;

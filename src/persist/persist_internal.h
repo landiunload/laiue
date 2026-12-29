@@ -82,11 +82,20 @@ typedef struct PersistEntry
 /* Данные секции кусками по размеру блока сжатия: блок — ровно кусок. */
 typedef struct PersistChunks
 {
-    uint8_t **chunks;
+    union
+    {
+        uint8_t *local[2];
+        uint8_t **table;
+    };
     uint32_t count;
-    uint32_t capacity;
+    uint32_t capacity; /* zero selects local */
     uint64_t size;
 } PersistChunks;
+
+static inline uint8_t *PersistChunkAt(const PersistChunks *chunks, uint64_t index)
+{
+    return chunks->capacity ? chunks->table[index] : chunks->local[index];
+}
 
 typedef enum PersistSectionKind
 {

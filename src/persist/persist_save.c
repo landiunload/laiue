@@ -96,7 +96,7 @@ static const uint8_t *SectionBlock(const PersistSection *section, uint64_t block
                                                              : LAIUE_PERSIST_LZ_BLOCK_SIZE;
     if (section->kind == PERSIST_SECTION_BORROWED)
         return section->borrowed.bytes + offset;
-    return section->chunks.chunks[blockIndex];
+    return PersistChunkAt(&section->chunks, blockIndex);
 }
 
 static void CompressRange(void *context, uint32_t begin, uint32_t end)
