@@ -175,7 +175,9 @@ AudioResult AudioStreamAllocateFile(AudioDevice *device, const char *path, bool 
     AudioStreamDescription description = {sizeof(description), file, PlatformFileSourceReadAt,
                                           PlatformFileSourceClose, file->window.sizeBytes};
     AudioResult result = AudioStreamAllocate(device, &description, worker, outStream);
-    if (result != AUDIO_RESULT_OK)
+    if (result == AUDIO_RESULT_OK)
+        (*outStream)->builtInFile = true;
+    else
         PlatformFileSourceClose(file);
     return result;
 }
@@ -225,6 +227,12 @@ bool AudioStreamPrepare(AudioStream *stream, uint32_t frame, bool looping, uint3
         PlatformAtomicStoreU32Release(&stream->result, AUDIO_RESULT_OK);
         *outEpoch = stream->epoch;
         PumpLocked(stream);
+    }
+    else
+    {
+        /* A failed MP3 replay may have reset or partially advanced the decoder.
+         * Drain published packets, but never append to the old timeline. */
+        PlatformAtomicStoreU32Release(&stream->result, AUDIO_RESULT_SOURCE_REJECTED);
     }
     PlatformMutexUnlock(&stream->decoderLock);
     return ok;
@@ -303,10 +311,9 @@ bool AudioStreamGetStats(const AudioStream *stream, AudioStreamStats *stats)
     if (packets > AUDIO_STREAM_PACKET_COUNT)
         packets = AUDIO_STREAM_PACKET_COUNT;
     stats->bufferedFrames = packets * AUDIO_STREAM_PACKET_FRAMES;
-    stats->memoryBytes = sizeof(*stream) + stream->info.scratchBytes +
-                         (stream->source.close == PlatformFileSourceClose
-                              ? sizeof(PlatformFileSource) + AUDIO_FILE_WINDOW_BYTES
-                              : 0u);
+    stats->memoryBytes =
+        sizeof(*stream) + stream->info.scratchBytes +
+        (stream->builtInFile ? sizeof(PlatformFileSource) + AUDIO_FILE_WINDOW_BYTES : 0u);
     stats->underruns = (uint64_t)PlatformAtomicLoadI64(&stream->underruns);
     stats->result = (AudioResult)PlatformAtomicLoadU32Acquire(&stream->result);
     return true;

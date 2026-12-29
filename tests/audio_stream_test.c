@@ -352,6 +352,52 @@ static uint64_t MemoryFor(Source *source)
     return stats.memoryBytes;
 }
 
+static void CheckFailedMp3Seek(void)
+{
+    AudioDevice *device = Device(44100u);
+    Source source = {.size = 417u * 32u, .mp3 = true};
+    AudioStream *stream = Stream(device, &source);
+    AudioVoice voice = AudioVoicePlayStream(device, stream, NULL);
+    Expect(voice != AUDIO_VOICE_NONE, "MP3 failure test play");
+    static float frames[2u * 1024u];
+    Render(device, frames, 1u);
+    const double target = 4096.25 / 44100.0;
+    AudioStreamStats stats = {.structSize = sizeof(stats)};
+    for (uint32_t attempt = 0u; attempt < 2u; ++attempt)
+    {
+        const double before = Position(device, voice);
+        source.failAtRead = source.readCalls + (attempt ? 3u : 1u);
+        Expect(!AudioVoiceSeek(device, voice, target) && source.readCalls == source.failAtRead &&
+                   Position(device, voice) == before,
+               "failed MP3 replay leaves the last published position intact");
+        Render(device, frames, 1024u);
+        Render(device, frames, 1024u);
+        Expect(source.readCalls == source.failAtRead,
+               "a failed seek must not refill the old queue from the reset MP3 decoder");
+        Expect(AudioStreamGetStats(stream, &stats) &&
+                   stats.result == AUDIO_RESULT_SOURCE_REJECTED &&
+                   AudioVoiceIsActive(device, voice),
+               "buffered packets survive a failed MP3 seek");
+        if (!attempt)
+        {
+            Expect(AudioVoiceSeek(device, voice, target), "retry after MP3 seek failure");
+            Render(device, frames, 1u);
+            Expect(Position(device, voice) == 4097.0 / 44100.0 &&
+                       AudioStreamGetStats(stream, &stats) && stats.result == AUDIO_RESULT_OK,
+                   "successful retry replaces the old packets and clears the error");
+        }
+    }
+    for (uint32_t i = 0u; i < 9u; ++i)
+        Render(device, frames, 1024u);
+    Expect(!AudioVoiceIsActive(device, voice) && source.readCalls == source.failAtRead,
+           "failed MP3 seek stops after draining the queue");
+    Expect(AudioVoicePlayStream(device, stream, NULL) != AUDIO_VOICE_NONE &&
+               AudioStreamGetStats(stream, &stats) && stats.result == AUDIO_RESULT_OK,
+           "replay restarts from a known decoder state");
+    AudioDeviceDestroy(device);
+    Expect(source.closes == 1u, "failed MP3 seek closes once");
+}
+
 static void CheckBoundedMemory(void)
 {
     Source shortWave, longWave;
@@ -699,6 +745,7 @@ LAIUE_TEST_ENTRY(AudioStreamTestEntryPoint)
     CheckWavePlayback();
     CheckPacketTail();
     CheckLoopAndLifecycle();
+    CheckFailedMp3Seek();
     CheckBoundedMemory();
     CheckWorker();
     CheckQueuePressure();

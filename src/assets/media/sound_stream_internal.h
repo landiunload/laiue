@@ -5,7 +5,7 @@
 
 /* Prepared metadata is private to the opener. Keep the source stable and
  * pass the plan unchanged. Start copies all needed state into separate,
- * pointer-aligned scratch and performs no reads. The plan may then expire. */
+ * aligned scratch and performs no reads. The plan may then expire. */
 typedef struct SoundStreamPlan
 {
     SoundReader reader;

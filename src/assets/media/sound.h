@@ -59,15 +59,14 @@ typedef struct SoundReader
 
 typedef struct SoundStream SoundStream;
 SoundStatus SoundStreamInspect(const SoundReader *reader, SoundInfo *outInfo);
-/* Scratch must be pointer-aligned and live for the duration of the stream.
- * Its initial contents do not matter. */
+/* Use storage aligned for SoundReader and double, as returned by malloc.
+ * Keep it alive for the stream's lifetime. Its initial contents do not matter. */
 SoundStatus SoundStreamInitialize(const SoundReader *reader, void *scratch, uint32_t scratchBytes,
                                   SoundStream **outStream);
 SoundStatus SoundStreamRead(SoundStream *stream, int16_t *samples, uint32_t frameCapacity,
                             uint32_t *outFrames);
-/* Exact seek; MP3 restores its reservoir/filter history from the beginning.
- * Time is linear in
- * the target position, memory is independent of it. */
+/* Exact seek. MP3 restores its history from the beginning in linear time
+ * and constant space. After a read error, seek successfully before reading. */
 SoundStatus SoundStreamSeek(SoundStream *stream, uint32_t frame);
 
 SoundFormat SoundProbe(const void *bytes, uint32_t sizeBytes);
