@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "platform/executable_windows.h"
 
 #include <string.h>
 
@@ -32,16 +33,6 @@ struct PlatformWorkerSession
     bool active;
 };
 
-static bool AbsoluteExecutable(const wchar_t *path)
-{
-    if (path == NULL)
-        return false;
-    if ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z'))
-        return path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
-    return path[0] == L'\\' && path[1] == L'\\' && path[2] != L'\0' && path[2] != L'.' &&
-           path[2] != L'?';
-}
-
 static uint32_t LaunchWorker(const wchar_t *executable, HANDLE *handles, size_t count,
                              PROCESS_INFORMATION *process)
 {
@@ -65,34 +56,18 @@ static uint32_t LaunchWorker(const wchar_t *executable, HANDLE *handles, size_t 
     }
     command[index] = L'\0';
 
-    SIZE_T bytes = 0u;
-    InitializeProcThreadAttributeList(NULL, 1u, 0u, &bytes);
-    if (bytes == 0u)
-        return PLATFORM_WORKER_IO_ERROR;
     STARTUPINFOEXW startup = {0};
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
     startup.StartupInfo.wShowWindow = SW_HIDE;
-    startup.lpAttributeList = PlatformAllocate(bytes, false);
-    if (startup.lpAttributeList == NULL)
+    startup.lpAttributeList = ExecutableHandles(handles, count);
+    if (!startup.lpAttributeList)
         return PLATFORM_WORKER_IO_ERROR;
-    uint32_t status = PLATFORM_WORKER_IO_ERROR;
-    if (InitializeProcThreadAttributeList(startup.lpAttributeList, 1u, 0u, &bytes))
-    {
-        if (UpdateProcThreadAttribute(startup.lpAttributeList, 0u,
-                                      PROC_THREAD_ATTRIBUTE_HANDLE_LIST, (void *)handles,
-                                      count * sizeof(*handles), NULL, NULL))
-        {
-            const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
-            status = CreateProcessW(executable, command, NULL, NULL, TRUE, flags, NULL, NULL,
-                                    &startup.StartupInfo, process)
-                         ? PLATFORM_WORKER_OK
-                         : PLATFORM_WORKER_LAUNCH_FAILED;
-        }
-        DeleteProcThreadAttributeList(startup.lpAttributeList);
-    }
-    PlatformFree(startup.lpAttributeList);
-    return status;
+    const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    const BOOL created = CreateProcessW(executable, command, NULL, NULL, TRUE, flags, NULL, NULL,
+                                        &startup.StartupInfo, process);
+    ReleaseExecutableHandles(startup.lpAttributeList);
+    return created ? PLATFORM_WORKER_OK : PLATFORM_WORKER_LAUNCH_FAILED;
 }
 
 static uint32_t WaitForWorker(HANDLE process, uint32_t timeoutMs)

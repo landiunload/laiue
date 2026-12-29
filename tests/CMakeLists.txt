@@ -142,6 +142,17 @@ if(LAIUE_PLATFORM_POSIX OR LAIUE_PLATFORM_EXTERNAL)
 endif()
 laiue_add_harness(laiue_platform_threading_test PlatformThreadingTestEntryPoint
     platform_threading_test.c TEST laiue.platform.threading)
+if(TARGET laiue_guardian)
+    if(LAIUE_PLATFORM_WINDOWS)
+        laiue_add_harness(laiue_guardian_windows_test GuardianWindowsTestEntryPoint
+            guardian_windows_test.c LIBRARIES user32 shell32 DEPENDS laiue_guardian
+            TEST laiue.guardian.recovery TIMEOUT 40)
+    else()
+        laiue_add_harness(laiue_guardian_x11_test GuardianX11TestEntryPoint
+            guardian_x11_test.c LIBRARIES X11::X11 DEPENDS laiue_guardian
+            TEST laiue.guardian.recovery TIMEOUT 40 PROPERTIES SKIP_RETURN_CODE 125)
+    endif()
+endif()
 laiue_add_harness(laiue_frame_guard_test FrameGuardTestEntryPoint frame_guard_test.c
     LIBRARIES laiue::platform_support TEST laiue.platform.frame_guard TIMEOUT 30)
 target_sources(laiue_frame_guard_test PRIVATE "${laiue_src}/platform/frame_guard.c")

@@ -76,6 +76,11 @@ if(ENGINE_MULTI_CONFIG)
 else()
     set(executable_directory "${consumer_binary}")
 endif()
+if(GUARDIAN_TEST)
+    file(COPY_FILE "${GUARDIAN_TEST}" "${executable_directory}/guardian test.exe")
+    execute_process(COMMAND "${executable_directory}/guardian test.exe"
+        WORKING_DIRECTORY "${TEST_ROOT}" TIMEOUT 40 COMMAND_ERROR_IS_FATAL ANY)
+endif()
 execute_process(
     COMMAND ${configure_command} -B "${consumer_binary}-mixed" -DLAIUE_TEST_MIXED=ON
     RESULT_VARIABLE mixed_result

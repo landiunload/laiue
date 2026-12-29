@@ -463,6 +463,12 @@ jobs:
         run: >
           timeout 60s xvfb-run -a -s '-screen 0 960x540x24'
           build/linux-vulkan-offscreen/bin/Debug/laiue_window_frames_test
+      - name: Test the recovery menu with a stopped game on X11
+        env:
+          LAIUE_GUARDIAN_XVFB: '1'
+        run: >
+          timeout 40s xvfb-run -a -s '-screen 0 960x540x24'
+          build/linux-vulkan-offscreen/bin/Debug/laiue_guardian_x11_test
       # Драйвер умеет больше телефона. Слой Profiles сужает его до базового
       # профиля Android, и валидация над ним ловит форматы, лимиты и расширения,
       # которых на таком телефоне нет.
@@ -538,6 +544,14 @@ jobs:
           VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
           VK_LOADER_LAYERS_ENABLE: VK_LAYER_KHRONOS_validation
         run: ctest --preset linux-vulkan-offscreen-release --parallel --no-tests=error
+      - name: Test the installed recovery menu with a stopped game on X11
+        env:
+          LAIUE_GUARDIAN_XVFB: '1'
+        run: |
+          sdk="$RUNNER_TEMP/guardian-sdk"
+          cmake --install build/linux-vulkan-offscreen --config Release --component Engine --prefix "$sdk"
+          cp build/linux-vulkan-offscreen/bin/Release/laiue_guardian_x11_test "$sdk/bin/stopped game"
+          timeout 40s xvfb-run -a -s '-screen 0 960x540x24' "$sdk/bin/stopped game"
       - name: Smoke mesh-world X11 presentation on lavapipe (Release)
         env:
           VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
