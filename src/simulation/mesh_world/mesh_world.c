@@ -1570,13 +1570,19 @@ static bool VisitOne(const LaiueMeshWorldV1 *world, const MeshCell *cell, const 
     return visit(context, world, cell, offset);
 }
 
+typedef enum MeshCellInterval
+{
+    MESH_CELL_HALF_OPEN,
+    MESH_CELL_CLOSED
+} MeshCellInterval;
+
 /* Visits each occupied cell whose bounds overlap the query box, given in
  * metres relative to the reference cell origin.  Walks the cell range when
  * it is small and every occupied cell otherwise; visitors must not depend
  * on the order. */
 static void VisitCells(const LaiueMeshWorldV1 *world, const LaiueMeshCellV1 *reference,
-                       const float queryMin[3], const float queryMax[3], MeshCellVisitorFn visit,
-                       void *context)
+                       const float queryMin[3], const float queryMax[3], MeshCellInterval interval,
+                       MeshCellVisitorFn visit, void *context)
 {
     if (world->cellCount == 0u)
         return;
@@ -1586,7 +1592,11 @@ static void VisitCells(const LaiueMeshWorldV1 *world, const LaiueMeshCellV1 *ref
     double volume = 1.0;
     for (uint32_t axis = 0u; axis < 3u; ++axis)
     {
-        low[axis] = (int64_t)FloorDouble(((double)queryMin[axis] - world->reach) / cellSize);
+        /* A closed query includes geometry ending exactly on the lower
+         * plane. The first possible cell is ceil(lower) - 1 in that case. */
+        const double lower = ((double)queryMin[axis] - world->reach) / cellSize;
+        low[axis] = interval == MESH_CELL_CLOSED ? -(int64_t)FloorDouble(-lower) - 1
+                                                 : (int64_t)FloorDouble(lower);
         high[axis] = (int64_t)FloorDouble(((double)queryMax[axis] + world->reach) / cellSize);
         /* No occupied cell lies outside the occupied bounds. */
         const int64_t referenceValue = CellComponent(reference, axis);
@@ -1932,7 +1942,8 @@ static bool SweepLocked(const LaiueMeshWorldV1 *world, const LaiueMeshPositionV1
         state.queryMin[axis] = start->local[axis] - halfExtent[axis] + MinFloat(0.0f, delta[axis]);
         state.queryMax[axis] = start->local[axis] + halfExtent[axis] + MaxFloat(0.0f, delta[axis]);
     }
-    VisitCells(world, &start->cell, state.queryMin, state.queryMax, SweepVisitor, &state);
+    VisitCells(world, &start->cell, state.queryMin, state.queryMax, MESH_CELL_HALF_OPEN,
+               SweepVisitor, &state);
     if (state.hit)
         *outHit = state.best;
     return state.hit;
@@ -2070,7 +2081,8 @@ static uint32_t WorldRaycast(const LaiueMeshWorldV1 *world, const LaiueMeshPosit
         state.queryMax[axis] = state.origin[axis] + MaxFloat(0.0f, state.segment[axis]);
     }
     LockShared(world);
-    VisitCells(world, &normalized.cell, state.queryMin, state.queryMax, RayVisitor, &state);
+    VisitCells(world, &normalized.cell, state.queryMin, state.queryMax, MESH_CELL_HALF_OPEN,
+               RayVisitor, &state);
     UnlockShared(world);
     if (state.hits.hit)
         *outHit = state.hits.best;
@@ -2224,9 +2236,11 @@ static uint32_t WorldQueryCells(const LaiueMeshWorldV1 *world, const LaiueMeshPo
     state.capacity = capacity;
     LockShared(world);
     if (capacity == 0u)
-        VisitCells(world, &normalized.cell, queryMin, queryMax, CountQueryCell, &state);
+        VisitCells(world, &normalized.cell, queryMin, queryMax, MESH_CELL_CLOSED, CountQueryCell,
+                   &state);
     else
-        VisitCells(world, &normalized.cell, queryMin, queryMax, CellQueryVisitor, &state);
+        VisitCells(world, &normalized.cell, queryMin, queryMax, MESH_CELL_CLOSED, CellQueryVisitor,
+                   &state);
     UnlockShared(world);
     SortQueryCells(outCells, state.count, capacity);
     *outCount = state.count;
@@ -2344,7 +2358,8 @@ static uint32_t WorldOverlapBoxes(const LaiueMeshWorldV1 *world,
     state.output = outColliders;
     state.capacity = capacity;
     LockShared(world);
-    VisitCells(world, &normalized.cell, state.queryMin, state.queryMax, OverlapVisitor, &state);
+    VisitCells(world, &normalized.cell, state.queryMin, state.queryMax, MESH_CELL_HALF_OPEN,
+               OverlapVisitor, &state);
     uint32_t result = 1u;
     if (state.count > capacity && capacity != 0u)
     {
@@ -2360,8 +2375,8 @@ static uint32_t WorldOverlapBoxes(const LaiueMeshWorldV1 *world,
             state.output = all;
             state.capacity = total;
             state.count = 0u;
-            VisitCells(world, &normalized.cell, state.queryMin, state.queryMax, OverlapVisitor,
-                       &state);
+            VisitCells(world, &normalized.cell, state.queryMin, state.queryMax, MESH_CELL_HALF_OPEN,
+                       OverlapVisitor, &state);
             HeapSort(all, state.count, sizeof(LaiueMeshColliderV1), CompareColliders);
             if (capacity != 0u)
                 memcpy(outColliders, all, sizeof(LaiueMeshColliderV1) * capacity);
@@ -2442,7 +2457,8 @@ static uint32_t WorldBlockSolid(const LaiueMeshWorldV1 *world, int64_t blockX, i
     if (!CellValid(&reference))
         return 0u;
     LockShared(world);
-    VisitCells(world, &reference, state.queryMin, state.queryMax, BlockVisitor, &state);
+    VisitCells(world, &reference, state.queryMin, state.queryMax, MESH_CELL_HALF_OPEN, BlockVisitor,
+               &state);
     UnlockShared(world);
     return state.solid ? 1u : 0u;
 }

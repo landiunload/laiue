@@ -647,6 +647,28 @@ static void CheckProvider(LaiueMeshWorldV1 *world)
     Expect(g_service->remove(world, own) != 0u, "application instance is removed");
 }
 
+static void CheckCellBoundary(void)
+{
+    const LaiueMeshWorldConfigV1 config = {sizeof(config), 16.0f, 4u};
+    LaiueMeshWorldV1 *world = NULL;
+    Expect(g_service->create(&config, &world) != 0u, "cell boundary world");
+    RegisterShapes(world);
+    const int64_t base = -(INT64_C(1) << 55);
+    Add(world, MODEL_CUBE, Position(base, 0, 0, 15.5f, 8.0f, 8.0f), 1.0f);
+    LaiueMeshPositionV1 center = Position(base + 1, 0, 0, 0.0f, 8.0f, 8.0f);
+    LaiueMeshCellV1 cell;
+    uint32_t count = 0u;
+    Expect(g_service->queryCells(world, &center, 0.0f, NULL, 0u, &count) != 0u && count == 1u,
+           "count-only query includes a point on the preceding cell's upper face");
+    center.local[0] = 1.0f;
+    Expect(g_service->queryCells(world, &center, 1.0f, &cell, 1u, &count) != 0u && count == 1u &&
+               cell.x == base,
+           "a sphere tangent to the preceding cell includes its geometry");
+    Expect(g_service->queryCells(world, &center, 0.999f, &cell, 1u, &count) != 0u && count == 0u,
+           "a gap at the cell boundary excludes the geometry");
+    g_service->destroy(world);
+}
+
 static void CheckCellOrder(void)
 {
     LaiueMeshWorldConfigV1 config = {sizeof(config), 16.0f, 0u};
@@ -716,6 +738,7 @@ LAIUE_TEST_ENTRY(MeshWorldTestEntryPoint)
            "service table");
     CheckCreate();
     CheckModuleTable();
+    CheckCellBoundary();
     CheckCellOrder();
 
     LaiueMeshWorldConfigV1 config = {sizeof(config), 16.0f, 0u};
