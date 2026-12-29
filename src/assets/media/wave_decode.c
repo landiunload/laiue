@@ -1,6 +1,10 @@
 #include "media/wave_decode.h"
 
 #include <stddef.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#include <string.h>
+#endif
 
 // Поддерживается ровно то, чем пишут звук редакторы: целочисленный PCM
 // 8/16/24/32 и IEEE float 32/64, в том числе через WAVE_FORMAT_EXTENSIBLE.
@@ -59,6 +63,28 @@ static int16_t FloatToI16(double value)
     double scaled = value * 32767.0;
     scaled += scaled >= 0.0 ? 0.5 : -0.5;
     return (int16_t)scaled;
+}
+
+#if defined(__AVX2__)
+/* WAV payloads need not be aligned. Keep the sign-dependent half step
+ * separate from scaling, then truncate exactly as in FloatToI16. */
+static __m128i DecodeFourDoubles(const uint8_t *bytes)
+{
+    __m256d values;
+    memcpy(&values, bytes, sizeof(values));
+    values = _mm256_and_pd(values, _mm256_cmp_pd(values, values, _CMP_ORD_Q));
+    values = _mm256_min_pd(_mm256_max_pd(values, _mm256_set1_pd(-1.0)), _mm256_set1_pd(1.0));
+    const __m256d scaled = _mm256_mul_pd(values, _mm256_set1_pd(32767.0));
+    const __m256d sign = _mm256_and_pd(scaled, _mm256_set1_pd(-0.0));
+    const __m256d half = _mm256_or_pd(sign, _mm256_set1_pd(0.5));
+    return _mm256_cvttpd_epi32(_mm256_add_pd(scaled, half));
+}
+#endif
+
+static bool SupportedDepth(bool isFloat, uint32_t bits)
+{
+    if (isFloat) return bits == 32u || bits == 64u;
+    return bits == 8u || bits == 16u || bits == 24u || bits == 32u;
 }
 
 static float BitsToFloat(uint32_t bits)
@@ -180,15 +206,7 @@ WaveStatus WaveInspectReader(const SoundReader *reader, WaveInfo *outInfo)
         return WAVE_UNSUPPORTED_RATE;
 
     bool isFloat = formatTag == WAVE_FORMAT_IEEE_FLOAT;
-    if (isFloat)
-    {
-        if (bitsPerSample != 32u && bitsPerSample != 64u) return WAVE_UNSUPPORTED_DEPTH;
-    }
-    else if (bitsPerSample != 8u && bitsPerSample != 16u && bitsPerSample != 24u &&
-             bitsPerSample != 32u)
-    {
-        return WAVE_UNSUPPORTED_DEPTH;
-    }
+    if (!SupportedDepth(isFloat, bitsPerSample)) return WAVE_UNSUPPORTED_DEPTH;
 
     if (!haveData) return WAVE_MISSING_DATA;
     uint32_t frameBytes = (bitsPerSample / 8u) * channelCount;
@@ -219,7 +237,7 @@ WaveStatus WaveDecodeSamples(const void *bytes, uint32_t sizeBytes, const WaveIn
     if (sampleCapacity < sampleCount) return WAVE_INVALID_ARGUMENT;
 
     uint32_t sampleBytes = info->bitsPerSample / 8u;
-    if (sampleBytes == 0u) return WAVE_INVALID_ARGUMENT;
+    if (!SupportedDepth(info->isFloat, info->bitsPerSample)) return WAVE_INVALID_ARGUMENT;
     // Описание пришло от вызывающей стороны, поэтому границы проверяются
     // ещё раз: доверять полю смещения, не сверив его с файлом, нельзя.
     if (info->dataOffset > sizeBytes) return WAVE_TRUNCATED;
@@ -243,7 +261,16 @@ WaveStatus WaveDecodeSamples(const void *bytes, uint32_t sizeBytes, const WaveIn
         else
         {
             const uint8_t *sample = data;
-            for (uint32_t index = 0; index < sampleCount; ++index, sample += 8u)
+            uint32_t index = 0u;
+#if defined(__AVX2__)
+            for (; sampleCount - index >= 8u; index += 8u, sample += 64u)
+            {
+                const __m128i packed = _mm_packs_epi32(DecodeFourDoubles(sample),
+                                                        DecodeFourDoubles(sample + 32u));
+                memcpy(outSamples + index, &packed, sizeof(packed));
+            }
+#endif
+            for (; index < sampleCount; ++index, sample += 8u)
             {
                 outSamples[index] =
                     FloatToI16(BitsToDouble((uint64_t)ReadU32Le(sample) |

@@ -129,6 +129,72 @@ static void InvalidCalls(void)
     CHECK(LaiueCsvFinish(&f.parser) == LAIUE_CSV_OK && *f.expected == '\0');
 }
 
+typedef struct Output
+{
+    char bytes[64];
+    size_t size;
+    uint32_t calls, stopAt;
+} Output;
+
+static bool Collect(void *context, const void *bytes, size_t size)
+{
+    Output *output = context;
+    CHECK(bytes && size && size <= sizeof(output->bytes) - output->size);
+    if (++output->calls == output->stopAt)
+        return false;
+    memcpy(output->bytes + output->size, bytes, size);
+    output->size += size;
+    return true;
+}
+
+static void RoundTrip(char delimiter, const LaiueCsvFieldV1 *fields, uint32_t count,
+                      const char *encoded, size_t size, const char *decoded)
+{
+    sample = encoded;
+    Output row = {0};
+    CHECK(LaiueCsvWriteRow(delimiter, fields, count, Collect, &row) == LAIUE_CSV_OK);
+    CHECK(row.size == size && memcmp(row.bytes, encoded, size) == 0);
+    Parse(encoded, delimiter, row.bytes, size, decoded, LAIUE_CSV_OK, size, 16u);
+    for (uint32_t stop = 1u; stop <= row.calls; ++stop)
+    {
+        Output partial = {.stopAt = stop};
+        CHECK(LaiueCsvWriteRow(delimiter, fields, count, Collect, &partial) == LAIUE_CSV_CANCELLED);
+        CHECK(partial.calls == stop && partial.size < size);
+        CHECK(memcmp(partial.bytes, encoded, partial.size) == 0);
+    }
+}
+
+#define FIELD(s) {s, sizeof(s) - 1u}
+#define ROUND_TRIP(sep, fields, text, rows)                                                        \
+    RoundTrip(sep, fields, sizeof(fields) / sizeof(fields[0]), text, sizeof(text) - 1u, rows)
+
+static void Export(void)
+{
+    const LaiueCsvFieldV1 empty[] = {{NULL, 0u}};
+    ROUND_TRIP(',', empty, "\r\n", "#");
+    const LaiueCsvFieldV1 bom[] = {FIELD(BOM "x"), FIELD("a,b"), {NULL, 0u}};
+    ROUND_TRIP(',', bom, "\"" BOM "x\",\"a,b\",\r\n", BOM "x|a,b|#");
+    const LaiueCsvFieldV1 lines[] = {FIELD("a;b"), FIELD("q\"r"), FIELD("a\rb\nc")};
+    ROUND_TRIP(';', lines, "\"a;b\";\"q\"\"r\";\"a\rb\nc\"\r\n", "a;b|q\"r|a\rb\nc#");
+    const char bounded[] = {'a', '\t', 'b'};
+    const LaiueCsvFieldV1 tabs[] = {{bounded, sizeof(bounded)}, FIELD("\""), FIELD("a,b")};
+    ROUND_TRIP('\t', tabs, "\"a\tb\"\t\"\"\"\"\ta,b\r\n", "a\tb|\"|a,b#");
+    const LaiueCsvFieldV1 runs[] = {FIELD("\"\"a\"b\"\"")};
+    ROUND_TRIP(',', runs, "\"\"\"\"\"a\"\"b\"\"\"\"\"\r\n", "\"\"a\"b\"\"#");
+
+    sample = "reject entire row before output\n";
+    Output output = {0};
+    LaiueCsvFieldV1 invalid[] = {FIELD("ok"), FIELD("a\0b")};
+    CHECK(LaiueCsvWriteRow(',', invalid, 2u, Collect, &output) == LAIUE_CSV_MALFORMED);
+    invalid[1].data = NULL;
+    CHECK(LaiueCsvWriteRow(',', invalid, 2u, Collect, &output) == LAIUE_CSV_INVALID);
+    CHECK(LaiueCsvWriteRow(',', NULL, 1u, Collect, &output) == LAIUE_CSV_INVALID);
+    CHECK(LaiueCsvWriteRow(',', empty, 0u, Collect, &output) == LAIUE_CSV_INVALID);
+    CHECK(LaiueCsvWriteRow('|', empty, 1u, Collect, &output) == LAIUE_CSV_INVALID);
+    CHECK(LaiueCsvWriteRow(',', empty, 1u, NULL, NULL) == LAIUE_CSV_INVALID);
+    CHECK(!output.calls);
+}
+
 LAIUE_TEST_ENTRY(CsvTestEntryPoint)
 {
     sample = "static service\n";
@@ -136,8 +202,14 @@ LAIUE_TEST_ENTRY(CsvTestEntryPoint)
     const LaiueModuleApiV1 *module = LaiueCsvGetStaticModuleApiV1();
     CHECK(api && api->abiVersion == LAIUE_CSV_SERVICE_ABI_VERSION_1 &&
           api->structSize >= sizeof(*api) && api->init && api->feed && api->finish);
+    CHECK(LaiueCsvServiceV1HasWriter(api, sizeof(*api)));
+    CHECK(!LaiueCsvServiceV1HasWriter(api, LAIUE_CSV_SERVICE_V1_READER_SIZE));
+    LaiueCsvServiceV1 legacy = *api;
+    legacy.structSize = LAIUE_CSV_SERVICE_V1_READER_SIZE;
+    CHECK(!LaiueCsvServiceV1HasWriter(&legacy, sizeof(legacy)));
     CHECK(module && !module->descriptor.requiresCount && module->descriptor.providesCount == 1u);
     InvalidCalls();
+    Export();
     Parse("tiny BOM\n", ',', BOM "x", 4u, "x#", LAIUE_CSV_OK, 4u, 1u);
     Parse("tiny prefix\n", ',', "\xef\xbbX", 3u, "", LAIUE_CSV_LIMIT, 1u, 1u);
     Parse("tiny EOF\n", ',', "\xef\xbb", 2u, "", LAIUE_CSV_LIMIT, 1u, 1u);

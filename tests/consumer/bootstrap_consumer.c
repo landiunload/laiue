@@ -122,10 +122,11 @@ static bool CheckFileReader(void)
             LaiueReadWindowV1 window;
             ok = handle && size == 10u &&
                  LaiueReadWindowInit(&window, handle, api->readAt, size, cache, sizeof(cache)) &&
-                 LaiueReadWindowReadAt(&window, 1u, bytes, 4u) && !memcmp(bytes, "1234", 4u) &&
-                 api->readAt(handle, 6u, bytes, 4u) && !memcmp(bytes, "6789", 4u) &&
-                 api->readAt(handle, 0u, bytes, 4u) && !memcmp(bytes, "0123", 4u) &&
-                 !api->readAt(handle, 7u, bytes, 4u);
+                 LaiueReadWindowViewAt(&window, 0u, 5u) == (uint8_t *)cache &&
+                 !memcmp(cache, "01234", 5u) && LaiueReadWindowReadAt(&window, 1u, bytes, 4u) &&
+                 !memcmp(bytes, "1234", 4u) && api->readAt(handle, 6u, bytes, 4u) &&
+                 !memcmp(bytes, "6789", 4u) && api->readAt(handle, 0u, bytes, 4u) &&
+                 !memcmp(bytes, "0123", 4u) && !api->readAt(handle, 7u, bytes, 4u);
             api->close(handle);
         }
         ok = remove(path) == 0 && ok;
@@ -139,6 +140,19 @@ static bool CheckFileReader(void)
 
 #if defined(LAIUE_CONSUMER_HAS_CSV)
 #include "csv/csv_service.h"
+#include "write_buffer/write_buffer.h"
+
+typedef struct CsvSink
+{
+    const LaiueCsvServiceV1 *api;
+    LaiueCsvParserV1 *parser;
+} CsvSink;
+
+static bool FeedCsv(void *context, const void *bytes, size_t size)
+{
+    CsvSink *sink = context;
+    return sink->api->feed(sink->parser, bytes, size) == LAIUE_CSV_OK;
+}
 
 static bool CheckRow(void *context, const LaiueCsvFieldV1 *fields, uint32_t count)
 {
@@ -159,13 +173,19 @@ static bool CheckCsv(void)
     LaiueCsvParserV1 parser = {.structSize = sizeof(parser)};
     char row[5];
     LaiueCsvFieldV1 fields[2];
+    const LaiueCsvFieldV1 output[] = {{"a;b", 3u}, {"42", 2u}};
+    CsvSink sink = {api, &parser};
+    LaiueWriteBuffer buffer = {0};
+    char storage[4];
     unsigned rows = 0u;
     const bool valid =
-        api->init && api->feed && api->finish &&
+        api->init && api->feed && api->finish && LaiueCsvServiceV1HasWriter(api, sizeof(*api)) &&
+        LaiueWriteBufferInit(&buffer, storage, sizeof(storage), FeedCsv, &sink) &&
         api->init(&parser, ';', row, sizeof(row), fields, 2u, CheckRow, &rows) == LAIUE_CSV_OK &&
         api->feed(&parser, "\"a;", 3u) == LAIUE_CSV_OK &&
-        api->feed(&parser, "b\";42", 5u) == LAIUE_CSV_OK && api->finish(&parser) == LAIUE_CSV_OK &&
-        rows == 1u;
+        api->feed(&parser, "b\";42\n", 6u) == LAIUE_CSV_OK &&
+        api->writeRow(';', output, 2u, LaiueWriteBufferWrite, &buffer) == LAIUE_CSV_OK &&
+        LaiueWriteBufferFlush(&buffer) && api->finish(&parser) == LAIUE_CSV_OK && rows == 2u;
     LaiueModuleHostDestroy(owner);
     return valid;
 }

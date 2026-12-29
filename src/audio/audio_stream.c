@@ -108,15 +108,21 @@ static uint32_t Worker(void *context)
     return 0u;
 }
 
-AudioResult AudioStreamAllocate(AudioDevice *device, const AudioStreamDescription *description,
-                                bool worker, AudioStream **outStream)
+typedef struct FileStream
 {
-    if (outStream != NULL)
-        *outStream = NULL;
-    if (device == NULL || description == NULL || outStream == NULL ||
-        description->structSize < sizeof(*description) || description->readAt == NULL)
-        return AUDIO_RESULT_INVALID_ARGUMENT;
-    AudioStream *stream = (AudioStream *)PlatformAllocate(sizeof(*stream), false);
+    AudioStream stream;
+    PlatformFileSource source;
+} FileStream;
+
+static void CloseStreamFile(void *context)
+{
+    PlatformFileClose(&((PlatformFileSource *)context)->file);
+}
+
+static AudioResult StartStream(AudioStream *stream, AudioDevice *device,
+                               const AudioStreamDescription *description, PlatformFileSource *file,
+                               bool worker, AudioStream **outStream)
+{
     if (stream == NULL)
         return AUDIO_RESULT_OUT_OF_MEMORY;
     /* Each packet, including its interpolation sample, is fully written
@@ -124,17 +130,43 @@ AudioResult AudioStreamAllocate(AudioDevice *device, const AudioStreamDescriptio
     memset(stream, 0, offsetof(AudioStream, packets));
     stream->device = device;
     stream->source = *description;
+    stream->sourceOwned = file != NULL;
     SoundReader reader = {stream, ReadSource, description->sizeBytes};
     AudioResult result = AUDIO_RESULT_SOURCE_REJECTED;
     SoundStreamPlan plan;
     if (SoundStreamPrepare(&reader, &plan) != SOUND_OK)
         goto failed;
+    uint32_t capacity = 0u;
+    if (file)
+    {
+        capacity = AUDIO_FILE_WINDOW_BYTES;
+        if (plan.format == SOUND_FORMAT_WAVE)
+            capacity = SoundStreamUseWaveView(&plan, LaiueReadWindowViewAt, &file->window,
+                                              AUDIO_FILE_WINDOW_BYTES);
+        if (capacity > description->sizeBytes)
+            capacity = (uint32_t)description->sizeBytes;
+    }
     stream->info = plan.info;
-    stream->scratch = PlatformAllocate(plan.info.scratchBytes, false);
+    stream->info.scratchBytes += capacity;
+    stream->scratch = PlatformAllocate(stream->info.scratchBytes, false);
     if (stream->scratch == NULL)
     {
         result = AUDIO_RESULT_OUT_OF_MEMORY;
         goto failed;
+    }
+    if (file)
+    {
+        LaiueReadWindowV1 *window = &file->window;
+        uint8_t *storage = (uint8_t *)stream->scratch + plan.info.scratchBytes;
+        /* Keep short tracks hot. Long tracks start away from the probe
+         * or require more than the probe holds. */
+        if (window->valid == description->sizeBytes && window->valid <= capacity)
+            memcpy(storage, window->bytes, window->valid);
+        else
+            window->valid = 0u;
+        window->bytes = storage;
+        window->capacity = capacity;
+        stream->builtInFile = true;
     }
     if (SoundStreamStart(&plan, stream->scratch, plan.info.scratchBytes, &stream->decoder) !=
         SOUND_OK)
@@ -161,6 +193,18 @@ failed:
     return result;
 }
 
+AudioResult AudioStreamAllocate(AudioDevice *device, const AudioStreamDescription *description,
+                                bool worker, AudioStream **outStream)
+{
+    if (outStream != NULL)
+        *outStream = NULL;
+    if (device == NULL || description == NULL || outStream == NULL ||
+        description->structSize < sizeof(*description) || description->readAt == NULL)
+        return AUDIO_RESULT_INVALID_ARGUMENT;
+    return StartStream(PlatformAllocate(sizeof(AudioStream), false), device, description, NULL,
+                       worker, outStream);
+}
+
 AudioResult AudioStreamAllocateFile(AudioDevice *device, const char *path, bool worker,
                                     AudioStream **outStream)
 {
@@ -168,18 +212,20 @@ AudioResult AudioStreamAllocateFile(AudioDevice *device, const char *path, bool 
         *outStream = NULL;
     if (path == NULL || device == NULL || outStream == NULL)
         return AUDIO_RESULT_INVALID_ARGUMENT;
-    bool outOfMemory;
-    PlatformFileSource *file = PlatformFileSourceOpen(path, AUDIO_FILE_WINDOW_BYTES, &outOfMemory);
-    if (file == NULL)
-        return outOfMemory ? AUDIO_RESULT_OUT_OF_MEMORY : AUDIO_RESULT_SOURCE_REJECTED;
-    AudioStreamDescription description = {sizeof(description), file, PlatformFileSourceReadAt,
-                                          PlatformFileSourceClose, file->window.sizeBytes};
-    AudioResult result = AudioStreamAllocate(device, &description, worker, outStream);
-    if (result == AUDIO_RESULT_OK)
-        (*outStream)->builtInFile = true;
-    else
-        PlatformFileSourceClose(file);
-    return result;
+    FileStream *file = PlatformAllocate(sizeof(*file), false);
+    if (!file)
+        return AUDIO_RESULT_OUT_OF_MEMORY;
+    /* The ring is still empty and no worker exists during inspection. */
+    _Static_assert(sizeof(file->stream.packets) >= AUDIO_FILE_WINDOW_BYTES, "probe fits in ring");
+    if (!PlatformFileSourceInit(&file->source, path, file->stream.packets, AUDIO_FILE_WINDOW_BYTES))
+    {
+        PlatformFree(file);
+        return AUDIO_RESULT_SOURCE_REJECTED;
+    }
+    AudioStreamDescription description = {sizeof(description), &file->source,
+                                          PlatformFileSourceReadAt, CloseStreamFile,
+                                          file->source.window.sizeBytes};
+    return StartStream(&file->stream, device, &description, &file->source, worker, outStream);
 }
 
 void AudioStreamShutdown(AudioStream *stream)
@@ -312,8 +358,7 @@ bool AudioStreamGetStats(const AudioStream *stream, AudioStreamStats *stats)
         packets = AUDIO_STREAM_PACKET_COUNT;
     stats->bufferedFrames = packets * AUDIO_STREAM_PACKET_FRAMES;
     stats->memoryBytes =
-        sizeof(*stream) + stream->info.scratchBytes +
-        (stream->builtInFile ? sizeof(PlatformFileSource) + AUDIO_FILE_WINDOW_BYTES : 0u);
+        (stream->builtInFile ? sizeof(FileStream) : sizeof(*stream)) + stream->info.scratchBytes;
     stats->underruns = (uint64_t)PlatformAtomicLoadI64(&stream->underruns);
     stats->result = (AudioResult)PlatformAtomicLoadU32Acquire(&stream->result);
     return true;

@@ -50,6 +50,49 @@ static inline bool LaiueReadWindowInit(LaiueReadWindowV1 *window, void *context,
     return true;
 }
 
+/* For a nearby backward scan, keep the previous endpoint in the window
+ * and read towards zero. A distant seek starts a fresh forward run. */
+static inline uint32_t LaiueReadWindowRange(const LaiueReadWindowV1 *window, uint64_t previousEnd,
+                                            uint64_t *start)
+{
+    uint64_t remaining = window->sizeBytes - *start;
+    if (window->next < previousEnd && previousEnd - *start <= window->capacity)
+    {
+        *start = previousEnd > window->capacity ? previousEnd - window->capacity : 0u;
+        remaining = previousEnd - *start;
+    }
+    return remaining < window->capacity ? (uint32_t)remaining : window->capacity;
+}
+
+/* Borrow a contiguous nonempty range until the next window operation.
+ * The request must fit in the window. No copy or allocation is made. */
+static inline const uint8_t *LaiueReadWindowViewAt(void *context, uint64_t offset, uint32_t count)
+{
+    LaiueReadWindowV1 *window = (LaiueReadWindowV1 *)context;
+    if (!window || !window->readAt || !count || count > window->capacity ||
+        offset > window->sizeBytes || count > window->sizeBytes - offset)
+        return NULL;
+    const uint64_t relative = offset - window->start;
+    const uint64_t previousEnd = window->next;
+    window->next = offset + count;
+    if (count <= window->valid && relative <= window->valid - count)
+        return window->bytes + (size_t)relative;
+
+    uint64_t start = offset;
+    uint32_t fetch = LaiueReadWindowRange(window, previousEnd, &start);
+    window->valid = 0u;
+    if (!window->readAt(window->context, start, window->bytes, fetch))
+    {
+        if (fetch == count || !window->readAt(window->context, offset, window->bytes, count))
+            return NULL;
+        fetch = count;
+        start = offset;
+    }
+    window->start = start;
+    window->valid = fetch;
+    return window->bytes + (size_t)(offset - start);
+}
+
 /* Directly usable as a readAt callback. Empty ranges through EOF succeed.
  * An out-of-bounds request never touches the destination or invokes readAt. */
 static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, void *bytes,
@@ -83,16 +126,8 @@ static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, voi
     if (count >= capacity || gap >= capacity)
         return window->readAt(window->context, offset, bytes, count);
 
-    /* A backward scan would miss on every forward fill. Include the last
-     * endpoint and read towards zero. The gap check keeps offset in range. */
     uint64_t start = offset;
-    uint64_t remaining = window->sizeBytes - offset;
-    if (window->next < previousEnd)
-    {
-        start = previousEnd > capacity ? previousEnd - capacity : 0u;
-        remaining = previousEnd - start;
-    }
-    const uint32_t fetch = remaining < capacity ? (uint32_t)remaining : capacity;
+    const uint32_t fetch = LaiueReadWindowRange(window, previousEnd, &start);
     window->valid = 0u;
     if (!window->readAt(window->context, start, window->bytes, fetch))
     {

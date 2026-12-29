@@ -19,6 +19,8 @@ endif()
 if(TARGET laiue_csv)
     laiue_add_harness(laiue_csv_benchmark CsvBenchmarkEntryPoint csv_benchmark.c
         LIBRARIES laiue::csv)
+    laiue_add_harness(laiue_csv_write_benchmark CsvWriteBenchmarkEntryPoint csv_write_benchmark.c
+        LIBRARIES laiue::csv laiue::platform_support)
 endif()
 
 if(TARGET laiue_deadline)
@@ -127,6 +129,8 @@ endif()
 # File I/O.
 laiue_add_harness(laiue_read_window_benchmark ReadWindowBenchmarkEntryPoint
     read_window_benchmark.c LIBRARIES laiue::platform_support)
+laiue_add_harness(laiue_write_buffer_benchmark WriteBufferBenchmarkEntryPoint
+    write_buffer_benchmark.c LIBRARIES laiue::platform_support)
 
 # Audio.
 if(TARGET laiue_audio)
@@ -136,6 +140,8 @@ if(TARGET laiue_audio)
         audio_mixer_benchmark.c LIBRARIES laiue_audio)
     laiue_add_harness(laiue_audio_stream_benchmark AudioStreamBenchmarkEntryPoint
         audio_stream_benchmark.c LIBRARIES laiue_audio)
+    laiue_add_harness(laiue_wave_stream_benchmark WaveStreamBenchmarkEntryPoint
+        wave_stream_benchmark.c LIBRARIES laiue_audio)
     if(TARGET laiue_audio_pack)
         laiue_add_harness(laiue_audio_pack_benchmark AudioPackBenchmarkEntryPoint
             audio_pack_benchmark.c LIBRARIES laiue_audio laiue_audio_pack laiue_mod laiue_content)

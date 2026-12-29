@@ -21,6 +21,7 @@ typedef struct LaiueCsvFieldV1
 } LaiueCsvFieldV1;
 
 typedef bool (*LaiueCsvRowFn)(void *context, const LaiueCsvFieldV1 *fields, uint32_t count);
+typedef bool (*LaiueCsvWriteFn)(void *context, const void *bytes, size_t size);
 
 typedef struct LaiueCsvParserV1
 {
@@ -67,3 +68,13 @@ LAIUE_CSV_API uint32_t LaiueCsvFeed(LaiueCsvParserV1 *parser, const void *input,
 /* Emit a pending final record once. An empty line has one empty field.
  * Empty input, a BOM alone and the end after a terminator add no record. */
 LAIUE_CSV_API uint32_t LaiueCsvFinish(LaiueCsvParserV1 *parser);
+
+/* Write one CRLF-terminated row of at least one field. Use the same delimiters
+ * as Init. A zero-length field may have NULL data. Invalid arguments and NUL
+ * bytes (MALFORMED) are rejected before the first write, as are rows exceeding
+ * UINT32_MAX decoded bytes (LIMIT). Keep all input spans unchanged until return.
+ * The sink borrows each nonempty fragment only during the call. A false result
+ * stops immediately with CANCELLED, possibly after partial output. No storage
+ * is retained and no output is retried. */
+LAIUE_CSV_API uint32_t LaiueCsvWriteRow(char delimiter, const LaiueCsvFieldV1 *fields,
+                                        uint32_t count, LaiueCsvWriteFn sink, void *context);

@@ -119,6 +119,8 @@ laiue_add_harness(laiue_arena_test ArenaTestEntryPoint arena_test.c TEST laiue.a
 laiue_add_harness(laiue_config_test ConfigTestEntryPoint config_test.c TEST laiue.config.slices)
 laiue_add_harness(laiue_read_window_test ReadWindowTestEntryPoint read_window_test.c
     TEST laiue.read_window.ranges)
+laiue_add_harness(laiue_write_buffer_test WriteBufferTestEntryPoint write_buffer_test.c
+    TEST laiue.write_buffer.stream)
 laiue_add_harness(laiue_flow_test FlowTestEntry flow_test.c TEST laiue.flow.transitions)
 
 # Platform.

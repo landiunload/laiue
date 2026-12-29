@@ -708,6 +708,81 @@ static void CheckExtremeRate(void)
     AudioDeviceDestroy(device);
 }
 
+static void CheckFailedWavePacket(void)
+{
+    Source source;
+    Wave(&source, 2063u, 2u);
+    AudioDevice *device = Device(48000u);
+    AudioStream *stream = Stream(device, &source);
+    source.failAtRead = source.readCalls + 2u; /* Interpolation frame after a full block. */
+    AudioVoiceParameters params = {1.0f, -1.0f, 1.0f, false};
+    AudioVoice voice = AudioVoicePlayStream(device, stream, &params);
+    float frames[2];
+    Render(device, frames, 1u);
+    AudioStreamStats stats = {.structSize = sizeof(stats)};
+    Expect(voice != AUDIO_VOICE_NONE && !AudioVoiceIsActive(device, voice) &&
+               AudioStreamGetStats(stream, &stats) &&
+               stats.result == AUDIO_RESULT_SOURCE_REJECTED && !stats.bufferedFrames &&
+               frames[0] == 0.0f && frames[1] == 0.0f && source.readCalls == source.failAtRead,
+           "missing interpolation frame discards the entire packet");
+    Expect(AudioVoicePlayStream(device, stream, &params) != AUDIO_VOICE_NONE, "retry WAV");
+    Render(device, frames, 1u);
+    Expect(frames[0] == Sample(0u, 0u) * (1.0f / 32768.0f) && AudioStreamGetStats(stream, &stats) &&
+               stats.result == AUDIO_RESULT_OK,
+           "explicit WAV retry starts at zero");
+    AudioDeviceDestroy(device);
+    Expect(source.closes == 1u, "failed packet keeps single source ownership");
+}
+
+static void CheckWideWaveFile(uint32_t count)
+{
+    Source source;
+    Wave(&source, count, 2u);
+    static uint8_t bytes[44u + 16u * 2063u];
+    const uint32_t size = 44u + count * 16u;
+    memcpy(bytes, source.header, sizeof(source.header));
+    Put32(bytes + 4u, size - 8u);
+    bytes[20] = 3u;
+    Put32(bytes + 28u, 48000u * 16u);
+    bytes[32] = 16u;
+    bytes[34] = 64u;
+    Put32(bytes + 40u, size - 44u);
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const double value = (double)Sample(i, 0u) / 32767.0;
+        uint64_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        Put32(bytes + 44u + 16u * i, (uint32_t)bits);
+        Put32(bytes + 48u + 16u * i, (uint32_t)(bits >> 32u));
+    }
+    Expect(PlatformWriteEntireFile(L"audio-stream-test.wav", bytes, size), "float64 fixture");
+    AudioDevice *device = Device(48000u);
+    AudioStream *stream = NULL;
+    Expect(AudioStreamOpenFile(device, "audio-stream-test.wav", &stream) == AUDIO_RESULT_OK,
+           "float64 file stream open");
+    AudioVoiceParameters params = {1.0f, -1.0f, 1.0f, true};
+    AudioVoice voice = AudioVoicePlayStream(device, stream, &params);
+    Expect(voice != AUDIO_VOICE_NONE, "float64 file play");
+    const uint32_t offsets[] = {0u, count - 2u, count / 2u, 1u};
+    static float frames[2u * 1031u];
+    for (uint32_t j = 0u; j < sizeof(offsets) / sizeof(offsets[0]); ++j)
+    {
+        Expect(!j || AudioVoiceSeek(device, voice, offsets[j] / 48000.0), "float64 file seek");
+        Render(device, frames, 1031u);
+        for (uint32_t i = 0u; i < 1031u; ++i)
+            Expect(frames[2u * i] == Sample((offsets[j] + i) % count, 0u) * (1.0f / 32768.0f),
+                   "float64 exact file samples across seeks and loops");
+    }
+    AudioStreamStats stats = {.structSize = sizeof(stats)};
+    Expect(AudioStreamGetStats(stream, &stats) && stats.result == AUDIO_RESULT_OK,
+           "float64 stream health");
+    AudioDeviceDestroy(device);
+    Expect(PlatformDeleteFile(L"audio-stream-test.wav"), "float64 file handle released");
+    /* Eight output packets, one input window, and at most 2 KiB of metadata. */
+    Expect(stats.memoryBytes <= 34u * 1024u + (count > 1025u ? 1025u : count) * 16u,
+           "float64 does not keep a second input buffer");
+}
+
 static void CheckFileAndAbi(void)
 {
     LaiueAudioServiceV1 service = {0};
@@ -719,10 +794,14 @@ static void CheckFileAndAbi(void)
            "host size prevents out-of-bounds tail access");
     const char *path = "audio-stream-test.mp3";
     const wchar_t *widePath = L"audio-stream-test.mp3";
+    AudioDevice *device = Device(MP3_SOUND_RATE);
+    AudioStream *stream = (AudioStream *)(uintptr_t)1u;
+    Expect(PlatformWriteEntireFile(widePath, MP3_SOUND_FILE, 2u), "truncated file fixture");
+    Expect(AudioStreamOpenFile(device, path, &stream) == AUDIO_RESULT_SOURCE_REJECTED &&
+               stream == NULL && PlatformDeleteFile(widePath),
+           "rejected inspection releases the embedded file before retry");
     Expect(PlatformWriteEntireFile(widePath, MP3_SOUND_FILE, sizeof(MP3_SOUND_FILE)),
            "file fixture");
-    AudioDevice *device = Device(MP3_SOUND_RATE);
-    AudioStream *stream = NULL;
     Expect(AudioStreamOpenFile(device, path, &stream) == AUDIO_RESULT_OK, "UTF-8 file stream open");
     AudioVoiceParameters parameters = {1.0f, -1.0f, 1.0f, false};
     AudioVoice voice = AudioVoicePlayStream(device, stream, &parameters);
@@ -751,6 +830,10 @@ LAIUE_TEST_ENTRY(AudioStreamTestEntryPoint)
     CheckQueuePressure();
     CheckExtremeRate();
     CheckFileAndAbi();
+    CheckFailedWavePacket();
+    CheckWideWaveFile(2063u);
+    CheckWideWaveFile(1025u);
+    CheckWideWaveFile(257u);
     LaiueTestRuntimeWrite("audio streaming passed\n");
     LAIUE_TEST_SUCCESS();
 }
