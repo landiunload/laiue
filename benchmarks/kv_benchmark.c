@@ -1,7 +1,9 @@
 /* Real journal syncs: one per 256 inserts and one per eight-key update.
  * Commit and reopen validation runs outside their timers. Read timings
  * include byte and version checks. All fixtures and permutations are seeded.
- * LAIUE_KV_INDEX_BENCH=1 isolates KV recovery from file I/O and syncs. */
+ * LAIUE_KV_INDEX_BENCH=1 isolates recovery from file I/O and syncs.
+ * Set 2 for counter and event mutations in memory or 3 for the same
+ * transactions with real file syncs. */
 #include "kv/kv.h"
 #include "platform/system.h"
 #include "test_runtime.h"
@@ -29,10 +31,10 @@ typedef struct Scan
     uint64_t checksum;
 } Scan;
 
-static Item items[MAX_KEYS];
-static uint32_t order[MAX_KEYS];
+static Item *items;
+static uint32_t *order;
 static uint32_t queries[READS];
-static LaiueKvMutation inserts[MAX_KEYS];
+static LaiueKvMutation *inserts;
 static char path[] = "kv_bench_00000000000000000000000000000000";
 
 static void Require(bool ok, const char *reason)
@@ -303,7 +305,8 @@ typedef struct MemoryLog
 {
     uint32_t count;
     uint32_t offsets[MAX_KEYS + 2u];
-    uint8_t bytes[MAX_KEYS * 128u];
+    uint32_t capacity;
+    uint8_t *bytes;
 } MemoryLog;
 
 static MemoryLog *history;
@@ -341,7 +344,7 @@ static uint32_t MemoryAppend(LaiueJournal *log, uint64_t previous, const void *b
     if (previous != data->count)
         return LAIUE_JOURNAL_CONFLICT;
     const uint32_t offset = data->offsets[data->count];
-    if (data->count >= MAX_KEYS + 1u || size > sizeof(data->bytes) - offset)
+    if (data->count >= MAX_KEYS + 1u || size > data->capacity - offset)
         return LAIUE_JOURNAL_LIMIT;
     memcpy(data->bytes + offset, bytes, size);
     data->offsets[++data->count] = offset + size;
@@ -360,16 +363,29 @@ static uint32_t MemoryReplay(LaiueJournal *log, LaiueJournalVisitor visit, void 
     return LAIUE_JOURNAL_OK;
 }
 
+static const LaiueJournalServiceV1 memory = {
+    .structSize = LAIUE_JOURNAL_SERVICE_V1_BASE_SIZE,
+    .abiVersion = LAIUE_JOURNAL_SERVICE_ABI_VERSION_1,
+    .create = MemoryCreate,
+    .open = MemoryOpen,
+    .close = MemoryClose,
+    .sequence = MemorySequence,
+    .append = MemoryAppend,
+    .replay = MemoryReplay,
+};
+
+static LaiueKv *Seed(const LaiueJournalServiceV1 *provider, uint32_t commits, uint32_t width)
+{
+    LaiueKv *store = NULL;
+    Require(LaiueKvCreate(provider, path, &store) == LAIUE_JOURNAL_OK, "seed create");
+    for (uint32_t i = 0u; i < commits; ++i)
+        Require(LaiueKvCommit(store, i, inserts + (size_t)i * width, width) == LAIUE_JOURNAL_OK,
+                "seed insert");
+    return store;
+}
+
 static void MeasureIndex(uint32_t count)
 {
-    const LaiueJournalServiceV1 provider = {.structSize = LAIUE_JOURNAL_SERVICE_V1_BASE_SIZE,
-                                            .abiVersion = LAIUE_JOURNAL_SERVICE_ABI_VERSION_1,
-                                            .create = MemoryCreate,
-                                            .open = MemoryOpen,
-                                            .close = MemoryClose,
-                                            .sequence = MemorySequence,
-                                            .append = MemoryAppend,
-                                            .replay = MemoryReplay};
     static const char *const labels[][3] = {
         {"replay_random_1", "replay_random_8", "replay_random_256"},
         {"replay_sorted_1", "replay_sorted_8", "replay_sorted_256"},
@@ -380,11 +396,7 @@ static void MeasureIndex(uint32_t count)
         {
             const uint32_t width = widths[w], commits = count / width;
             Prepare(count, width, layout);
-            LaiueKv *store = NULL;
-            Require(LaiueKvCreate(&provider, path, &store) == LAIUE_JOURNAL_OK, "memory create");
-            for (uint32_t i = 0u; i < commits; ++i)
-                Require(LaiueKvCommit(store, i, inserts + i * width, width) == LAIUE_JOURNAL_OK,
-                        "memory insert");
+            LaiueKv *store = Seed(&memory, commits, width);
             const uint64_t checksum = VerifyStore(store, count, commits);
             if (layout == 0u && width == BATCH)
             {
@@ -403,7 +415,7 @@ static void MeasureIndex(uint32_t count)
             for (uint32_t pass = 0u; pass < repeats + warmups; ++pass)
             {
                 const uint64_t start = PlatformMonotonicNanoseconds();
-                const uint32_t status = LaiueKvOpen(&provider, path, commits, &store);
+                const uint32_t status = LaiueKvOpen(&memory, path, commits, &store);
                 const uint64_t duration = PlatformMonotonicNanoseconds() - start;
                 if (pass >= warmups)
                     elapsed += duration;
@@ -416,23 +428,114 @@ static void MeasureIndex(uint32_t count)
         }
 }
 
+/* Key zero stores the event count in the first two bytes of a 64-byte
+ * record. Each burst appends increasing keys, then rolls back newest first. */
+static void MeasureEvents(const LaiueJournalServiceV1 *provider, uint32_t base)
+{
+    static LaiueKvMutation pairs[BATCH][2];
+    static uint8_t values[BATCH][sizeof(items[0].value)];
+    const uint32_t repeats = 4u;
+    uint64_t elapsed[2] = {0}, checksums[2] = {0};
+    Prepare(base + BATCH, BATCH, 1u);
+    Item *counter = &items[0];
+    counter->value[0] = (uint8_t)(base - 1u);
+    counter->value[1] = (uint8_t)((base - 1u) >> 8u);
+    uint64_t sequence = base / BATCH;
+    LaiueKv *store = Seed(provider, base / BATCH, BATCH);
+    for (uint32_t pass = 0u; pass <= repeats; ++pass)
+        for (uint32_t deleting = 0u; deleting < 2u; ++deleting)
+        {
+            for (uint32_t i = 0u; i < BATCH; ++i)
+            {
+                const uint32_t key = base + (deleting ? BATCH - 1u - i : i);
+                const uint32_t events = key - deleting;
+                memcpy(values[i], counter->value, sizeof(values[i]));
+                values[i][0] = (uint8_t)events;
+                values[i][1] = (uint8_t)(events >> 8u);
+                pairs[i][0] = (LaiueKvMutation){LAIUE_KV_UPDATE,
+                                                inserts[0].key,
+                                                {values[i], sizeof(values[i])},
+                                                counter->version};
+                pairs[i][1] = inserts[key];
+                if (deleting)
+                    pairs[i][1] = (LaiueKvMutation){
+                        LAIUE_KV_DELETE, inserts[key].key, {NULL, 0u}, items[key].version};
+                counter->version = items[key].version = sequence + i + 1u;
+            }
+            const uint64_t start = PlatformMonotonicNanoseconds();
+            for (uint32_t i = 0u; i < BATCH; ++i)
+                Require(LaiueKvCommit(store, sequence + i, pairs[i], 2u) == LAIUE_JOURNAL_OK,
+                        "event pair");
+            const uint64_t duration = PlatformMonotonicNanoseconds() - start;
+            if (pass)
+                elapsed[deleting] += duration;
+            sequence += BATCH;
+            const uint32_t keys = deleting ? base : base + BATCH;
+            counter->value[0] = (uint8_t)(keys - 1u);
+            counter->value[1] = (uint8_t)((keys - 1u) >> 8u);
+            checksums[deleting] = VerifyStore(store, keys, sequence);
+        }
+    LaiueKvClose(store);
+    Require(LaiueKvOpen(provider, path, sequence, &store) == LAIUE_JOURNAL_OK &&
+                VerifyStore(store, base, sequence) == checksums[1],
+            "event recovery");
+    LaiueKvClose(store);
+    if (provider != &memory)
+        Require(PlatformFileDeleteUtf8(path), "cleanup");
+    const uint32_t operations = repeats * BATCH;
+    Row("update_insert", base, operations, operations * 2u, elapsed[0], checksums[0]);
+    Row("update_delete", base, operations, operations * 2u, elapsed[1], checksums[1]);
+}
+
 LAIUE_TEST_ENTRY(KvBenchmarkEntry)
 {
     LaiueTestRuntimeWrite(
         "benchmark,scenario,keys,value_bytes,operations,items,total_ns,checksum\n");
     char option[2] = {0};
-    if (PlatformGetEnvironmentUtf8("LAIUE_KV_INDEX_BENCH", option, sizeof(option)) == 1u &&
-        option[0] == '1')
+    const uint32_t length =
+        PlatformGetEnvironmentUtf8("LAIUE_KV_INDEX_BENCH", option, sizeof(option));
+    const char mode = length == 1u ? option[0] : '0';
+    const bool events = mode == '2' || mode == '3';
+    const uint32_t capacity = events ? LAIUE_KV_MAX_KEYS : MAX_KEYS;
+    items = PlatformAllocate(capacity * sizeof(*items), false);
+    order = PlatformAllocate(capacity * sizeof(*order), true);
+    inserts = PlatformAllocate(capacity * sizeof(*inserts), false);
+    Require(items && order && inserts, "fixture");
+    if (mode == '1' || mode == '2')
     {
         history = PlatformAllocate(sizeof(*history), false);
         Require(history != NULL, "memory log");
+        history->capacity = capacity * 128u;
+        history->bytes = PlatformAllocate(history->capacity, false);
+        Require(history->bytes != NULL, "memory log bytes");
+    }
+    if (events)
+    {
+        const LaiueJournalServiceV1 *provider =
+            mode == '3' ? LaiueJournalGetStaticServiceV1() : &memory;
+        Require(provider != NULL, "journal");
+        MeasureEvents(provider, 1024u);
+        MeasureEvents(provider, 32768u);
+        MeasureEvents(provider, LAIUE_KV_MAX_KEYS - BATCH);
+    }
+    else if (mode == '1')
+    {
         MeasureIndex(256u);
         MeasureIndex(4096u);
         MeasureIndex(MAX_KEYS);
-        PlatformFree(history);
-        LAIUE_TEST_SUCCESS();
     }
-    Measure(256u);
-    Measure(4096u);
+    else
+    {
+        Measure(256u);
+        Measure(4096u);
+    }
+    if (history)
+    {
+        PlatformFree(history->bytes);
+        PlatformFree(history);
+    }
+    PlatformFree(inserts);
+    PlatformFree(order);
+    PlatformFree(items);
     LAIUE_TEST_SUCCESS();
 }
