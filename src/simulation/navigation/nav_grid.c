@@ -616,58 +616,122 @@ static bool SightClear(const uint16_t *steps, uint32_t from, uint32_t to, int32_
     }
     int32_t decision = dy - dx;
     int32_t index = (int32_t)from;
-    while (index != (int32_t)to)
+    /* Reflection through the midpoint maps each visited cell to
+     * sum - index. For an odd span the two walks overlap at the
+     * central crossing, including both side cells at a corner. */
+    const int32_t sum = (int32_t)(from + to);
+    for (int32_t i = 0; i < (dx + 1) / 2; ++i)
     {
         if (decision >= 0)
         {
-            if (!decision && !steps[index + sx])
+            if (!decision && (!steps[index + sx] || !steps[sum - index - sx]))
                 return false;
             index += sy;
-            if (!steps[index])
+            if (!steps[index] || !steps[sum - index])
                 return false;
             decision -= 2 * dx;
         }
         index += sx;
         decision += 2 * dy;
-        if (!steps[index])
+        if (!steps[index] || !steps[sum - index])
             return false;
     }
     return true;
 }
 
-static LaiueNavCell SightCell(const LaiueNavRect *bounds, uint32_t index)
+/* A search window can straddle chunk boundaries, including at negative
+ * coordinates. Split by local extents to avoid rounding world bounds up. */
+static uint32_t ChunkSpan(int64_t start, uint32_t left)
 {
-    return (LaiueNavCell){bounds->x + (int64_t)(index % bounds->width),
-                          bounds->y + (int64_t)(index / bounds->width)};
+    const uint32_t span = CHUNK_SIDE - ((uint32_t)start & CHUNK_MASK);
+    return left < span ? left : span;
 }
 
-static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, LaiueNavCell origin,
-                           LaiueNavSightNode *nodes, uint32_t area, uint16_t *steps)
+/* Fill either the packed mask for corner search or the flood's step
+ * buffer. With no chunks and a known open cell the whole grid is open. */
+static bool CollectWalls(const LaiueNavGrid *grid, const LaiueNavRect *bounds, NavWalls *walls,
+                         uint16_t *steps)
+{
+    if (!grid->count)
+        return false;
+    if (steps)
+        memset(steps, 0xff, (size_t)bounds->width * bounds->height * sizeof(*steps));
+    bool any = false;
+    for (uint32_t y = 0u; y < bounds->height;)
+    {
+        const int64_t top = bounds->y + y;
+        const uint32_t rows = ChunkSpan(top, bounds->height - y);
+        for (uint32_t x = 0u; x < bounds->width;)
+        {
+            const int64_t left = bounds->x + x;
+            const uint32_t columns = ChunkSpan(left, bounds->width - x);
+            const GridChunk *chunk = FindChunk(grid, FloorChunk(left), FloorChunk(top));
+            const uint8_t *cells = chunk ? chunk->cells : NULL;
+            const uint8_t uniform = chunk ? chunk->uniform : grid->defaultCost;
+            if (cells || !uniform)
+            {
+                const uint32_t offset = LocalIndex(left, top);
+                for (uint32_t row = 0u; row < rows; ++row)
+                {
+                    const uint32_t first = (y + row) * bounds->width + x;
+                    for (uint32_t col = 0u; col < columns; ++col)
+                        if (!cells || !cells[offset + row * CHUNK_SIDE + col])
+                        {
+                            const uint32_t i = first + col;
+                            if (steps)
+                                steps[i] = 0u;
+                            else
+                                walls->bits[i / 64u] |= UINT64_C(1) << (i % 64u);
+                            any = true;
+                        }
+                }
+            }
+            x += columns;
+        }
+        y += rows;
+    }
+    return any;
+}
+
+static inline void SightVisit(uint16_t *steps, uint16_t *pending, uint32_t *count, uint32_t index,
+                              uint16_t level)
+{
+    if (steps[index] == UINT16_MAX)
+    {
+        steps[index] = level;
+        pending[(*count)++] = (uint16_t)index;
+    }
+}
+
+static inline void SightSelect(uint32_t cost, uint32_t index, uint32_t *best, uint32_t *slot)
+{
+    if (cost < *best)
+    {
+        *best = cost;
+        *slot = index;
+    }
+}
+
+static void BuildSightTree(const LaiueNavGrid *grid, const LaiueNavRect *bounds,
+                           LaiueNavCell origin, LaiueNavSightNode *nodes, uint32_t area,
+                           uint16_t *steps)
 {
     /* Шаги по четырём сторонам дают нижнюю оценку для проверки
      * видимости. Любой видимый отрезок допускает ровно |dx| + |dy|
      * таких шагов, в том числе у углов. Отдельные острова пропускаем. */
     const uint32_t root = AreaIndex(bounds, origin.x, origin.y);
     uint16_t *pending = steps + area;
-    bool clear = true;
-    for (uint32_t i = 0; i < area; ++i)
+    if (!CollectWalls(grid, bounds, NULL, steps))
     {
-        const LaiueNavCell cell = SightCell(bounds, i);
-        const bool open = ReadCell(reader, cell.x, cell.y) != 0u;
-        if (!open)
-            clear = false;
-        steps[i] = open ? UINT16_MAX : 0u;
-        nodes[i] = (LaiueNavSightNode){UINT32_MAX, UINT32_MAX};
-    }
-    nodes[root] = (LaiueNavSightNode){0u, root};
-    if (clear)
-    {
+        nodes[root] = (LaiueNavSightNode){0u, root};
         for (uint32_t i = 0; i < area; ++i)
             if (i != root)
                 SightDirect(nodes, bounds->width, root, i);
         return;
     }
 
+    memset(nodes, 0xff, (size_t)area * sizeof(*nodes));
+    nodes[root] = (LaiueNavSightNode){0u, root};
     steps[root] = 1u; /* Ноль остаётся только у стен. */
     pending[0] = (uint16_t)root;
     uint32_t left = bounds->width, right = 0u, top = bounds->height, bottom = 0u;
@@ -684,19 +748,16 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
             top = y;
         if (y > bottom)
             bottom = y;
-        for (uint32_t d = 0; d < 8u; d += 2u)
-        {
-            const uint32_t nx = x + (uint32_t)directionX[d];
-            const uint32_t ny = y + (uint32_t)directionY[d];
-            if (nx >= bounds->width || ny >= bounds->height)
-                continue;
-            const uint32_t next = nx + ny * bounds->width;
-            if (steps[next] == UINT16_MAX)
-            {
-                steps[next] = (uint16_t)(steps[index] + 1u);
-                pending[count++] = (uint16_t)next;
-            }
-        }
+        /* Preserve the east, south, west, north order of equal paths. */
+        const uint16_t level = (uint16_t)(steps[index] + 1u);
+        if (x + 1u < bounds->width)
+            SightVisit(steps, pending, &count, index + 1u, level);
+        if (index + bounds->width < area)
+            SightVisit(steps, pending, &count, index + bounds->width, level);
+        if (x)
+            SightVisit(steps, pending, &count, index - 1u, level);
+        if (index >= bounds->width)
+            SightVisit(steps, pending, &count, index - bounds->width, level);
     }
 
     /* Если достижимая область заполняет свой прямоугольник, видны
@@ -709,6 +770,16 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
             SightDirect(nodes, bounds->width, root, index);
         }
         return;
+    }
+
+    /* Four-neighbour paths give an upper bound as well. Allow the
+     * equality case by one Q16 unit. An unrelaxed bound can never win
+     * selection. The first pending cell on its flood path has already
+     * been reached with cost at most the length of that path. */
+    for (uint32_t i = 1u; i < count; ++i)
+    {
+        const uint32_t index = pending[i];
+        nodes[index].cost = (steps[index] - 1u) * LAIUE_NAV_SIGHT_SCALE + 1u;
     }
 
     /* Дейкстра по видимым центрам без хранения графа. */
@@ -734,8 +805,8 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
         const uint32_t level = steps[current];
         uint32_t best = UINT32_MAX, slot = 0u;
         /* В хвосте сохраняется порядок обхода в ширину. Перестановки при
-         * удалении затрагивают только активную часть. Остальные клетки
-         * ещё не могли получить конечную стоимость ни на одном шаге. */
+         * удалении затрагивают только активную часть. Для клеток в хвосте
+         * пока известна лишь верхняя граница, предка у них ещё нет. */
         if (active > count)
             active = count;
         while (active < count && steps[pending[active]] <= level + range)
@@ -744,9 +815,14 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
         {
             LaiueNavSightNode *next = &nodes[pending[i]];
             /* Напрямую от корня или общего предка уже не длиннее
-             * пути через current. Такие лучи проверять незачем. */
-            if (next->parent != root && next->parent != base.parent && next->cost > base.cost &&
-                Distance(level, steps[pending[i]]) <= range)
+             * пути через current. Оставляем выбор минимума на коротком
+             * пути без чтения steps для уже видимых клеток. */
+            if (next->parent == root || next->parent == base.parent)
+            {
+                SightSelect(next->cost, i, &best, &slot);
+                continue;
+            }
+            if (next->cost > base.cost && Distance(level, steps[pending[i]]) <= range)
             {
                 const uint32_t row = (uint32_t)(((uint64_t)pending[i] * reciprocal) >> 24);
                 const int32_t dx = (int32_t)(pending[i] - row * bounds->width) - (int32_t)x;
@@ -770,11 +846,7 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
                     }
                 }
             }
-            if (next->cost < best)
-            {
-                best = next->cost;
-                slot = i;
-            }
+            SightSelect(next->cost, i, &best, &slot);
         }
         if (!indirect || best == UINT32_MAX)
             break;
@@ -809,7 +881,7 @@ LaiueNavStatus LaiueNavGridBuildSightTree(const LaiueNavGrid *grid, const LaiueN
     uint16_t *steps = area <= 512u ? local : PlatformAllocate(sizeof(*steps) * 2u * area, false);
     if (!steps)
         return LAIUE_NAV_OUT_OF_MEMORY;
-    BuildSightTree(&reader, bounds, origin, nodes, area, steps);
+    BuildSightTree(grid, bounds, origin, nodes, area, steps);
     if (steps != local)
         PlatformFree(steps);
     return LAIUE_NAV_OK;
@@ -981,13 +1053,7 @@ void LaiueNavGridClearancePath(const LaiueNavGrid *grid, const LaiueNavRect *bou
         !ReadCell(&reader, start.x, start.y) || !ReadCell(&reader, goal.x, goal.y))
         return;
     NavWalls walls = {.width = bounds->width, .height = bounds->height};
-    for (uint32_t y = 0u; y < walls.height; ++y)
-        for (uint32_t x = 0u; x < walls.width; ++x)
-            if (!ReadCell(&reader, bounds->x + x, bounds->y + y))
-            {
-                const uint32_t i = y * walls.width + x;
-                walls.bits[i / 64u] |= UINT64_C(1) << (i % 64u);
-            }
-    NavSearchCorners(&walls, LocalCenter(bounds, start), LocalCenter(bounds, goal), clearance,
-                     points, capacity, result);
+    const bool any = CollectWalls(grid, bounds, &walls, NULL);
+    NavSearchCorners(any ? &walls : NULL, LocalCenter(bounds, start), LocalCenter(bounds, goal),
+                     clearance, points, capacity, result);
 }

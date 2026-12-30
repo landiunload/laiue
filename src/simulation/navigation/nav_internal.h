@@ -158,6 +158,7 @@ typedef struct NavWalls
     uint32_t width, height;
 } NavWalls;
 
+/* NULL walls denotes a window with no obstacles. */
 void NavSearchCorners(const NavWalls *walls, LaiueNavPoint256 start, LaiueNavPoint256 goal,
                       uint32_t clearance, LaiueNavPoint256 *points, uint32_t capacity,
                       LaiueNavPathResult *result);
