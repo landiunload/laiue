@@ -75,6 +75,81 @@ static bool Inside(const LaiueNavRect *rect, int64_t x, int64_t y)
            y < rect->y + (int64_t)rect->height;
 }
 
+static void CheckEmptyFlow(const LaiueNavGrid *grid, const LaiueNavRect *large)
+{
+    LaiueNavFlowField *field = NULL;
+    Expect(LaiueNavFlowFieldCreate(&field) == LAIUE_NAV_OK, "create flow");
+    const LaiueNavRect small = {0, 0, 3u, 1u};
+    const LaiueNavCell goals[] = {{0, 0}, {large->width, 0}, {2, 0}};
+    for (uint32_t pass = 0u; pass < 3u; ++pass)
+    {
+        /* One blocked goal, one outside both windows, then a valid one. */
+        Expect(LaiueNavFlowFieldBuild(field, grid, &small, goals, 3u) == LAIUE_NAV_OK &&
+                   LaiueNavFlowFieldCost(field, 1, 0) == LAIUE_NAV_GRID_STRAIGHT_STEP &&
+                   LaiueNavFlowFieldDirection(field, 1, 0) == 0u,
+               "flow reaches the last valid goal");
+        if (pass == 2u)
+            break;
+        const uint32_t previous = allocateCalls;
+        failAllocateCall = previous + 1u;
+        Expect(LaiueNavFlowFieldBuild(field, grid, large, pass ? goals : NULL, pass ? 2u : 0u) ==
+                       LAIUE_NAV_OK &&
+                   allocateCalls == previous,
+               "empty flow needs no workspace growth");
+        failAllocateCall = 0u;
+        Expect(LaiueNavFlowFieldDirection(field, 1, 0) == LAIUE_NAV_FLOW_NONE &&
+                   LaiueNavFlowFieldCost(field, 1, 0) == LAIUE_NAV_FLOW_UNREACHABLE &&
+                   LaiueNavFlowFieldCost(field, 2, 0) == LAIUE_NAV_FLOW_UNREACHABLE,
+               "empty flow clears previous directions and goals");
+    }
+    LaiueNavFlowFieldDestroy(field);
+}
+
+static void CheckGridAllocation(LaiueNavQuery *query)
+{
+    const LaiueNavGridDesc desc = {.structSize = sizeof(desc), .defaultCost = 1u};
+    LaiueNavGrid *grid = NULL;
+    Expect(LaiueNavGridCreate(&desc, &grid) == LAIUE_NAV_OK &&
+               LaiueNavGridSetCell(grid, 0, 0, LAIUE_NAV_CELL_BLOCKED) == LAIUE_NAV_OK,
+           "create grid with blocked origin");
+    const LaiueNavRect large = {0, 0, 4096u, 4096u};
+    LaiueNavGridPathRequest request = {
+        .structSize = sizeof(request), .start = {1, 0}, .goal = {1, 0}, .bounds = large};
+    LaiueNavPathResult result = {.structSize = sizeof(result)};
+    LaiueNavCell path[2] = {{-1, -1}, {-1, -1}};
+    const uint32_t previous = allocateCalls;
+    failAllocateCall = previous + 1u;
+    LaiueNavGridFindPath(grid, query, &request, path, 1u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_FOUND &&
+               result.count == 1u && result.expansions == 1u && result.cost == 0u &&
+               path[0].x == 1 && path[0].y == 0,
+           "start at goal returns one cell");
+    LaiueNavQueryGetPath(query, NULL, 0u, &result);
+    Expect(result.status == LAIUE_NAV_INVALID_ARGUMENT, "grid search replaces graph result");
+    LaiueNavGridFindPath(grid, query, &request, NULL, 0u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_BUFFER_TOO_SMALL &&
+               result.count == 1u && result.expansions == 1u && result.cost == 0u,
+           "trivial grid path reports required capacity");
+    request.start.x = 0;
+    request.goal.x = 0;
+    LaiueNavGridFindPath(grid, query, &request, path, 1u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_NO_PATH &&
+               result.count == 0u && result.expansions == 0u && result.cost == 0u &&
+               allocateCalls == previous,
+           "blocked start at goal has no path and trivial searches allocate nothing");
+    failAllocateCall = 0u;
+    request.start.x = 1;
+    request.goal.x = 2;
+    request.bounds = (LaiueNavRect){0, 0, 3u, 1u};
+    LaiueNavGridFindPath(grid, query, &request, path, 2u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_FOUND &&
+               result.count == 2u && result.cost == LAIUE_NAV_GRID_STRAIGHT_STEP &&
+               path[0].x == 1 && path[0].y == 0 && path[1].x == 2 && path[1].y == 0,
+           "ordinary grid search after trivial paths");
+    CheckEmptyFlow(grid, &large);
+    LaiueNavGridDestroy(grid);
+}
+
 static void CheckGraphAllocation(void)
 {
     LaiueNavGraph *graph = NULL;
@@ -121,11 +196,12 @@ static void CheckGraphAllocation(void)
     failAllocateCall = 0u;
     LaiueNavQueryGetPath(query, &path, 1u, &result);
     Expect(result.status == LAIUE_NAV_OK && result.cost == 160u && path == edge, "fallback path");
+    CheckGridAllocation(query);
     LaiueNavFindPath(graph, query, &request, &path, 1u, &result);
     Expect(result.status == LAIUE_NAV_OK && result.cost == 160u && path == edge, "retry path");
     LaiueNavQueryDestroy(query);
     LaiueNavGraphDestroy(graph);
-    Expect(liveAllocations == 0u, "all graph allocations released");
+    Expect(liveAllocations == 0u, "all graph, grid and flow allocations released");
 }
 
 LAIUE_TEST_ENTRY(NavigationFailureTestEntryPoint)

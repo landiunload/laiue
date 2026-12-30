@@ -5,7 +5,8 @@
 // одиночный A* между случайными перекрёстками, тот же пакет на всех ядрах,
 // A* по сетке свободного движения и построение поля потока. Из повторов
 // берётся минимум. Контрольная сумма путей не должна меняться между
-// сборками: это проверка детерминизма.
+// сборками: это проверка детерминизма. LAIUE_NAV_GRID_BENCH=1 запускает
+// только короткую серию по сетке после прогрева, без выбора минимума.
 
 #include "navigation/navigation.h"
 #include "platform/system.h"
@@ -236,8 +237,144 @@ static uint64_t Checksum(void)
     return sum;
 }
 
+/* На открытой карте остаются концы отрезка. В коридоре шириной в одну
+ * клетку остаётся каждый поворот, включая случай без единого сокращения. */
+static void MeasureSmooth(const char *label, uint32_t turn, uint32_t rise, uint32_t batches)
+{
+    enum
+    {
+        length = 257,
+        batch = 16
+    };
+    static LaiueNavCell source[length], paths[batch][length];
+    const LaiueNavGridDesc desc = {sizeof(desc), (uint8_t)(turn ? 0u : 1u)};
+    LaiueNavGrid *grid = NULL;
+    if (LaiueNavGridCreate(&desc, &grid) != LAIUE_NAV_OK)
+        Fail(label);
+    for (uint32_t i = 1u; i < length; ++i)
+    {
+        const bool vertical = turn && ((i - 1u) / turn) % 2u;
+        source[i].x = source[i - 1u].x + !vertical;
+        source[i].y = source[i - 1u].y + (vertical || (rise && i % rise == 0u));
+    }
+    if (turn)
+        for (uint32_t i = 0u; i < length; ++i)
+            if (LaiueNavGridSetCell(grid, source[i].x, source[i].y, 1u) != LAIUE_NAV_OK)
+                Fail(label);
+
+    const uint32_t stride = turn ? turn : length - 1u;
+    double seconds = 0.0;
+    for (uint32_t n = 0u; n <= batches; ++n)
+    {
+        uint32_t counts[batch];
+        for (uint32_t i = 0u; i < batch; ++i)
+            memcpy(paths[i], source, sizeof(source));
+        const double start = PlatformMonotonicSeconds();
+        for (uint32_t i = 0u; i < batch; ++i)
+            counts[i] = LaiueNavGridSmoothPath(grid, paths[i], length);
+        const double elapsed = PlatformMonotonicSeconds() - start;
+        if (n != 0u)
+            seconds += elapsed;
+        for (uint32_t i = 0u; i < batch; ++i)
+        {
+            if (counts[i] != 1u + (length - 1u) / stride)
+                Fail(label);
+            for (uint32_t j = 0u; j < counts[i]; ++j)
+                if (paths[i][j].x != source[j * stride].x || paths[i][j].y != source[j * stride].y)
+                    Fail(label);
+        }
+    }
+    Report(label, seconds, batches * batch, "paths");
+    LaiueNavGridDestroy(grid);
+}
+
+static void MeasureGrid(void)
+{
+    MeasureSmooth("smooth straight", 0u, 0u, 16u);
+    MeasureSmooth("smooth diagonal", 0u, 1u, 8u);
+    MeasureSmooth("smooth stairs", 0u, 3u, 8u);
+    MeasureSmooth("smooth turns", 16u, 0u, 64u);
+    MeasureSmooth("smooth tight", 1u, 0u, 128u);
+
+    const LaiueNavGridDesc desc = {sizeof(desc), 1u};
+    const LaiueNavRect wall = {64, 0, 1u, 74u};
+    const LaiueNavCell goal = {127, 127};
+    LaiueNavGrid *grid = NULL;
+    LaiueNavQuery *query = NULL;
+    if (LaiueNavGridCreate(&desc, &grid) != LAIUE_NAV_OK ||
+        LaiueNavGridFillRect(grid, &wall, 0u) != LAIUE_NAV_OK ||
+        LaiueNavQueryCreate(&query) != LAIUE_NAV_OK)
+        Fail("grid setup");
+
+    /* Обход через (63,74) и (65,74), без срезания углов. */
+    const uint32_t cost = 116u * LAIUE_NAV_GRID_DIAGONAL_STEP + 22u * LAIUE_NAV_GRID_STRAIGHT_STEP;
+    static LaiueNavCell path[256];
+    for (uint32_t route = 0u; route < 2u; ++route)
+    {
+        const char *label = route ? "grid detour" : "grid same";
+        const uint32_t repeats = route ? 160u : 500000u;
+        LaiueNavGridPathRequest request = {.structSize = sizeof(request),
+                                           .bounds = {0, 0, 512u, 512u}};
+        if (route)
+            request.goal = goal;
+        LaiueNavPathResult result = {.structSize = sizeof(result)};
+        LaiueNavGridFindPath(grid, query, &request, path, 256u, &result);
+        const double start = PlatformMonotonicSeconds();
+        for (uint32_t i = 0u; i < repeats; ++i)
+            LaiueNavGridFindPath(grid, query, &request, path, 256u, &result);
+        const double elapsed = PlatformMonotonicSeconds() - start;
+        if (result.status != LAIUE_NAV_OK || result.pathStatus != LAIUE_NAV_PATH_FOUND ||
+            result.cost != (route ? cost : 0u) || result.count != (route ? 139u : 1u) ||
+            path[0].x != 0 || path[0].y != 0 || path[result.count - 1u].x != request.goal.x ||
+            path[result.count - 1u].y != request.goal.y)
+            Fail(label);
+        Report(label, elapsed, repeats, "paths");
+        uint64_t sum = result.expansions;
+        for (uint32_t i = 0u; i < result.count; ++i)
+            sum = sum * 31u + (uint64_t)path[i].x * 512u + (uint64_t)path[i].y;
+        LaiueTestRuntimeWrite("  checksum ");
+        WriteUnsigned(sum);
+        LaiueTestRuntimeWrite("\n");
+    }
+    LaiueNavQueryDestroy(query);
+
+    const LaiueNavRect bounds = {0, 0, 128u, 128u};
+    LaiueNavFlowField *field = NULL;
+    if (LaiueNavFlowFieldCreate(&field) != LAIUE_NAV_OK)
+        Fail("flow setup");
+    /* Сначала заполняем поле, чтобы проверить сброс при удалении целей. */
+    for (uint32_t empty = 0u; empty < 2u; ++empty)
+    {
+        const char *label = empty ? "flow empty" : "flow detour";
+        const uint32_t repeats = empty ? 65536u : 20u;
+        if (LaiueNavFlowFieldBuild(field, grid, &bounds, &goal, 1u - empty) != LAIUE_NAV_OK)
+            Fail(label);
+        const double start = PlatformMonotonicSeconds();
+        for (uint32_t i = 0u; i < repeats; ++i)
+            if (LaiueNavFlowFieldBuild(field, grid, &bounds, &goal, 1u - empty) != LAIUE_NAV_OK)
+                Fail(label);
+        const double elapsed = PlatformMonotonicSeconds() - start;
+        if (LaiueNavFlowFieldCost(field, 0, 0) != (empty ? LAIUE_NAV_FLOW_UNREACHABLE : cost) ||
+            LaiueNavFlowFieldCost(field, goal.x, goal.y) !=
+                (empty ? LAIUE_NAV_FLOW_UNREACHABLE : 0u) ||
+            (LaiueNavFlowFieldDirection(field, 0, 0) == LAIUE_NAV_FLOW_NONE) != (empty != 0u))
+            Fail(label);
+        Report(label, elapsed, repeats, "fields");
+    }
+    LaiueNavFlowFieldDestroy(field);
+    LaiueNavGridDestroy(grid);
+}
+
 LAIUE_TEST_ENTRY(NavigationBenchmarkEntryPoint)
 {
+    char option[2] = {0};
+    if (PlatformGetEnvironmentUtf8("LAIUE_NAV_GRID_BENCH", option, sizeof(option)) == 1u &&
+        option[0] == '1')
+    {
+        MeasureGrid();
+        LAIUE_TEST_SUCCESS();
+    }
+
     double begin = PlatformMonotonicSeconds();
     LaiueNavGraph *graph = BuildGraph();
     Report("build 1M nodes / 4M edges", PlatformMonotonicSeconds() - begin, 0u, "");

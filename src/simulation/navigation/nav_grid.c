@@ -389,13 +389,23 @@ void LaiueNavGridFindPath(const LaiueNavGrid *grid, LaiueNavQuery *query,
         SetGridResult(outResult, LAIUE_NAV_PATH_NO_PATH, LAIUE_NAV_OK, 0u, 0u, 0u);
         return;
     }
-    if (!NavQueryReset(query, bounds.width * bounds.height))
+    const uint32_t start = AreaIndex(&bounds, request->start.x, request->start.y);
+    const uint32_t goal = AreaIndex(&bounds, request->goal.x, request->goal.y);
+    if (!NavQueryReset(query, start == goal ? 0u : bounds.width * bounds.height))
     {
         SetGridResult(outResult, LAIUE_NAV_PATH_ERROR, LAIUE_NAV_OUT_OF_MEMORY, 0u, 0u, 0u);
         return;
     }
-    const uint32_t start = AreaIndex(&bounds, request->start.x, request->start.y);
-    const uint32_t goal = AreaIndex(&bounds, request->goal.x, request->goal.y);
+    if (start == goal)
+    {
+        query->state = LAIUE_NAV_PATH_FOUND;
+        query->expansions = 1u;
+        if (capacity != 0u)
+            cells[0] = request->start;
+        SetGridResult(outResult, capacity ? LAIUE_NAV_PATH_FOUND : LAIUE_NAV_PATH_BUFFER_TOO_SMALL,
+                      LAIUE_NAV_OK, 1u, query->expansions, 0u);
+        return;
+    }
     NavQuerySet(query, start, 0u, NAV_NONE);
     LaiueNavPathStatus state = LAIUE_NAV_PATH_NO_PATH;
     if (!NavHeapPush(query,
@@ -488,7 +498,8 @@ void LaiueNavGridFindPath(const LaiueNavGrid *grid, LaiueNavQuery *query,
 
 /* Прямая из from в to проходит только по клеткам со стоимостью от 1 до
  * limit. Проход точно через угол проверяет обе клетки у угла. */
-static bool LineOfSight(CellReader *reader, LaiueNavCell from, LaiueNavCell to, uint8_t limit)
+static bool LineOfSight(CellReader *reader, LaiueNavCell from, LaiueNavCell visible,
+                        LaiueNavCell to, uint8_t limit)
 {
     const int64_t stepX = to.x >= from.x ? 1 : -1;
     const int64_t stepY = to.y >= from.y ? 1 : -1;
@@ -498,13 +509,20 @@ static bool LineOfSight(CellReader *reader, LaiueNavCell from, LaiueNavCell to, 
         return false;
     int64_t x = from.x;
     int64_t y = from.y;
-    uint64_t passedX = 0u;
-    uint64_t passedY = 0u;
-    while (passedX < spanX || passedY < spanY)
+    /* До visible путь проверен с тем же или меньшим лимитом. На том же
+     * луче можно продолжить обход от её центра. Обе длины не больше 2^30. */
+    const uint64_t prefixX = (uint64_t)((visible.x - from.x) * stepX);
+    const uint64_t prefixY = (uint64_t)((visible.y - from.y) * stepY);
+    if (prefixX <= spanX && prefixY <= spanY && prefixX * spanY == prefixY * spanX)
     {
-        /* Сравниваются (passedX + 0.5) / spanX и (passedY + 0.5) / spanY. */
-        const int64_t decision =
-            (int64_t)((1u + 2u * passedX) * spanY) - (int64_t)((1u + 2u * passedY) * spanX);
+        x = visible.x;
+        y = visible.y;
+    }
+    /* В центре клетки на луче разность до следующих границ такая же,
+     * как в начале. Каждый шаг сдвигает только пересечённые границы. */
+    int64_t decision = (int64_t)spanY - (int64_t)spanX;
+    while (x != to.x || y != to.y)
+    {
         if (decision == 0)
         {
             const uint8_t sideA = ReadCell(reader, x + stepX, y);
@@ -514,18 +532,17 @@ static bool LineOfSight(CellReader *reader, LaiueNavCell from, LaiueNavCell to, 
                 return false;
             x += stepX;
             y += stepY;
-            ++passedX;
-            ++passedY;
+            decision += 2 * ((int64_t)spanY - (int64_t)spanX);
         }
         else if (decision < 0)
         {
             x += stepX;
-            ++passedX;
+            decision += 2 * (int64_t)spanY;
         }
         else
         {
             y += stepY;
-            ++passedY;
+            decision -= 2 * (int64_t)spanX;
         }
         const uint8_t cost = ReadCell(reader, x, y);
         if (cost == LAIUE_NAV_CELL_BLOCKED || cost > limit)
@@ -544,16 +561,15 @@ uint32_t LaiueNavGridSmoothPath(const LaiueNavGrid *grid, LaiueNavCell *cells, u
     while (anchor < count - 1u)
     {
         uint32_t reach = anchor + 1u;
+        LaiueNavCell visible = cells[anchor];
         uint8_t limit = ReadCell(&reader, cells[reach].x, cells[reach].y);
         for (uint32_t candidate = anchor + 2u; candidate < count; ++candidate)
         {
-            const uint8_t cost =
-                ReadCell(&reader, cells[candidate - 1u].x, cells[candidate - 1u].y);
-            const uint8_t candidateLimit = cost > limit ? cost : limit;
             const uint8_t end = ReadCell(&reader, cells[candidate].x, cells[candidate].y);
-            const uint8_t combined = end > candidateLimit ? end : candidateLimit;
-            if (!LineOfSight(&reader, cells[anchor], cells[candidate], combined))
+            const uint8_t combined = end > limit ? end : limit;
+            if (!LineOfSight(&reader, cells[anchor], visible, cells[candidate], combined))
                 break;
+            visible = cells[candidate];
             reach = candidate;
             limit = combined;
         }
@@ -583,6 +599,25 @@ void LaiueNavFlowFieldDestroy(LaiueNavFlowField *field)
     PlatformFree(field);
 }
 
+static bool PrepareFlowField(LaiueNavFlowField *field, const LaiueNavRect *bounds)
+{
+    const uint32_t area = bounds->width * bounds->height;
+    if (!NavQueryReset(&field->query, area))
+        return false;
+    if (area > field->directionCapacity)
+    {
+        uint8_t *directions = PlatformAllocate(area, false);
+        if (directions == NULL)
+            return false;
+        PlatformFree(field->directions);
+        field->directions = directions;
+        field->directionCapacity = area;
+    }
+    memset(field->directions, LAIUE_NAV_FLOW_NONE, area);
+    field->bounds = *bounds;
+    return true;
+}
+
 LaiueNavStatus LaiueNavFlowFieldBuild(LaiueNavFlowField *field, const LaiueNavGrid *grid,
                                       const LaiueNavRect *bounds, const LaiueNavCell *goals,
                                       uint32_t goalCount)
@@ -594,21 +629,7 @@ LaiueNavStatus LaiueNavFlowFieldBuild(LaiueNavFlowField *field, const LaiueNavGr
         bounds->y > INT64_MAX - (int64_t)bounds->height)
         return LAIUE_NAV_INVALID_ARGUMENT;
     field->built = false;
-    const uint32_t area = bounds->width * bounds->height;
-    LaiueNavQuery *query = &field->query;
-    if (!NavQueryReset(query, area))
-        return LAIUE_NAV_OUT_OF_MEMORY;
-    if (area > field->directionCapacity)
-    {
-        uint8_t *directions = PlatformAllocate(area, false);
-        if (directions == NULL)
-            return LAIUE_NAV_OUT_OF_MEMORY;
-        PlatformFree(field->directions);
-        field->directions = directions;
-        field->directionCapacity = area;
-    }
-    memset(field->directions, LAIUE_NAV_FLOW_NONE, area);
-    field->bounds = *bounds;
+    LaiueNavQuery *query = NULL;
     CellReader reader = {grid, NULL, 0, 0, false};
     for (uint32_t index = 0u; index < goalCount; ++index)
     {
@@ -616,6 +637,13 @@ LaiueNavStatus LaiueNavFlowFieldBuild(LaiueNavFlowField *field, const LaiueNavGr
         if (!Inside(bounds, goal.x, goal.y) ||
             ReadCell(&reader, goal.x, goal.y) == LAIUE_NAV_CELL_BLOCKED)
             continue;
+        /* Пустое поле не требует памяти под окно и не выдаёт старых направлений. */
+        if (query == NULL)
+        {
+            if (!PrepareFlowField(field, bounds))
+                return LAIUE_NAV_OUT_OF_MEMORY;
+            query = &field->query;
+        }
         const uint32_t node = AreaIndex(bounds, goal.x, goal.y);
         if (NavQueryVisited(query, node))
             continue;
@@ -623,6 +651,8 @@ LaiueNavStatus LaiueNavFlowFieldBuild(LaiueNavFlowField *field, const LaiueNavGr
         if (!NavHeapPush(query, 0u, 0u, node))
             return LAIUE_NAV_OUT_OF_MEMORY;
     }
+    if (query == NULL)
+        return LAIUE_NAV_OK;
     /* Дейкстра от целей назад: шаг v → u стоит как вход агента в u,
      * поэтому стоимость клетки совпадает с прямым поиском из неё. */
     while (query->heapCount != 0u)

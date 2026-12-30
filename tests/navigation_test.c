@@ -699,6 +699,55 @@ static void TestGrid(LaiueNavQuery *query)
     LaiueNavGridDestroy(grid);
 }
 
+static void TestSmoothPrefixes(void)
+{
+    const LaiueNavGridDesc desc = {sizeof(desc), 1u};
+    LaiueNavGrid *grid = NULL;
+    Expect(LaiueNavGridCreate(&desc, &grid) == LAIUE_NAV_OK &&
+               LaiueNavGridSetCell(grid, 1, 0, 0u) == LAIUE_NAV_OK &&
+               LaiueNavGridSetCell(grid, 2, 10, 7u) == LAIUE_NAV_OK &&
+               LaiueNavGridSetCell(grid, 5, 10, 7u) == LAIUE_NAV_OK &&
+               LaiueNavGridSetCell(grid, 8, 10, 7u) == LAIUE_NAV_OK,
+           "smoothing wall and terrain");
+
+    static const struct
+    {
+        LaiueNavCell path[4];
+        uint32_t via; /* Index of the retained waypoint, or zero for a direct line. */
+        const char *reason;
+    } cases[] = {
+        {{{0, 0}, {2, 0}, {4, 0}, {7, 0}}, 1u, "first sparse segment is not verified yet"},
+        {{{-2, -2}, {-1, -1}, {0, 0}, {2, 2}}, 2u, "corner beyond the verified diagonal"},
+        {{{2, 2}, {2, 1}, {1, 1}, {-1, -1}}, 2u, "opposite side of the same corner"},
+        {{{-7, -2}, {-4, -1}, {-1, 0}, {5, 2}}, 2u, "corner on a sparse 3:1 ray"},
+        {{{0, -1}, {1, -1}, {2, -1}, {4, 1}}, 2u, "turn must be checked from the anchor"},
+        {{{0, 0}, {0, 0}, {0, 0}, {3, 0}}, 2u, "zero length prefix cannot bypass a wall"},
+        {{{2, 10}, {3, 10}, {4, 10}, {0, 10}}, 0u, "reversal excludes the expensive anchor"},
+        {{{0, 10}, {2, 10}, {4, 10}, {7, 10}}, 0u, "retain the highest waypoint cost"},
+        {{{3, 10}, {3, 10}, {4, 10}, {6, 10}}, 2u, "expensive cell beyond cheap prefix"},
+        {{{3, 10}, {3, 10}, {4, 10}, {8, 10}}, 0u, "endpoint raises the cost limit"},
+        {{{INT64_MIN, 0}, {INT64_MIN + 1, 0}, {INT64_MIN + 2, 0}, {INT64_MAX, 0}},
+         2u,
+         "oversized extension after a short prefix"},
+        {{{INT64_MAX, 0}, {INT64_MAX - 1, 1}, {INT64_MAX - 2, 2}, {INT64_MAX - 5, 5}},
+         0u,
+         "diagonal from the coordinate limit"},
+    };
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        const LaiueNavCell *path = cases[i].path;
+        const uint32_t via = cases[i].via;
+        const uint32_t count = via ? 3u : 2u;
+        memcpy(cells, path, sizeof(cases[i].path));
+        Expect(LaiueNavGridSmoothPath(grid, cells, 4u) == count && cells[0].x == path[0].x &&
+                   cells[0].y == path[0].y &&
+                   (!via || (cells[1].x == path[via].x && cells[1].y == path[via].y)) &&
+                   cells[count - 1u].x == path[3].x && cells[count - 1u].y == path[3].y,
+               cases[i].reason);
+    }
+    LaiueNavGridDestroy(grid);
+}
+
 static void TestGridCoordinateLimits(LaiueNavQuery *query)
 {
     const LaiueNavGridDesc desc = {sizeof(desc), 1u};
@@ -771,6 +820,7 @@ LAIUE_TEST_ENTRY(NavigationTestEntryPoint)
     TestLiveSearch(queries[0]);
     TestEdits(queries[0]);
     TestGrid(queries[1]);
+    TestSmoothPrefixes();
     TestGridCoordinateLimits(queries[1]);
 
     LaiueTaskPoolDestroy(pool);
