@@ -582,12 +582,57 @@ uint32_t LaiueNavGridSmoothPath(const LaiueNavGrid *grid, LaiueNavCell *cells, u
 /* Округление вверх сохраняет неравенство треугольника. Любая достижимая
  * клетка доступна и соседними шагами, поэтому даже 4095 диагоналей плюс
  * один отрезок через всю карту укладываются в uint32_t. */
-static uint32_t SightDistance(LaiueNavCell from, LaiueNavCell to)
+static uint64_t SightSquared(uint64_t dx, uint64_t dy)
 {
-    const uint64_t dx = Distance(from.x, to.x);
-    const uint64_t dy = Distance(from.y, to.y);
-    const uint64_t squared = (dx * dx + dy * dy) * LAIUE_NAV_SIGHT_SCALE * LAIUE_NAV_SIGHT_SCALE;
+    return (dx * dx + dy * dy) * LAIUE_NAV_SIGHT_SCALE * LAIUE_NAV_SIGHT_SCALE;
+}
+
+static uint32_t SightDistance(uint64_t squared)
+{
     return (uint32_t)NavIntegerSqrt(squared - 1u) + 1u;
+}
+
+static void SightDirect(LaiueNavSightNode *nodes, uint32_t width, uint32_t root, uint32_t index)
+{
+    const uint64_t dx = Distance(root % width, index % width);
+    const uint64_t dy = Distance(root / width, index / width);
+    nodes[index] = (LaiueNavSightNode){SightDistance(SightSquared(dx, dy)), root};
+}
+
+/* Оба конца и все пересечения внутри снимка. Та же проверка углов, что
+ * в LineOfSight, но по локальным смещениям без повторного поиска чанков. */
+static bool SightClear(const uint16_t *steps, uint32_t from, uint32_t to, int32_t dx, int32_t dy,
+                       int32_t width)
+{
+    const int32_t sx = dx >= 0 ? 1 : -1;
+    const int32_t sy = dy >= 0 ? width : -width;
+    dx = dx >= 0 ? dx : -dx;
+    dy = dy >= 0 ? dy : -dy;
+    int32_t decision = dy - dx;
+    int32_t index = (int32_t)from;
+    while (index != (int32_t)to)
+    {
+        if (decision == 0)
+        {
+            if (!steps[index + sx] || !steps[index + sy])
+                return false;
+            index += sx + sy;
+            decision += 2 * (dy - dx);
+        }
+        else if (decision < 0)
+        {
+            index += sx;
+            decision += 2 * dy;
+        }
+        else
+        {
+            index += sy;
+            decision -= 2 * dx;
+        }
+        if (!steps[index])
+            return false;
+    }
+    return true;
 }
 
 static LaiueNavCell SightCell(const LaiueNavRect *bounds, uint32_t index)
@@ -619,11 +664,11 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
     {
         for (uint32_t i = 0; i < area; ++i)
             if (i != root)
-                nodes[i] = (LaiueNavSightNode){SightDistance(origin, SightCell(bounds, i)), root};
+                SightDirect(nodes, bounds->width, root, i);
         return;
     }
 
-    steps[root] = 0u;
+    steps[root] = 1u; /* Ноль остаётся только у стен. */
     pending[0] = (uint16_t)root;
     uint32_t left = bounds->width, right = 0u, top = bounds->height, bottom = 0u;
     uint32_t count = 1u;
@@ -661,18 +706,22 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
         for (uint32_t i = 1u; i < count; ++i)
         {
             const uint32_t index = pending[i];
-            nodes[index] =
-                (LaiueNavSightNode){SightDistance(origin, SightCell(bounds, index)), root};
+            SightDirect(nodes, bounds->width, root, index);
         }
         return;
     }
 
     /* Дейкстра по видимым центрам без хранения графа. */
-    uint32_t current = root;
+    /* index < 4096. Ошибка округления вверх меньше 4096 / 2^24,
+     * а шаг между соседними дробями не меньше 1 / 4096. Частное
+     * получается точным без деления для каждой пары клеток. */
+    _Static_assert(LAIUE_NAV_SIGHT_MAXIMUM_AREA <= 4096u,
+                   "sight index exceeds reciprocal precision");
+    const uint32_t reciprocal = ((1u << 24) + bounds->width - 1u) / bounds->width;
+    uint32_t current = root, active = 1u;
     pending[0] = pending[--count];
     while (count)
     {
-        const LaiueNavCell from = SightCell(bounds, current);
         const LaiueNavSightNode base = nodes[current];
         /* Самая дальняя клетка по числу прямых шагов лежит в углу.
          * За этой границей можно пропустить и перевод индекса в координаты. */
@@ -681,8 +730,15 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
                                (y - top > bottom - y ? y - top : bottom - y);
         const uint32_t level = steps[current];
         uint32_t best = UINT32_MAX, slot = 0u;
-        bool allDirect = true;
-        for (uint32_t i = 0; i < count; ++i)
+        /* В хвосте сохраняется порядок обхода в ширину. Перестановки при
+         * удалении затрагивают только активную часть. Остальные клетки
+         * ещё не могли получить конечную стоимость ни на одном шаге. */
+        if (active > count)
+            active = count;
+        while (active < count && steps[pending[active]] <= level + range)
+            ++active;
+        bool allDirect = active == count;
+        for (uint32_t i = 0; i < active; ++i)
         {
             LaiueNavSightNode *next = &nodes[pending[i]];
             /* Напрямую от корня или общего предка уже не длиннее
@@ -690,13 +746,20 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
             if (next->parent != root && next->parent != base.parent && next->cost > base.cost &&
                 Distance(level, steps[pending[i]]) <= range)
             {
-                const LaiueNavCell to = SightCell(bounds, pending[i]);
-                const uint32_t delta = (uint32_t)Distance(level, steps[pending[i]]);
-                if (delta <= Distance(from.x, to.x) + Distance(from.y, to.y))
+                const uint32_t row = (uint32_t)(((uint64_t)pending[i] * reciprocal) >> 24);
+                const int32_t dx = (int32_t)(pending[i] - row * bounds->width) - (int32_t)x;
+                const int32_t dy = (int32_t)row - (int32_t)y;
+                const uint32_t ax = (uint32_t)(dx >= 0 ? dx : -dx);
+                const uint32_t ay = (uint32_t)(dy >= 0 ? dy : -dy);
+                if (Distance(level, steps[pending[i]]) <= ax + ay)
                 {
-                    const uint32_t cost = base.cost + SightDistance(from, to);
-                    if (cost < next->cost && LineOfSight(reader, from, from, to, UINT8_MAX))
-                        *next = (LaiueNavSightNode){cost, current};
+                    /* Округление вверх. Только строго более короткий путь
+                     * меняет родителя, равные варианты сохраняют порядок. */
+                    const uint64_t limit = next->cost - base.cost - 1u;
+                    const uint64_t squared = SightSquared(ax, ay);
+                    if (squared <= limit * limit &&
+                        SightClear(steps, current, pending[i], dx, dy, (int32_t)bounds->width))
+                        *next = (LaiueNavSightNode){base.cost + SightDistance(squared), current};
                 }
             }
             if (next->parent != root)
