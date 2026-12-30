@@ -7,6 +7,7 @@
 
 static uint32_t calls, failAt;
 static size_t liveBytes;
+static void *rejectGrowthOf;
 
 static void Expect(bool condition, const char *reason)
 {
@@ -40,7 +41,7 @@ typedef union Allocation
 
 void *PersistTestReallocate(void *memory, size_t size, bool zero)
 {
-    if (++calls == failAt)
+    if (++calls == failAt || (memory != NULL && memory == rejectGrowthOf))
         return NULL;
     Expect(size != 0u && size <= SIZE_MAX - sizeof(Allocation), "invalid allocation size");
     Allocation *old = memory == NULL ? NULL : (Allocation *)memory - 1;
@@ -142,6 +143,12 @@ static void TestCopyRemaining(void)
                LaiuePersistDocumentCopySection(doc, &reader, 2u) == LAIUE_PERSIST_OK &&
                LaiuePersistDocumentCopySection(doc, &reader, 0u) == LAIUE_PERSIST_OK,
            "seed unordered sections");
+    /* No sorting, even if the single match is at the end. */
+    LaiuePersistReader single = {.entries = entries, .count = 1u};
+    failAt = calls + 1u;
+    Expect(LaiuePersistDocumentCopyRemaining(doc, &single) == LAIUE_PERSIST_OK && doc->count == 2u,
+           "one name in an unordered document needs no temporary index");
+    failAt = 0u;
     const size_t retained = liveBytes;
     failAt = calls + 1u;
     Expect(LaiuePersistDocumentCopyRemaining(doc, &reader) == LAIUE_PERSIST_OUT_OF_MEMORY &&
@@ -166,6 +173,82 @@ static void TestCopyRemaining(void)
     failAt = 0u;
     LaiuePersistDocumentDestroy(doc);
     Expect(liveBytes == 0u, "copy releases every allocation");
+}
+
+static void TestCopyGrowthFailure(const char *names)
+{
+    static PersistEntry entries[] = {
+        {.name = "b"}, {.name = "p", .flags = 0x80u}, {.name = "q"}, {.name = "r"}};
+    LaiuePersistReader reader = {.entries = entries, .count = 4u};
+    const LaiuePersistDocumentDesc desc = {.structSize = sizeof(desc)};
+    LaiuePersistDocument *doc = NULL;
+    Expect(LaiuePersistDocumentCreate(&desc, &doc) == LAIUE_PERSIST_OK, "create for copy growth");
+    for (uint32_t i = 0u; i < 15u; ++i)
+    {
+        const char name[] = {names[i], 0};
+        const LaiuePersistSectionDesc section = {.structSize = sizeof(section), .name = name};
+        Expect(LaiuePersistDocumentAddBorrowed(doc, &section, &names[i], 1u) == LAIUE_PERSIST_OK,
+               "seed borrowed sections");
+    }
+
+    /* One missing section fits before growth. Allow any temporary index allocation. */
+    const size_t retained = liveBytes;
+    rejectGrowthOf = doc->sections;
+    const LaiuePersistStatus status = LaiuePersistDocumentCopyRemaining(doc, &reader);
+    rejectGrowthOf = NULL;
+    Expect(status == LAIUE_PERSIST_OUT_OF_MEMORY && liveBytes == retained && doc->count == 15u,
+           "failed growth must not retain a partial copy");
+    for (uint32_t i = 0u; i < doc->count; ++i)
+    {
+        const PersistSection *section = &doc->sections[i];
+        Expect(section->kind == PERSIST_SECTION_BORROWED && section->name[0] == names[i] &&
+                   section->name[1] == 0 && section->borrowed.bytes == (const uint8_t *)&names[i] &&
+                   section->borrowed.size == 1u,
+               "original sections survive failed growth without reader references");
+    }
+    LaiuePersistReader retry = {.entries = entries, .count = 4u};
+    Expect(LaiuePersistDocumentCopyRemaining(doc, &retry) == LAIUE_PERSIST_OK && doc->count == 18u,
+           "retry copies only missing sections");
+    for (uint32_t i = 1u; i < retry.count; ++i)
+    {
+        const PersistSection *section = &doc->sections[15u + i - 1u];
+        Expect(section->kind == PERSIST_SECTION_COPIED && section->source.reader == &retry &&
+                   section->source.index == i && section->flags == entries[i].flags &&
+                   PersistNameCompare(section->name, entries[i].name) == 0,
+               "retry uses only the replacement reader and retains unknown flags");
+    }
+    LaiuePersistDocumentDestroy(doc);
+    Expect(liveBytes == 0u, "copy growth releases every allocation");
+}
+
+static void TestBulkCopy(void)
+{
+    static PersistEntry entries[1024];
+    static const char digits[] = "0123456789abcdef";
+    LaiuePersistReader reader = {.entries = entries, .count = 1024u};
+    for (uint32_t i = 0u; i < reader.count; ++i)
+    {
+        entries[i].name[0] = digits[i >> 8u];
+        entries[i].name[1] = digits[(i >> 4u) & 15u];
+        entries[i].name[2] = digits[i & 15u];
+    }
+    const LaiuePersistDocumentDesc desc = {.structSize = sizeof(desc)};
+    LaiuePersistDocument *doc = NULL;
+    Expect(LaiuePersistDocumentCreate(&desc, &doc) == LAIUE_PERSIST_OK, "create for bulk copy");
+    const uint32_t before = calls;
+    const size_t initial = liveBytes;
+    Expect(LaiuePersistDocumentCopyRemaining(doc, &reader) == LAIUE_PERSIST_OK &&
+               doc->count == reader.count,
+           "copy full directory");
+    LaiueTestRuntimeWrite("persist bulk copy allocations=");
+    WriteNumber(calls - before);
+    LaiueTestRuntimeWrite(", section bytes=");
+    WriteNumber(liveBytes - initial);
+    LaiueTestRuntimeWrite("\n");
+    Expect(calls == before + 1u && liveBytes - initial == sizeof(PersistSection) * reader.count,
+           "reserve the full directory once without excess capacity");
+    LaiuePersistDocumentDestroy(doc);
+    Expect(liveBytes == 0u, "bulk copy releases its storage");
 }
 
 static uint32_t BuildDocument(uint32_t reject, LaiueArenaV1 *arena)
@@ -223,6 +306,10 @@ LAIUE_TEST_ENTRY(PersistFailureTestEntryPoint)
     LaiueArenaV1 arena;
     Expect(LaiueArenaInit(&arena, bytes, sizeof(bytes)), "initialize workspace");
     (void)BuildDocument(0u, &arena);
+    TestBulkCopy();
     TestCopyRemaining();
+    TestCopyGrowthFailure("abcdefghijklmno");
+    /* With q and r still before z, growth fails during the merge. */
+    TestCopyGrowthFailure("znmlkjihgfedcba");
     LAIUE_TEST_SUCCESS();
 }
