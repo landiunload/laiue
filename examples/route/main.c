@@ -19,11 +19,12 @@ typedef struct Demo
     LaiueGraphicsDeviceV2 *device;
     LaiueGraphicsHandle scenery, vertices, indices;
     Route route;
+    LaiueNavSightNode *sight;
     LaiueNavCell initial;
     Caption caption;
     Mesh mesh;
     double start;
-    bool dirty, failed, recovering;
+    bool dirty, failed, recovering, shortest;
 } Demo;
 
 static void InputEvent(void *ctx, void *event)
@@ -169,6 +170,36 @@ static void FrameFailure(Demo *demo, bool canRetry)
     }
 }
 
+static bool SelectPath(Demo *demo, bool shortest)
+{
+    Route *route = &demo->route;
+    if (shortest)
+    {
+        if (!demo->sight)
+        {
+            LaiueNavSightNode *tree = PlatformAllocate(RouteCells * sizeof(*tree), false);
+            if (!tree)
+                return false;
+            if (!RouteBuildSight(route, tree))
+            {
+                PlatformFree(tree);
+                return false;
+            }
+            demo->sight = tree;
+        }
+        if (!RouteShortest(route, demo->sight))
+            return false;
+    }
+    else
+    {
+        memcpy(route->scratch, route->path, route->pathCount * sizeof(*route->path));
+        if (!RouteSmooth(route, route->pathCount))
+            return false;
+    }
+    demo->shortest = shortest;
+    return true;
+}
+
 static void Frame(void *ctx)
 {
     Demo *demo = ctx;
@@ -200,17 +231,33 @@ static void Frame(void *ctx)
     else if (resized)
         demo->graphics->resize(demo->device, width, height);
     const View view = Fit(width, height);
+    const bool available = RouteSupportsSight(&demo->route);
     if (demo->inputs->wasMouseButtonPressed(demo->input, INPUT_MOUSE_BUTTON_LEFT))
     {
         int32_t x = 0, y = 0;
         windows->getCursorClientPosition(window, &x, &y);
-        if ((float)x > 0.8f * (float)width && (float)y > 0.86f * (float)height)
+        const bool bottom = demo->caption.count && demo->caption.width == width &&
+                            demo->caption.height == height && (float)y > 0.86f * (float)height;
+        if (bottom && (float)x >= 0.8f * (float)width)
         {
-            (void)RouteTarget(&demo->route, (int)demo->initial.x, (int)demo->initial.y);
+            if (RouteTarget(&demo->route, (int)demo->initial.x, (int)demo->initial.y))
+                demo->shortest = false;
+            else if (demo->shortest)
+                (void)SelectPath(demo, false);
             demo->dirty = true;
         }
+        else if (bottom && available && (float)x >= 0.5f * (float)width)
+        {
+            const bool shortest = (float)x >= 0.65f * (float)width;
+            if (demo->shortest != shortest && SelectPath(demo, shortest))
+                demo->dirty = true;
+        }
         else if (Pick(&demo->route, view, x, y))
+        {
+            if (demo->shortest)
+                demo->shortest = RouteShortest(&demo->route, demo->sight);
             demo->dirty = true;
+        }
     }
     demo->inputs->endFrame(demo->input);
     LaiueGraphicsDeviceV2 *device = demo->device;
@@ -220,7 +267,7 @@ static void Frame(void *ctx)
         .viewProjection = {xScale * view.scale, 0, 0, 0, 0, yScale * view.scale, 0, 0, 0, 0, 1, 0,
                            xScale * view.left - 1, yScale * view.top + 1, 0, 1}};
     CaptionPrepare(&demo->caption, device, width, height, demo->route.pathCount,
-                   demo->route.smoothCount);
+                   demo->route.smoothCount, available, demo->shortest);
     if (!Prepare(demo) || !device->setCamera(device, &camera))
     {
         FrameFailure(demo, false);
@@ -292,7 +339,7 @@ static bool Open(Demo *demo, const char *provider, const char *providerId)
                                     LAIUE_GRAPHICS_DEVICE_SERVICE_V2_CONTEXT_SIZE, NULL, NULL);
     const LaiueNavigationServiceV1 *nav = LaiueModuleHostQueryService(
         demo->host, LAIUE_NAVIGATION_SERVICE_NAME, LAIUE_NAVIGATION_SERVICE_ABI_VERSION_1,
-        sizeof(*nav), NULL, NULL);
+        LAIUE_NAVIGATION_SERVICE_V1_BASE_SIZE, NULL, NULL);
     if (!demo->windows || !demo->windows->deferNextFrame || !demo->inputs || !demo->graphics ||
         !RouteOpen(&demo->route, nav))
         return false;
@@ -321,6 +368,8 @@ static void Close(Demo *demo)
         demo->inputs->destroy(demo->input);
     if (demo->window)
         demo->windows->destroy(demo->window);
+    if (demo->sight)
+        PlatformFree(demo->sight);
     RouteClose(&demo->route);
     if (demo->host)
         LaiueModuleHostDestroy(demo->host);
