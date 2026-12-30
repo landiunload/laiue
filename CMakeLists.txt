@@ -367,7 +367,7 @@ laiue_install_headers(laiue_mod mod
     modding/mod/mod.h modding/mod/mod_api.h modding/mod/mod_host.h
     modding/mod/mod_manifest.h modding/mod/mod_types.h modding/mod/module_api.h
     modding/mod/module_service.h modding/mod/module_manifest.h
-    modding/mod/module_profile.h modding/mod/module_host.h)
+    modding/mod/module_profile.h modding/mod/module_host.h modding/mod/live_module.h)
 laiue_install_headers(laiue_graphics_api graphics
     graphics/graphics_api.h graphics/graphics_device_service.h
     graphics/graphics_device_v2.h)
@@ -424,8 +424,9 @@ install(DIRECTORY "${PROJECT_SOURCE_DIR}/docs/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/docs"
     COMPONENT Engine
     FILES_MATCHING PATTERN "*.md")
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/sdk/native_module_template/"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/native_module_template"
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/sdk/native_module_template"
+                  "${PROJECT_SOURCE_DIR}/sdk/live_module"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk"
     COMPONENT Engine
     FILES_MATCHING
         PATTERN "CMakeLists.txt"
@@ -433,12 +434,14 @@ install(DIRECTORY "${PROJECT_SOURCE_DIR}/sdk/native_module_template/"
         PATTERN "*.h"
         PATTERN "*.cmake"
         PATTERN "*.laiue"
+        PATTERN "watch.py"
         PATTERN "*.md")
 
 configure_package_config_file(
     "${PROJECT_SOURCE_DIR}/cmake/laiue-config.cmake.in"
     "${PROJECT_BINARY_DIR}/laiue-config.cmake"
-    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/laiue")
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/laiue"
+    PATH_VARS CMAKE_INSTALL_DATADIR)
 write_basic_package_version_file(
     "${PROJECT_BINARY_DIR}/laiue-config-version.cmake"
     VERSION "${PROJECT_VERSION}"
