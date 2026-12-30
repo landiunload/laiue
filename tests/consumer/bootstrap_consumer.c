@@ -194,20 +194,48 @@ static bool CheckCsv(void)
 #if defined(LAIUE_CONSUMER_HAS_JSON)
 #include "json/json_service.h"
 
+static const struct
+{
+    uint32_t kind, depth;
+    const char *text;
+} jsonEvents[] = {
+    {LAIUE_JSON_BEGIN_OBJECT, 0u, "{"},
+    {LAIUE_JSON_KEY, 1u, "rows"},
+    {LAIUE_JSON_BEGIN_ARRAY, 1u, "["},
+    {LAIUE_JSON_NUMBER, 2u, "-7"},
+    {LAIUE_JSON_NUMBER, 2u, "18446744073709551615"},
+    {LAIUE_JSON_NUMBER, 2u, "2.50"},
+    {LAIUE_JSON_TRUE, 2u, "true"},
+    {LAIUE_JSON_NULL, 2u, "null"},
+    {LAIUE_JSON_STRING, 2u, "a\"b\n"},
+    {LAIUE_JSON_END_ARRAY, 1u, "]"},
+    {LAIUE_JSON_END_OBJECT, 0u, "}"},
+};
+
+static bool CheckJsonEvent(void *context, const LaiueJsonEventV1 *event)
+{
+    const size_t i = (*(size_t *)context)++;
+    return i < sizeof(jsonEvents) / sizeof(jsonEvents[0]) && event && event->data &&
+           event->kind == jsonEvents[i].kind && event->depth == jsonEvents[i].depth &&
+           event->size == strlen(jsonEvents[i].text) &&
+           !memcmp(event->data, jsonEvents[i].text, event->size);
+}
+
 static bool CheckJson(void)
 {
     LaiueModuleHost *owner = NULL;
     LaiueModuleDiagnostic diagnostic;
     const LaiueJsonServiceV1 *api =
         LaiueModuleOpenServiceV1("json", LAIUE_JSON_SERVICE_NAME, LAIUE_JSON_SERVICE_ABI_VERSION_1,
-                                 sizeof(*api), &owner, &diagnostic);
+                                 LAIUE_JSON_SERVICE_V1_WRITER_SIZE, &owner, &diagnostic);
     if (!api)
         return false;
     static const char expected[] =
         "{\"rows\":[-7,18446744073709551615,2.50,true,null,\"a\\\"b\\n\"]}";
     char bytes[sizeof(expected) - 1u];
     LaiueJsonWriterV1 writer = {.structSize = sizeof(writer)};
-    size_t written = 0u;
+    char scratch[4];
+    size_t written = 0u, offset = 0u, count = 0u;
     const bool valid =
         api->init && api->beginObject && api->key && api->beginArray && api->i64 && api->u64 &&
         api->number && api->boolean && api->nullValue && api->string && api->end && api->finish &&
@@ -220,7 +248,11 @@ static bool CheckJson(void)
         api->boolean(&writer, true) == LAIUE_JSON_OK && api->nullValue(&writer) == LAIUE_JSON_OK &&
         api->string(&writer, "a\"b\n", 4u) == LAIUE_JSON_OK && api->end(&writer) == LAIUE_JSON_OK &&
         api->end(&writer) == LAIUE_JSON_OK && api->finish(&writer, &written) == LAIUE_JSON_OK &&
-        written == sizeof(bytes) && !memcmp(bytes, expected, written);
+        written == sizeof(bytes) && !memcmp(bytes, expected, written) &&
+        LaiueJsonServiceV1HasReader(api, api->structSize) &&
+        api->read(bytes, written, scratch, sizeof(scratch), CheckJsonEvent, &count, &offset) ==
+            LAIUE_JSON_OK &&
+        offset == written && count == sizeof(jsonEvents) / sizeof(jsonEvents[0]);
     LaiueModuleHostDestroy(owner);
     return valid;
 }

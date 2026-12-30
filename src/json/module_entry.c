@@ -16,6 +16,7 @@ static const LaiueJsonServiceV1 service = {
     .u64 = LaiueJsonU64,
     .number = LaiueJsonNumber,
     .finish = LaiueJsonFinish,
+    .read = LaiueJsonRead,
 };
 
 static uint32_t ModuleCreate(const LaiueModuleHostV1 *host, void **outContext)

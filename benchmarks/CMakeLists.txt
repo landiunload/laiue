@@ -26,6 +26,8 @@ endif()
 if(TARGET laiue_json)
     laiue_add_harness(laiue_json_benchmark JsonBenchmarkEntryPoint json_benchmark.c
         LIBRARIES laiue::json laiue::platform_support)
+    laiue_add_harness(laiue_json_read_benchmark JsonReadBenchmarkEntryPoint json_read_benchmark.c
+        LIBRARIES laiue::json laiue::platform_support)
 endif()
 
 if(TARGET laiue_deadline)

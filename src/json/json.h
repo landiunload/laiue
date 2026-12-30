@@ -10,6 +10,7 @@
 #define LAIUE_JSON_MALFORMED 2u
 #define LAIUE_JSON_LIMIT 3u
 #define LAIUE_JSON_STATE 4u
+#define LAIUE_JSON_CANCELLED 5u
 #define LAIUE_JSON_MAX_DEPTH 64u
 
 /* One writer per document, owned by the caller. Set structSize before Init.
@@ -51,3 +52,41 @@ LAIUE_JSON_API uint32_t LaiueJsonI64(LaiueJsonWriterV1 *writer, int64_t value);
 LAIUE_JSON_API uint32_t LaiueJsonU64(LaiueJsonWriterV1 *writer, uint64_t value);
 LAIUE_JSON_API uint32_t LaiueJsonNumber(LaiueJsonWriterV1 *writer, const char *bytes, size_t size);
 LAIUE_JSON_API uint32_t LaiueJsonFinish(LaiueJsonWriterV1 *writer, size_t *written);
+
+/* Event kinds. Paired delimiters have the same depth, with the root at 0. */
+#define LAIUE_JSON_BEGIN_OBJECT 1u
+#define LAIUE_JSON_END_OBJECT 2u
+#define LAIUE_JSON_BEGIN_ARRAY 3u
+#define LAIUE_JSON_END_ARRAY 4u
+#define LAIUE_JSON_KEY 5u
+#define LAIUE_JSON_STRING 6u
+#define LAIUE_JSON_NUMBER 7u
+#define LAIUE_JSON_TRUE 8u
+#define LAIUE_JSON_FALSE 9u
+#define LAIUE_JSON_NULL 10u
+
+typedef struct LaiueJsonEventV1
+{
+    uint32_t kind, depth;
+    /* Decoded UTF-8 for keys and strings, original token otherwise.
+     * Byte spans may contain NUL and have no terminator. */
+    const char *data;
+    size_t size, offset;
+} LaiueJsonEventV1;
+
+typedef bool (*LaiueJsonVisitFn)(void *context, const LaiueJsonEventV1 *event);
+
+/* Read one complete UTF-8 document with at most MAX_DEPTH containers.
+ * Pass NULL for visit to validate only, without scratch. With a visitor,
+ * only strings containing escapes need scratch, reused for each decoded
+ * key or value. Plain strings borrow the input. All events and their data
+ * are borrowed only during the call to visit. Keep the input immutable.
+ * Input, scratch and offset must be pairwise disjoint. NULL spans
+ * require zero length.
+ * Duplicate keys are delivered in order. A false result stops the scan
+ * with CANCELLED. Events before an error remain delivered. Commit only
+ * after OK. Optional offset receives the token or delimiter position on
+ * error, input size on success or missing input at EOF, unchanged on
+ * INVALID. LIMIT signals exhausted scratch or excessive nesting. */
+LAIUE_JSON_API uint32_t LaiueJsonRead(const char *data, size_t size, char *scratch, size_t capacity,
+                                      LaiueJsonVisitFn visit, void *context, size_t *offset);
