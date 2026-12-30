@@ -276,21 +276,29 @@ static bool SectionDescValid(const LaiuePersistSectionDesc *desc)
            PersistNameValid(desc->name, NULL) && (desc->flags & ~PERSIST_KNOWN_SECTION_FLAGS) == 0u;
 }
 
+static bool ReserveSections(LaiuePersistDocument *document, uint32_t required)
+{
+    if (required <= document->capacity)
+        return true;
+    if (required > LAIUE_PERSIST_MAXIMUM_SECTIONS)
+        return false;
+    uint32_t capacity = document->capacity ? document->capacity : 16u;
+    while (capacity < required)
+        capacity *= 2u;
+    PersistSection *grown =
+        PlatformReallocate(document->sections, (size_t)capacity * sizeof(*grown), false);
+    if (grown == NULL)
+        return false;
+    document->sections = grown;
+    document->capacity = capacity;
+    return true;
+}
+
 static PersistSection *AppendSection(LaiuePersistDocument *document,
                                      const LaiuePersistSectionDesc *desc, PersistSectionKind kind)
 {
-    if (document->count >= LAIUE_PERSIST_MAXIMUM_SECTIONS)
+    if (!ReserveSections(document, document->count + 1u))
         return NULL;
-    if (document->count == document->capacity)
-    {
-        const uint32_t capacity = document->capacity == 0u ? 16u : document->capacity * 2u;
-        PersistSection *grown =
-            PlatformReallocate(document->sections, (size_t)capacity * sizeof(*grown), false);
-        if (grown == NULL)
-            return NULL;
-        document->sections = grown;
-        document->capacity = capacity;
-    }
     PersistSection *section = &document->sections[document->count++];
     memset(section, 0, sizeof(*section));
     uint32_t length = 0u;
@@ -375,27 +383,28 @@ LaiuePersistStatus LaiuePersistDocumentAddProduced(LaiuePersistDocument *documen
     return LAIUE_PERSIST_OK;
 }
 
+/* Reader names are already validated and padded. Preserve unknown flags. */
+static void SetCopiedSection(PersistSection *section, LaiuePersistReader *reader, uint32_t index)
+{
+    const PersistEntry *entry = &reader->entries[index];
+    memcpy(section->name, entry->name, sizeof(section->name));
+    section->schemaVersion = entry->schemaVersion;
+    section->flags = entry->flags;
+    section->tag = entry->tag;
+    section->kind = PERSIST_SECTION_COPIED;
+    section->source.reader = reader;
+    section->source.index = index;
+}
+
 LaiuePersistStatus LaiuePersistDocumentCopySection(LaiuePersistDocument *document,
                                                    LaiuePersistReader *reader,
                                                    uint32_t sectionIndex)
 {
-    const PersistEntry *entry = PersistReaderEntry(reader, sectionIndex);
-    if (!PersistCanEdit(document) || entry == NULL)
+    if (!PersistCanEdit(document) || !PersistReaderEntry(reader, sectionIndex))
         return LAIUE_PERSIST_INVALID_ARGUMENT;
-    const LaiuePersistSectionDesc desc = {
-        .structSize = sizeof(desc),
-        .name = entry->name,
-        .schemaVersion = entry->schemaVersion,
-        .flags = entry->flags & PERSIST_KNOWN_SECTION_FLAGS,
-        .tag = entry->tag,
-    };
-    PersistSection *section = AppendSection(document, &desc, PERSIST_SECTION_COPIED);
-    if (section == NULL)
+    if (!ReserveSections(document, document->count + 1u))
         return LAIUE_PERSIST_OUT_OF_MEMORY;
-    /* Неизвестные флаги чужой версии переносятся как есть. */
-    section->flags = entry->flags;
-    section->source.reader = reader;
-    section->source.index = sectionIndex;
+    SetCopiedSection(&document->sections[document->count++], reader, sectionIndex);
     return LAIUE_PERSIST_OK;
 }
 
@@ -405,41 +414,66 @@ LaiuePersistStatus LaiuePersistDocumentCopyRemaining(LaiuePersistDocument *docum
     if (!PersistCanEdit(document) || reader == NULL)
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     const uint32_t existing = document->count;
+    /* A single lookup never needs a sorted index. */
+    if (reader->count == 1u)
+    {
+        for (uint32_t i = 0u; i < existing; ++i)
+            if (PersistNameCompare(document->sections[i].name, reader->entries[0].name) == 0)
+                return LAIUE_PERSIST_OK;
+        return LaiuePersistDocumentCopySection(document, reader, 0u);
+    }
     uint32_t *sorted = NULL;
-    if (!reader->count)
+    /* A matching prefix already covers these source names, even if the
+     * rest of the document is unordered. */
+    uint32_t index = 0u;
+    while (index < existing && index < reader->count &&
+           PersistNameCompare(document->sections[index].name, reader->entries[index].name) == 0)
+        ++index;
+    if (index == reader->count)
         return LAIUE_PERSIST_OK;
-    if (!PersistSectionsOrdered(document))
+    if (index < existing && !PersistSectionsOrdered(document))
     {
         sorted = PlatformAllocate((size_t)existing * 2u * sizeof(*sorted), false);
         if (sorted == NULL)
             return LAIUE_PERSIST_OUT_OF_MEMORY;
-        for (uint32_t index = 0u; index < existing; ++index)
-            sorted[index] = index;
+        for (uint32_t i = 0u; i < existing; ++i)
+            sorted[i] = i;
         PersistSortSections(document, sorted);
     }
-    /* Reader names are strictly increasing. Keep only indices across
-     * appends, which may move the document's section array. */
-    LaiuePersistStatus status = LAIUE_PERSIST_OK;
-    uint32_t cursor = 0u;
-    for (uint32_t index = 0u; index < reader->count && status == LAIUE_PERSIST_OK; ++index)
+    /* Publish the new count only after every reference is ready. Spare
+     * slots own no resources and are never visited on failure. */
+    uint32_t count = existing;
+    uint32_t cursor = sorted ? 0u : index;
+    while (cursor < existing && index < reader->count)
     {
-        const char *name = reader->entries[index].name;
-        int order = -1;
-        while (cursor < existing)
+        const uint32_t current = sorted ? sorted[cursor] : cursor;
+        const int order =
+            PersistNameCompare(document->sections[current].name, reader->entries[index].name);
+        if (order <= 0)
         {
-            const uint32_t current = sorted ? sorted[cursor] : cursor;
-            order = PersistNameCompare(document->sections[current].name, name);
-            if (order >= 0)
-                break;
             ++cursor;
+            if (order == 0)
+                ++index;
+            continue;
         }
-        if (order == 0)
-            ++cursor;
-        else
-            status = LaiuePersistDocumentCopySection(document, reader, index);
+        /* The reader alone has reader->count distinct names. */
+        if (count == document->capacity &&
+            !ReserveSections(document, count < reader->count ? reader->count : count + 1u))
+        {
+            PlatformFree(sorted);
+            return LAIUE_PERSIST_OUT_OF_MEMORY;
+        }
+        SetCopiedSection(&document->sections[count++], reader, index++);
     }
     PlatformFree(sorted);
-    return status;
+
+    /* All remaining names are new, including the empty-document case. */
+    if (!ReserveSections(document, count + (reader->count - index)))
+        return LAIUE_PERSIST_OUT_OF_MEMORY;
+    for (; index < reader->count; ++index)
+        SetCopiedSection(&document->sections[count++], reader, index);
+    document->count = count;
+    return LAIUE_PERSIST_OK;
 }
 
 void LaiuePersistBlobRelease(LaiuePersistBlob *blob)

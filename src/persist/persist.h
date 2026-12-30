@@ -241,8 +241,9 @@ LaiuePersistDocumentAddProduced(LaiuePersistDocument *document, const LaiuePersi
 LAIUE_PERSIST_API LaiuePersistStatus LaiuePersistDocumentCopySection(LaiuePersistDocument *document,
                                                                      LaiuePersistReader *reader,
                                                                      uint32_t sectionIndex);
-/* Переносит все секции reader, имён которых ещё нет в документе. Так
- * сохранение пишет заново только изменённое, а остальное копирует. */
+/* Переносит все секции reader, имён которых ещё нет в документе.
+ * При ошибке состав документа остаётся прежним. После успешного переноса
+ * держите reader открытым до завершения сохранения. */
 LAIUE_PERSIST_API LaiuePersistStatus
 LaiuePersistDocumentCopyRemaining(LaiuePersistDocument *document, LaiuePersistReader *reader);
 
