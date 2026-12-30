@@ -165,6 +165,11 @@ jobs:
         run: >
           cmake --build --preset windows-msvc-release
           --target laiue_engine_bundle
+      - name: Check live code replacement in the installed SDK
+        if: env.LAIUE_CI_PRESET == 'windows-msvc'
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: python tests/live_module_test.py build/windows-msvc/bundles/engine/Release
       - name: Upload Windows engine SDK
         if: env.LAIUE_CI_PRESET == 'windows-msvc'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -352,6 +357,12 @@ jobs:
         run: >
           cmake --build --preset linux-clang-release
           --target laiue_engine_bundle
+      - name: Check live code replacement in the installed SDK
+        if: env.LAIUE_CI_PRESET == 'linux-clang'
+        env:
+          CMAKE_GENERATOR: Ninja
+          CC: clang
+        run: python3 tests/live_module_test.py build/linux-clang/bundles/engine/Release
       - name: Verify the installed authentication service with libargon2
         if: env.LAIUE_CI_PRESET == 'linux-clang'
         run: |
