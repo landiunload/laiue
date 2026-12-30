@@ -6,10 +6,10 @@
 // borrowed-секции, то есть почти ноль), и отдельно — сколько длится фоновая
 // запись и чтение. Запись включает fsync, поэтому зависит от диска.
 
+#include "benchmark_csv.h"
 #include "persist/persist.h"
 #include "platform/system.h"
 #include "task/task_pool.h"
-#include "test_runtime.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -97,6 +97,126 @@ static bool CheckRegion(void *context, const LaiuePersistSectionInfo *info, cons
            memcmp(bytes, data + info->tag * REGION_BYTES, REGION_BYTES) == 0;
 }
 
+static uint32_t SectionBytes(uint32_t width, uint32_t index)
+{
+    static const uint32_t mixed[] = {0u, 1u, 63u, 1023u, 1024u, 1025u, 4095u, 4096u, 4097u, 16384u};
+    return width ? width : mixed[index % (sizeof(mixed) / sizeof(*mixed))];
+}
+
+static LaiuePersistDocument *BuildDocument(const uint8_t *data, uint32_t count, uint32_t width)
+{
+    const LaiuePersistDocumentDesc desc = {sizeof(desc), 1u, 1u};
+    LaiuePersistDocument *document = NULL;
+    LaiuePersistStatus status = LaiuePersistDocumentCreate(&desc, &document);
+    size_t offset = 0u;
+    for (uint32_t i = 0u; i < count && status == LAIUE_PERSIST_OK; ++i)
+    {
+        char name[32];
+        RegionName(i, name);
+        const LaiuePersistSectionDesc section = {sizeof(section), name, 1u, 0u, i};
+        const uint32_t size = SectionBytes(width, i);
+        status = LaiuePersistDocumentAddBorrowed(document, &section, data + offset, size);
+        offset += size;
+    }
+    if (status != LAIUE_PERSIST_OK)
+        Fail("document", status);
+    return document;
+}
+
+static uint64_t VerifyIo(LaiuePersistReader *reader, const uint8_t *data, uint8_t *buffer,
+                         uint32_t count, uint32_t width)
+{
+    uint64_t checksum = 0u;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        char name[32];
+        RegionName(i, name);
+        uint32_t index = 0u;
+        const uint32_t size = SectionBytes(width, i);
+        LaiuePersistSectionInfo section = {.structSize = sizeof(section)};
+        if (LaiuePersistReaderFind(reader, name, &index) != LAIUE_PERSIST_OK ||
+            !LaiuePersistReaderGetSection(reader, index, &section) || section.tag != i ||
+            section.rawSize != size ||
+            LaiuePersistReaderRead(reader, index, buffer, size) != LAIUE_PERSIST_OK ||
+            memcmp(buffer, data, size) != 0)
+            Fail("verify section", LAIUE_PERSIST_CORRUPT);
+        checksum = checksum * 31u + size + (size ? buffer[size - 1u] : 0u);
+        data += size;
+    }
+    return checksum;
+}
+
+/* LAIUE_PERSIST_IO=1 measures durable replacement and the two open modes.
+ * The file cache is warm. Document assembly and payload checks are untimed. */
+static void MeasureIo(const char *path, const char *scenario, uint32_t count, uint32_t width)
+{
+    size_t total = 0u;
+    uint32_t largest = 0u;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const uint32_t size = SectionBytes(width, i);
+        total += size;
+        if (size > largest)
+            largest = size;
+    }
+    uint8_t *data = PlatformAllocate(total + largest, false);
+    if (!data)
+        Fail("allocation", LAIUE_PERSIST_OUT_OF_MEMORY);
+    for (size_t i = 0u; i < total; ++i)
+        data[i] = (uint8_t)(i * 37u + (i >> 7u) + (i >> 16u));
+    LaiuePersistDocument *document = BuildDocument(data, count, width);
+
+    for (uint32_t codec = LAIUE_PERSIST_CODEC_NONE; codec <= LAIUE_PERSIST_CODEC_LZ; ++codec)
+    {
+        const LaiuePersistSaveDesc save = {
+            .structSize = sizeof(save), .path = path, .codec = codec};
+        LaiuePersistStatus status = LaiuePersistSave(document, &save);
+        if (status != LAIUE_PERSIST_OK)
+            Fail("warm save", status);
+        for (uint32_t sample = 0u; sample < 6u; ++sample)
+        {
+            const uint64_t start = PlatformMonotonicNanoseconds();
+            status = LaiuePersistSave(document, &save);
+            const uint64_t saved = PlatformMonotonicNanoseconds() - start;
+            if (status != LAIUE_PERSIST_OK)
+                Fail("save", status);
+            uint64_t elapsed[2] = {0};
+            LaiuePersistReader *reader = NULL;
+            for (uint32_t pass = 0u; pass < 2u; ++pass)
+            {
+                const uint32_t mode = (sample + pass) % 2u;
+                const LaiuePersistOpenDesc open = {
+                    .structSize = sizeof(open), .path = path, .verify = mode};
+                const uint64_t begin = PlatformMonotonicNanoseconds();
+                status = LaiuePersistOpen(&open, &reader, NULL);
+                elapsed[mode] = PlatformMonotonicNanoseconds() - begin;
+                if (status != LAIUE_PERSIST_OK)
+                    Fail("open", status);
+                if (pass == 0u)
+                    LaiuePersistClose(reader);
+            }
+            LaiuePersistFileInfo file = {.structSize = sizeof(file)};
+            if (!LaiuePersistReaderGetInfo(reader, &file) || file.sectionCount != count)
+                Fail("section count", LAIUE_PERSIST_CORRUPT);
+            const uint64_t checksum = VerifyIo(reader, data, data + total, count, width);
+            LaiuePersistClose(reader);
+            LaiueTestRuntimeWrite(scenario);
+            BenchmarkColumn(codec);
+            BenchmarkColumn(sample);
+            BenchmarkColumn(count);
+            BenchmarkColumn(total);
+            BenchmarkColumn(file.fileSize);
+            BenchmarkColumn(saved);
+            BenchmarkColumn(elapsed[LAIUE_PERSIST_VERIFY_STRUCTURE]);
+            BenchmarkColumn(elapsed[LAIUE_PERSIST_VERIFY_FULL]);
+            BenchmarkColumn(checksum);
+            LaiueTestRuntimeWrite("\n");
+        }
+    }
+    LaiuePersistDocumentDestroy(document);
+    PlatformFree(data);
+}
+
 LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
 {
     static char path[1000];
@@ -104,9 +224,30 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
     if (!PlatformExecutableDirectory(executable, 512u) ||
         !PlatformWideToUtf8(executable, path, 900u, NULL))
         Fail("executable directory", 0u);
-    uint32_t length = 0u;
+    size_t length = 0u;
     while (path[length] != '\0')
         ++length;
+    char option[2] = {0};
+    if (PlatformGetEnvironmentUtf8("LAIUE_PERSIST_IO", option, sizeof(option)) == 1u &&
+        option[0] == '1')
+    {
+        uint8_t salt[16];
+        if (!PlatformRandomBytes(salt, sizeof(salt)))
+            Fail("temporary name", LAIUE_PERSIST_IO_ERROR);
+        memcpy(path + length, "/persist-io-", sizeof("/persist-io-") - 1u);
+        length += sizeof("/persist-io-") - 1u;
+        for (uint32_t i = 0u; i < sizeof(salt); ++i)
+            path[length++] = "0123456789abcdef"[salt[i] & 15u];
+        memcpy(path + length, ".sav", sizeof(".sav"));
+        LaiueTestRuntimeWrite("scenario,codec,sample,sections,raw_bytes,file_bytes,save_ns,"
+                              "structure_ns,full_ns,checksum\n");
+        MeasureIo(path, "small", REGIONS, 64u);
+        MeasureIo(path, "mixed", 256u, 0u);
+        MeasureIo(path, "large", 1u, 1024u * 1024u + 1u);
+        if (!PlatformFileDeleteUtf8(path))
+            Fail("delete", LAIUE_PERSIST_IO_ERROR);
+        LAIUE_TEST_SUCCESS();
+    }
     memcpy(path + length, "/persist_benchmark.sav", sizeof("/persist_benchmark.sav"));
 
     uint8_t *data = PlatformAllocate((size_t)REGIONS * REGION_BYTES, false);
@@ -139,19 +280,7 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
     for (uint32_t variant = 0u; variant < 3u; ++variant)
     {
         double begin = PlatformMonotonicSeconds();
-        LaiuePersistDocumentDesc documentDesc = {sizeof(documentDesc), 1u, 1u};
-        LaiuePersistDocument *document = NULL;
-        LaiuePersistStatus status = LaiuePersistDocumentCreate(&documentDesc, &document);
-        for (uint32_t region = 0u; region < REGIONS && status == LAIUE_PERSIST_OK; ++region)
-        {
-            char name[32];
-            RegionName(region, name);
-            LaiuePersistSectionDesc section = {sizeof(section), name, 1u, 0u, region};
-            status = LaiuePersistDocumentAddBorrowed(
-                document, &section, data + (size_t)region * REGION_BYTES, REGION_BYTES);
-        }
-        if (status != LAIUE_PERSIST_OK)
-            Fail("document", status);
+        LaiuePersistDocument *document = BuildDocument(data, REGIONS, REGION_BYTES);
         Report("  main thread: build document", PlatformMonotonicSeconds() - begin, 0u);
         LaiuePersistSaveDesc save;
         memset(&save, 0, sizeof(save));
@@ -161,7 +290,7 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
         save.executor = variant == 2u ? &executor : NULL;
         LaiuePersistJob *job = NULL;
         begin = PlatformMonotonicSeconds();
-        status = LaiuePersistSaveStart(document, &save, &job);
+        LaiuePersistStatus status = LaiuePersistSaveStart(document, &save, &job);
         const double startCost = PlatformMonotonicSeconds() - begin;
         if (status != LAIUE_PERSIST_OK)
             Fail("save start", status);

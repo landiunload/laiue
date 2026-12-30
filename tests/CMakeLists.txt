@@ -266,6 +266,22 @@ laiue_add_harness(laiue_persist_failure_test PersistFailureTestEntryPoint
     persist_failure_test.c $<TARGET_OBJECTS:laiue_persist_failure_subject>
     STATIC LIBRARIES laiue::platform_support TEST laiue.persist.allocation_failure)
 
+# Count and fail file operations without instrumenting the shipped module.
+set(laiue_persist_io_sources)
+foreach(source save reader document crc lz)
+    configure_file("${laiue_src}/persist/persist_${source}.c"
+        "${CMAKE_CURRENT_BINARY_DIR}/persist_io_${source}.c" COPYONLY)
+    list(APPEND laiue_persist_io_sources "${CMAKE_CURRENT_BINARY_DIR}/persist_io_${source}.c")
+endforeach()
+add_library(laiue_persist_io_subject OBJECT ${laiue_persist_io_sources})
+target_link_libraries(laiue_persist_io_subject PRIVATE laiue_common)
+target_compile_definitions(laiue_persist_io_subject PRIVATE
+    LAIUE_STATIC=1 PlatformFileWrite=PersistTestWrite PlatformFileFlush=PersistTestFlush
+    PlatformFileReadAt=PersistTestReadAt PlatformAllocate=PersistIoAllocate)
+laiue_add_harness(laiue_persist_io_test PersistIoTestEntryPoint
+    persist_io_test.c $<TARGET_OBJECTS:laiue_persist_io_subject>
+    STATIC LIBRARIES laiue::platform_support TEST laiue.persist.section_io)
+
 if(TARGET laiue_latency)
     laiue_add_harness(laiue_latency_test LatencyTestEntryPoint latency_test.c
         LIBRARIES laiue::latency TEST laiue.latency.window)

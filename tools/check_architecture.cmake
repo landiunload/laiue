@@ -53,7 +53,7 @@ set(allowed_snapshot snapshot mod platform)
 set(allowed_task mod task platform)
 # Сохранения пишут файлы только через platform/system.h; параллельное
 # сжатие получает исполнителя задач таблицей, без импорта пула.
-set(allowed_persist mod persist platform task)
+set(allowed_persist mod persist platform task write_buffer)
 set(allowed_scene math mesh mod platform render scene world)
 set(allowed_voxel_render math mesh mod platform render scene voxel_render world)
 set(allowed_ui graphics math mod platform render ui)

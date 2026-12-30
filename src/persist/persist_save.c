@@ -1,5 +1,6 @@
 #include "persist/persist_crc.h"
 #include "persist/persist_internal.h"
+#include "write_buffer/write_buffer.h"
 
 #include <string.h>
 
@@ -20,6 +21,7 @@ typedef struct SaveState
     const LaiuePersistSaveDesc *desc;
     PersistProgressCounters *progress;
     PlatformWriteFile file;
+    LaiueWriteBuffer output;
     uint64_t written;
     uint8_t *directory;
     uint32_t *order;
@@ -33,11 +35,6 @@ typedef struct SaveState
     uint8_t *copyBuffer;
 } SaveState;
 
-static bool Cancelled(const SaveState *state)
-{
-    return state->progress != NULL && PlatformAtomicLoadU32Acquire(&state->progress->cancel) != 0u;
-}
-
 static void AddBytesDone(SaveState *state, uint64_t bytes)
 {
     if (state->progress != NULL)
@@ -50,18 +47,26 @@ static void AddBytesTotal(SaveState *state, uint64_t bytes)
         (void)PlatformAtomicAddI64(&state->progress->bytesTotal, (int64_t)bytes);
 }
 
-static LaiuePersistStatus WriteBytes(SaveState *state, const void *bytes, uint64_t size)
+static bool WriteToFile(void *context, const void *bytes, size_t size)
 {
     const uint8_t *source = bytes;
     while (size != 0u)
     {
         const uint32_t part = size > PERSIST_IO_CHUNK ? PERSIST_IO_CHUNK : (uint32_t)size;
-        if (!PlatformFileWrite(&state->file, source, part))
-            return LAIUE_PERSIST_IO_ERROR;
+        if (!PlatformFileWrite(context, source, part))
+            return false;
         source += part;
         size -= part;
-        state->written += part;
     }
+    return true;
+}
+
+static LaiuePersistStatus WriteBytes(SaveState *state, const void *bytes, size_t size)
+{
+    if (!LaiueWriteBufferWrite(&state->output, bytes, size))
+        return LAIUE_PERSIST_IO_ERROR;
+    /* Directory offsets include bytes still waiting for the next flush. */
+    state->written += size;
     return LAIUE_PERSIST_OK;
 }
 
@@ -148,7 +153,7 @@ static LaiuePersistStatus WriteGenerated(SaveState *state, uint32_t position, Pe
     const uint64_t blocks = BlockCount(entry->rawSize);
     for (uint64_t index = 0u; index < blocks; ++index)
     {
-        if (Cancelled(state))
+        if (PersistCancelled(state->progress))
             return LAIUE_PERSIST_CANCELLED;
         const uint8_t *raw;
         uint32_t rawLength;
@@ -201,7 +206,7 @@ static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *se
     uint32_t crc = 0u;
     for (uint64_t offset = 0u; offset < source->storedSize;)
     {
-        if (Cancelled(state))
+        if (PersistCancelled(state->progress))
             return LAIUE_PERSIST_CANCELLED;
         uint64_t part = source->storedSize - offset;
         if (part > PERSIST_IO_CHUNK)
@@ -211,7 +216,7 @@ static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *se
         if (status != LAIUE_PERSIST_OK)
             return status;
         crc = LaiuePersistCrc32c(crc, state->copyBuffer, part);
-        status = WriteBytes(state, state->copyBuffer, part);
+        status = WriteBytes(state, state->copyBuffer, (size_t)part);
         if (status != LAIUE_PERSIST_OK)
             return status;
         offset += part;
@@ -244,7 +249,7 @@ static LaiuePersistStatus WriteDirectoryAndEpilogue(SaveState *state)
 {
     const uint32_t count = state->document->count;
     const uint64_t directoryOffset = state->written;
-    const uint64_t directorySize = (uint64_t)count * PERSIST_ENTRY_SIZE;
+    const size_t directorySize = (size_t)count * PERSIST_ENTRY_SIZE;
     const uint32_t crc = LaiuePersistCrc32c(0u, state->directory, directorySize);
     const LaiuePersistStatus status = WriteBytes(state, state->directory, directorySize);
     if (status != LAIUE_PERSIST_OK)
@@ -301,15 +306,14 @@ static LaiuePersistStatus WriteFileBody(SaveState *state)
 typedef struct SavePaths
 {
     char temporary[PERSIST_PATH_CAPACITY];
-    char from[PERSIST_PATH_CAPACITY];
-    char to[PERSIST_PATH_CAPACITY];
+    char backup[2][PERSIST_PATH_CAPACITY];
 } SavePaths;
 
 /* Сдвигает path → path.1 → … → path.N; самая старая копия удаляется. */
 static LaiuePersistStatus RotateBackups(const char *path, uint32_t backupCount, SavePaths *paths)
 {
-    char *from = paths->from;
-    char *to = paths->to;
+    char *from = paths->backup[0];
+    char *to = paths->backup[1];
     char suffix[PERSIST_PATH_SUFFIX_CAPACITY];
     PersistBackupSuffix(backupCount, suffix);
     if (!PersistBuildPath(path, suffix, to) || !PlatformFileDeleteUtf8(to))
@@ -340,7 +344,7 @@ static LaiuePersistStatus ProduceSections(SaveState *state)
         PersistSection *section = &document->sections[index];
         if (section->kind != PERSIST_SECTION_PRODUCED)
             continue;
-        if (Cancelled(state))
+        if (PersistCancelled(state->progress))
             return LAIUE_PERSIST_CANCELLED;
         LaiuePersistSectionWriter writer;
         PersistChunks pending = {0};
@@ -377,7 +381,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
     /* Самая длинная резервная копия должна поместиться уже сейчас, а не
      * отказать после записи всего файла. */
     if (!PersistBuildPath(desc->path, ".tmp", temporary) ||
-        !PersistBuildPath(desc->path, longestSuffix, paths->from))
+        !PersistBuildPath(desc->path, longestSuffix, paths->backup[0]))
     {
         PlatformFree(paths);
         return LAIUE_PERSIST_INVALID_ARGUMENT;
@@ -466,16 +470,28 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
             goto cleanup;
         }
 
-    if (!PlatformFileCreateWrite(temporary, &state.file))
+    /* Sort scratch is idle after sorting. Small documents can borrow the
+     * backup paths until rotation. Keep full codec blocks direct. */
+    void *storage = &paths->backup;
+    size_t capacity = sizeof(paths->backup);
+    if (orderBytes > capacity)
+    {
+        storage = state.order + count;
+        capacity =
+            orderBytes < LAIUE_PERSIST_LZ_BLOCK_SIZE ? orderBytes : LAIUE_PERSIST_LZ_BLOCK_SIZE;
+    }
+    if (!LaiueWriteBufferInit(&state.output, storage, capacity, WriteToFile, &state.file) ||
+        !PlatformFileCreateWrite(temporary, &state.file))
     {
         status = LAIUE_PERSIST_IO_ERROR;
         goto cleanup;
     }
     status = WriteFileBody(&state);
-    if (status == LAIUE_PERSIST_OK && !PlatformFileFlush(&state.file))
+    if (status == LAIUE_PERSIST_OK &&
+        (!LaiueWriteBufferFlush(&state.output) || !PlatformFileFlush(&state.file)))
         status = LAIUE_PERSIST_IO_ERROR;
     PlatformFileCloseWrite(&state.file);
-    if (status == LAIUE_PERSIST_OK && Cancelled(&state))
+    if (status == LAIUE_PERSIST_OK && PersistCancelled(progress))
         status = LAIUE_PERSIST_CANCELLED;
     /* С этого места отмена уже не действует: замена идёт до конца. */
     if (status == LAIUE_PERSIST_OK && desc->backupCount != 0u)
