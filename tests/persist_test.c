@@ -1164,6 +1164,21 @@ static void TestVerificationWindows(void)
                memcmp(bytes + 32u, bigData, payload) == 0,
            "raw sections remain contiguous and byte exact after copying");
     uint8_t *directory = bytes + 32u + payload;
+    /* A valid directory CRC must not hide contradictory metadata. */
+    uint8_t *one = directory + 2u * 128u;
+    one[116] ^= 1u;
+    UpdateDirectory(bytes, size, directory);
+    OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_CORRUPT);
+    one[116] ^= 1u;
+    one[109] = LAIUE_PERSIST_CODEC_LZ;
+    one[96] = 0u;
+    memset(one + 116u, 0, 4u);
+    UpdateDirectory(bytes, size, directory);
+    OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_CORRUPT);
+    one[109] = LAIUE_PERSIST_CODEC_NONE;
+    one[96] = 1u;
+    memcpy(one + 116u, one + 112u, 4u);
+    UpdateDirectory(bytes, size, directory);
     directory[-1] ^= 1u;
     Expect(WriteWholeFile(savePath, bytes, size), "damage last byte in a group");
     reader = OpenSave(savePath, 1u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_OK);

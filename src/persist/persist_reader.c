@@ -63,10 +63,16 @@ static LaiuePersistStatus ParseEntry(const uint8_t *bytes, uint64_t directoryOff
     if (entry->offset < PERSIST_PROLOGUE_SIZE || entry->offset > directoryOffset ||
         entry->storedSize > directoryOffset - entry->offset)
         return LAIUE_PERSIST_CORRUPT;
-    if (entry->codec == LAIUE_PERSIST_CODEC_NONE)
-        return entry->storedSize == entry->rawSize ? LAIUE_PERSIST_OK : LAIUE_PERSIST_CORRUPT;
-    if (entry->codec != LAIUE_PERSIST_CODEC_LZ)
+    if (entry->codec != LAIUE_PERSIST_CODEC_NONE && entry->codec != LAIUE_PERSIST_CODEC_LZ)
         return LAIUE_PERSIST_UNSUPPORTED_VERSION;
+    /* No blocks or checksum bytes can contribute to an empty section. */
+    if (!entry->rawSize)
+        return !entry->storedSize && !entry->rawCrc && !entry->storedCrc ? LAIUE_PERSIST_OK
+                                                                         : LAIUE_PERSIST_CORRUPT;
+    if (entry->codec == LAIUE_PERSIST_CODEC_NONE)
+        return entry->storedSize == entry->rawSize && entry->storedCrc == entry->rawCrc
+                   ? LAIUE_PERSIST_OK
+                   : LAIUE_PERSIST_CORRUPT;
     /* Блоков столько, сколько нужно для rawSize, и у каждого заголовок. */
     const uint64_t blocks = entry->rawSize / LAIUE_PERSIST_LZ_BLOCK_SIZE +
                             (entry->rawSize % LAIUE_PERSIST_LZ_BLOCK_SIZE != 0u);
