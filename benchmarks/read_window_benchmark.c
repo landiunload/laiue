@@ -4,7 +4,10 @@
 #include "platform/system.h"
 #include "read_window/read_window.h"
 
-#define FILE_BYTES (4u * 1024u * 1024u)
+enum
+{
+    FILE_BYTES = 4 * 1024 * 1024
+};
 static uint8_t block[65536];
 static uint8_t cache[16384];
 
@@ -48,7 +51,7 @@ static void Measure(Source *source, const char *name, uint32_t count, uint32_t s
             const uint8_t *input = block;
             if (view && capacity)
                 input = LaiueReadWindowViewAt(&window, offset, count);
-            else if (!(capacity ? LaiueReadWindowReadAt(&window, offset, block, count)
+            else if (!(capacity ? LaiueReadWindowReadAtEx(&window, offset, block, count, true)
                                 : Read(source, offset, block, count)))
                 LaiueTestRuntimeExit(2);
             if (!input || input[0] != Value(offset) ||
@@ -93,6 +96,9 @@ LAIUE_TEST_ENTRY(ReadWindowBenchmarkEntryPoint)
     LaiueTestRuntimeWrite(
         "scenario,order,cache,request,iterations,calls,bytes,total_ns,checksum\n");
     Measure(&source, "sequential", 64u, 64u, 16384u, false, false);
+    Measure(&source, "straddle", 2049u, 2049u, 1024u, false, false);
+    Measure(&source, "near_window", 4095u, 4095u, 1024u, false, false);
+    Measure(&source, "odd_frame", 6144u, 6144u, 512u, false, false);
     Measure(&source, "reverse", 4u, 4u, 16384u, true, false);
     Measure(&source, "headers", 4u, 417u, 8192u, false, false);
     Measure(&source, "sparse", 4u, 65537u, 4096u, false, false);

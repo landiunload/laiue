@@ -118,13 +118,14 @@ static bool CheckFileReader(void)
         {
             uint64_t size = 0u;
             void *handle = api->open(path, capacity, &size);
-            char bytes[4], cache[5];
+            char bytes[5], cache[5];
             LaiueReadWindowV1 window;
             ok = handle && size == 10u &&
                  LaiueReadWindowInit(&window, handle, api->readAt, size, cache, sizeof(cache)) &&
                  LaiueReadWindowViewAt(&window, 0u, 5u) == (uint8_t *)cache &&
                  !memcmp(cache, "01234", 5u) && LaiueReadWindowReadAt(&window, 1u, bytes, 4u) &&
-                 !memcmp(bytes, "1234", 4u) && api->readAt(handle, 6u, bytes, 4u) &&
+                 !memcmp(bytes, "1234", 4u) && api->readAt(handle, 5u, bytes, 5u) &&
+                 !memcmp(bytes, "56789", 5u) && api->readAt(handle, 6u, bytes, 4u) &&
                  !memcmp(bytes, "6789", 4u) && api->readAt(handle, 0u, bytes, 4u) &&
                  !memcmp(bytes, "0123", 4u) && !api->readAt(handle, 7u, bytes, 4u);
             api->close(handle);

@@ -93,10 +93,12 @@ static inline const uint8_t *LaiueReadWindowViewAt(void *context, uint64_t offse
     return window->bytes + (size_t)(offset - start);
 }
 
-/* Directly usable as a readAt callback. Empty ranges through EOF succeed.
- * An out-of-bounds request never touches the destination or invokes readAt. */
-static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, void *bytes,
-                                             uint32_t count)
+/* For high-latency sources, reusePrefix can trade a second copy for fewer
+ * source reads on sequential requests that straddle the end of the window.
+ * Empty ranges through EOF succeed. An out-of-bounds request never touches
+ * the destination or invokes readAt. Discard all output on read failure. */
+static inline uint32_t LaiueReadWindowReadAtEx(void *context, uint64_t offset, void *bytes,
+                                               uint32_t count, bool reusePrefix)
 {
     LaiueReadWindowV1 *window = (LaiueReadWindowV1 *)context;
     if (!window || !window->readAt || offset > window->sizeBytes ||
@@ -126,6 +128,17 @@ static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, voi
     if (count >= capacity || gap >= capacity)
         return window->readAt(window->context, offset, bytes, count);
 
+    /* A full hit returned above. Save the cached part before a refill
+     * overwrites it. Only the missing suffix may need an exact retry. */
+    if (reusePrefix && !gap && relative < window->valid)
+    {
+        const uint32_t prefix = window->valid - (uint32_t)relative;
+        memcpy(bytes, window->bytes + (size_t)relative, prefix);
+        bytes = (uint8_t *)bytes + prefix;
+        offset += prefix;
+        count -= prefix;
+    }
+
     uint64_t start = offset;
     const uint32_t fetch = LaiueReadWindowRange(window, previousEnd, &start);
     window->valid = 0u;
@@ -139,4 +152,11 @@ static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, voi
     window->valid = fetch;
     memcpy(bytes, window->bytes + (size_t)(offset - start), count);
     return 1u;
+}
+
+/* Standard readAt callback. Keep each copy contiguous for cheap sources. */
+static inline uint32_t LaiueReadWindowReadAt(void *context, uint64_t offset, void *bytes,
+                                             uint32_t count)
+{
+    return LaiueReadWindowReadAtEx(context, offset, bytes, count, false);
 }
