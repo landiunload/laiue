@@ -70,6 +70,11 @@ if(NOT build_result EQUAL 0)
         "Consumer build failed:\n${build_output}${build_error}")
 endif()
 
+execute_process(
+    COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${consumer_binary}" -C "${CONFIGURATION}"
+        --no-tests=error --output-on-failure --timeout 15
+    COMMAND_ERROR_IS_FATAL ANY)
+
 if(ENGINE_MULTI_CONFIG)
     set(executable_directory
         "${consumer_binary}/${CONFIGURATION}")

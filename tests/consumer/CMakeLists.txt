@@ -15,6 +15,14 @@ if(LAIUE_TEST_MIXED)
     return()
 endif()
 
+# Build the starter projects from the installed package, each in its own directory.
+if(DEFINED LAIUE_EXPECTED_VERSION)
+    enable_testing()
+    foreach(sample IN ITEMS route receipt)
+        add_subdirectory("${laiue_SDK_DIR}/${sample}" "starters/${sample}")
+    endforeach()
+endif()
+
 add_executable(laiue_consumer consumer.c)
 if(TARGET laiue::guardian)
     add_custom_command(TARGET laiue_consumer POST_BUILD

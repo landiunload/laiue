@@ -4,7 +4,7 @@ labels: [enhancement]
 body:
   - type: markdown
     attributes:
-      value: Game rules, networking and world generation belong to applications, not to the engine.
+      value: Describe a capability that other games or apps could reuse. Applications define game rules, network protocols and world generation.
   - type: textarea
     attributes:
       label: Problem
