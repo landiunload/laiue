@@ -11,7 +11,7 @@ The examples are in English. The detailed guides below are in Russian.
 | --- | --- |
 | Load one service and handle missing modules | [Application SDK](applications.md) · [Dependencies and ABI](module_architecture.md) |
 | Save state or keep a local database | [Save files](persist.md) · [Journal](journal.md) · [Key-value store](kv.md) |
-| Connect an app or a game | [Loopback HTTP](http.md) · [JSON output](applications.md#запись-json) · [Datagram transport](net.md) |
+| Connect an app or a game | [Loopback HTTP](http.md) · [JSON input](applications.md#чтение-json) and [output](applications.md#запись-json) · [Datagram transport](net.md) |
 | Build a world with models or voxels | [Mesh worlds](mesh_world.md) · [Streaming demo](mesh_world_demo.md) · [Voxel sandbox](walk_gameplay.md) |
 | Move agents or simulate bodies | [Navigation](navigation.md) · [Character physics](physics.md) · [Rigid bodies](rigid_physics.md) |
 | Load and display assets | [Content formats](content_formats.md) · [Geometry](graphics_geometry.md) · [Animation](animationpacks.md) · [Audio](audio.md) |

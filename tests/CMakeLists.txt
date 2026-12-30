@@ -201,6 +201,8 @@ endif()
 if(TARGET laiue_json)
     laiue_add_harness(laiue_json_test JsonTestEntryPoint json_test.c
         LIBRARIES laiue::json TEST laiue.json.writer)
+    laiue_add_harness(laiue_json_read_test JsonReadTestEntryPoint json_read_test.c
+        LIBRARIES laiue::json TEST laiue.json.reader)
 endif()
 
 if(TARGET laiue_deadline)

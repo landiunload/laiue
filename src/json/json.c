@@ -1,4 +1,5 @@
 #include "json/json.h"
+#include "json/json_syntax.h"
 #include "math/byte_ranges.h"
 #include "math/decimal_digits.h"
 #include <string.h>
@@ -112,24 +113,6 @@ uint32_t LaiueJsonEnd(LaiueJsonWriterV1 *w)
     return Emit(w, object ? "}" : "]", 1u);
 }
 
-/* Check one non-ASCII scalar. Restrict the second byte to exclude
- * overlong sequences, surrogates and values above U+10FFFF. */
-static size_t Utf8Width(const uint8_t *s, size_t size)
-{
-    const uint8_t lead = s[0];
-    if (size < 2u || (s[1] & 0xc0u) != 0x80u || lead < 0xc2)
-        return 0u;
-    if (lead < 0xe0)
-        return 2u;
-    if (size < 3u || (s[2] & 0xc0u) != 0x80u)
-        return 0u;
-    if (lead < 0xf0)
-        return (lead == 0xe0 && s[1] < 0xa0) || (lead == 0xed && s[1] >= 0xa0) ? 0u : 3u;
-    if (size < 4u || (s[3] & 0xc0u) != 0x80u || lead > 0xf4)
-        return 0u;
-    return (lead == 0xf0 && s[1] < 0x90) || (lead == 0xf4 && s[1] >= 0x90) ? 0u : 4u;
-}
-
 static uint32_t Escape(LaiueJsonWriterV1 *w, uint8_t c)
 {
     static const char digits[] = "0123456789abcdef";
@@ -142,19 +125,6 @@ static uint32_t Escape(LaiueJsonWriterV1 *w, uint8_t c)
     }
     const char pair[] = {'\\', c < 32u ? codes[c] : (char)c};
     return Emit(w, pair, sizeof(pair));
-}
-
-/* With high bits clear, subtracting 0x20 detects controls. XOR then
- * subtract 1 similarly detects a quote or backslash. A borrow can flag
- * an adjacent byte, but the entire word is retried in that case. */
-static bool PlainAscii(const char *text)
-{
-    uint64_t word;
-    memcpy(&word, text, sizeof(word));
-    const uint64_t one = UINT64_C(0x0101010101010101);
-    const uint64_t flags =
-        word | (word - 32u * one) | ((word ^ ('"' * one)) - one) | ((word ^ ('\\' * one)) - one);
-    return (flags & (128u * one)) == 0u;
 }
 
 static uint32_t Quoted(LaiueJsonWriterV1 *w, const char *text, size_t size, bool key)
@@ -198,8 +168,25 @@ static uint32_t Quoted(LaiueJsonWriterV1 *w, const char *text, size_t size, bool
             ++i;
         }
     } while (i < size);
-    if (start < size && Emit(w, text + start, size - start))
-        return w->status;
+    if (start < size)
+    {
+        const size_t tail = size - start;
+        /* The initial size check covers plain text. Escapes may have
+         * expanded the prefix since then. */
+        if (start && tail > w->capacity - w->used)
+            return Fail(w, LAIUE_JSON_LIMIT);
+        if (w->buffer)
+        {
+            char *out = w->buffer + w->used;
+            /* Inline sub-word tails for short keys and values. */
+            if (tail < 8u)
+                for (size_t j = 0u; j < tail; ++j)
+                    out[j] = text[start + j];
+            else
+                memcpy(out, text + start, tail);
+        }
+        w->used += tail;
+    }
     return key ? Emit(w, "\":", 2u) : Emit(w, "\"", 1u);
 }
 
@@ -248,38 +235,6 @@ uint32_t LaiueJsonU64(LaiueJsonWriterV1 *w, uint64_t value)
     return Integer(w, value, false);
 }
 
-static bool Digits(const char *s, size_t size, size_t *at)
-{
-    const size_t first = *at;
-    while (*at < size && s[*at] >= '0' && s[*at] <= '9')
-        ++*at;
-    return *at != first;
-}
-
-static bool ValidNumber(const char *s, size_t size)
-{
-    size_t i = size && s[0] == '-' ? 1u : 0u;
-    if (i < size && s[i] == '0')
-        ++i;
-    else if (!Digits(s, size, &i))
-        return false;
-    if (i < size && s[i] == '.')
-    {
-        ++i;
-        if (!Digits(s, size, &i))
-            return false;
-    }
-    if (i < size && (s[i] == 'e' || s[i] == 'E'))
-    {
-        ++i;
-        if (i < size && (s[i] == '-' || s[i] == '+'))
-            ++i;
-        if (!Digits(s, size, &i))
-            return false;
-    }
-    return i == size;
-}
-
 uint32_t LaiueJsonNumber(LaiueJsonWriterV1 *w, const char *bytes, size_t size)
 {
     const uint32_t status = Prefix(w, false);
@@ -287,7 +242,7 @@ uint32_t LaiueJsonNumber(LaiueJsonWriterV1 *w, const char *bytes, size_t size)
         return status;
     if (!Separate(w, bytes, size))
         return Fail(w, LAIUE_JSON_INVALID);
-    if (!ValidNumber(bytes, size))
+    if (!size || NumberSize(bytes, size) != size)
         return Fail(w, LAIUE_JSON_MALFORMED);
     return Emit(w, bytes, size);
 }
