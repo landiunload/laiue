@@ -39,7 +39,9 @@ cmake --build build/route
 
 The [console demo](sdk/route/main.c) finds a path through **35 cells** and
 smooths it to **10 waypoints**. The blue dashes and gold line above show
-both results. Move a wall in the map and rebuild to change the route.
+both results. Move a wall in [the grid](sdk/route/route.h) and rebuild, or
+[tap to move the flag](https://github.com/landiunload/laiue/tree/main/examples/route)
+in the interactive version for Android and desktop.
 
 ## Pick a starting point
 

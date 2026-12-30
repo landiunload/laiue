@@ -428,6 +428,8 @@ foreach(starter IN ITEMS route receipt store)
     install(FILES "sdk/${starter}/CMakeLists.txt" "sdk/${starter}/main.c" "sdk/${starter}/README.md"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/${starter}" COMPONENT Engine)
 endforeach()
+install(FILES "sdk/route/route.h"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/route" COMPONENT Engine)
 install(FILES "sdk/store/check.cmake"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/store" COMPONENT Engine)
 install(FILES "sdk/receipt/reject.cmake"
@@ -552,6 +554,9 @@ if(LAIUE_BUILD_EXAMPLES)
     if(LAIUE_MODULE_LIBRARY_TYPE_RESOLVED STREQUAL "SHARED" AND TARGET laiue_window AND
        TARGET laiue_input)
         add_subdirectory(examples/viewer)
+        if(TARGET laiue_navigation)
+            add_subdirectory(examples/route)
+        endif()
     endif()
 endif()
 

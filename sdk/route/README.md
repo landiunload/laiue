@@ -3,7 +3,9 @@
 Run a deterministic A* search on a 35 × 13 map. The program prints a plain
 text map in your terminal. It loads just the `navigation` module.
 
-[![The blue dashed route follows grid cells. The gold segments connect the remaining waypoints.](../../docs/images/route.svg)](main.c)
+[![The blue dashed route follows grid cells. The gold segments connect the remaining waypoints.](../../docs/images/route.svg)](route.h)
+
+The [interactive version](https://github.com/landiunload/laiue/tree/main/examples/route) uses the same map and solver. Tap a tile to change the destination.
 
 ## Run
 
@@ -25,7 +27,7 @@ plots both paths on the same grid, with trees and rocks on blocked cells.
 
 ## Try a different route
 
-In [main.c](main.c), replace a `#` wall with a `.` floor tile and rebuild.
+In [route.h](route.h), replace a `#` wall with a `.` floor tile and rebuild.
 Keep one start (`S`), one goal (`G`) and the same row lengths. The test
 checks the original map, so its counts may change with your edits.
 
