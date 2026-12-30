@@ -1,0 +1,35 @@
+# Route
+
+Run a deterministic A* search on a 35 × 13 map. The program prints a plain
+text map in your terminal. It loads just the `navigation` module.
+
+[![The blue dashed route follows grid cells. The gold segments connect the remaining waypoints.](../../docs/images/route.svg)](main.c)
+
+## Run
+
+Unpack the [desktop SDK](https://github.com/landiunload/laiue/releases/latest)
+and point CMake at the directory containing `include` and `lib`. Use CMake 4.2+,
+Ninja and a C17 compiler for the same architecture. On Windows, open Developer
+PowerShell. Run these commands from this folder.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/sdk"
+cmake --build build
+./build/find_route
+ctest --test-dir build --output-on-failure
+```
+
+The sample prints `A*  35 cells  ->  10 waypoints`. A star marks a step on
+the original route. Each `o` marks an intermediate waypoint. The illustration
+plots both paths on the same grid, with trees and rocks on blocked cells.
+
+## Try a different route
+
+In [main.c](main.c), replace a `#` wall with a `.` floor tile and rebuild.
+Keep one start (`S`), one goal (`G`) and the same row lengths. The test
+checks the original map, so its counts may change with your edits.
+
+`gridFindPath` writes into an array owned by the caller. `gridSmoothPath`
+reuses that array and returns its new length. It rejects shortcuts across
+walls and closed diagonal corners. Keep the module beside the executable
+when copying it to another folder.
