@@ -296,3 +296,26 @@ LAIUE_NAVIGATION_API uint8_t LaiueNavFlowFieldDirection(const LaiueNavFlowField 
                                                         int64_t y);
 LAIUE_NAVIGATION_API uint32_t LaiueNavFlowFieldCost(const LaiueNavFlowField *field, int64_t x,
                                                     int64_t y);
+
+/* Кратчайшие ломаные между видимыми центрами клеток небольшой карты.
+ * Все ненулевые клетки равноправны, касаться угла стены нельзя. Длина
+ * каждого отрезка округляется вверх до 1/65536 клетки. */
+#define LAIUE_NAV_SIGHT_SCALE UINT32_C(65536)
+#define LAIUE_NAV_SIGHT_MAXIMUM_AREA UINT32_C(4096)
+
+typedef struct LaiueNavSightNode
+{
+    uint32_t cost;
+    uint32_t parent;
+} LaiueNavSightNode;
+
+/* Снимок от origin до всех клеток bounds. Индексы от левого верхнего
+ * угла, по строкам. У корня cost = 0, parent указывает на себя. Для стен
+ * и недостижимых клеток оба поля равны UINT32_MAX. При ошибке nodes не
+ * меняется. Перестройте дерево после изменения карты или старта.
+ * Память под width * height узлов принадлежит вызывающему коду. */
+LAIUE_NAVIGATION_API LaiueNavStatus LaiueNavGridBuildSightTree(const LaiueNavGrid *grid,
+                                                               const LaiueNavRect *bounds,
+                                                               LaiueNavCell origin,
+                                                               LaiueNavSightNode *nodes,
+                                                               uint32_t capacity);

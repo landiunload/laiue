@@ -310,6 +310,8 @@ endif()
 laiue_add_harness(laiue_navigation_test NavigationTestEntryPoint navigation_test.c
     LIBRARIES laiue::navigation laiue::task laiue::platform_support
     TEST laiue.navigation.paths TIMEOUT 120)
+laiue_add_harness(laiue_navigation_sight_test NavigationSightEntry navigation_sight_test.c
+    LIBRARIES laiue::navigation TEST laiue.navigation.sight_tree)
 laiue_add_harness(laiue_route_scene_test RouteSceneEntry route_scene_test.c
     LIBRARIES laiue::navigation laiue::math_support TEST laiue.navigation.route_scene)
 laiue_add_harness(laiue_navigation_query_test NavigationQueryTestEntryPoint

@@ -204,9 +204,41 @@ static void CheckGraphAllocation(void)
     Expect(liveAllocations == 0u, "all graph, grid and flow allocations released");
 }
 
+static void CheckSightAllocation(void)
+{
+    static LaiueNavSightNode nodes[513];
+    const LaiueNavGridDesc desc = {sizeof(desc), 1u};
+    LaiueNavGrid *grid = NULL;
+    const LaiueNavCell start = {0, 0};
+    const LaiueNavRect small = {0, 0, 512, 1}, large = {0, 0, 513, 1};
+    Expect(LaiueNavGridCreate(&desc, &grid) == LAIUE_NAV_OK, "create sight grid");
+    failAllocateCall = allocateCalls + 1u;
+    Expect(LaiueNavGridBuildSightTree(grid, &small, start, nodes, 512u) == LAIUE_NAV_OK &&
+               nodes[511].cost == 511u * LAIUE_NAV_SIGHT_SCALE && allocateCalls < failAllocateCall,
+           "small sight tree needs no allocation");
+    nodes[512] = (LaiueNavSightNode){1u, 42u};
+    Expect(LaiueNavGridBuildSightTree(grid, &large, start, nodes, 513u) == LAIUE_NAV_OUT_OF_MEMORY,
+           "sight workspace unavailable");
+    for (uint32_t i = 0u; i < 512u; ++i)
+        Expect(nodes[i].cost == i * LAIUE_NAV_SIGHT_SCALE && nodes[i].parent == 0u,
+               "failed sight build damaged the previous tree");
+    Expect(nodes[512].cost == 1u && nodes[512].parent == 42u, "failed sight build wrote the tail");
+    failAllocateCall = 0u;
+    Expect(LaiueNavGridBuildSightTree(grid, &large, start, nodes, 513u) == LAIUE_NAV_OK &&
+               nodes[512].cost == 512u * LAIUE_NAV_SIGHT_SCALE,
+           "retry after allocation failure");
+    Expect(LaiueNavGridSetCell(grid, 1, 0, 0u) == LAIUE_NAV_OK &&
+               LaiueNavGridBuildSightTree(grid, &large, start, nodes, 513u) == LAIUE_NAV_OK &&
+               nodes[512].parent == UINT32_MAX,
+           "wall separates the next tree");
+    LaiueNavGridDestroy(grid);
+    Expect(liveAllocations == 0u, "sight workspace leaked");
+}
+
 LAIUE_TEST_ENTRY(NavigationFailureTestEntryPoint)
 {
     CheckGraphAllocation();
+    CheckSightAllocation();
     /* Частичные чанки со всех сторон, целые (1, 1) и (2, 1) внутри. */
     const LaiueNavRect fill = {10, 10, 192u, 128u};
     const uint8_t cost = 9u;

@@ -25,6 +25,18 @@ The sample prints `A*  35 cells  ->  10 waypoints`. A star marks a step on
 the original route. Each `o` marks an intermediate waypoint. The illustration
 plots both paths on the same grid, with trees and rocks on blocked cells.
 
+## Shortest across visible cells
+
+With [a current source build](../../docs/development.md) installed, run
+`./build/find_route --shortest`. This finds a path of **38.30 cells through
+11 points**, compared with 39.35 through 10 after quick smoothing. The
+extra turn saves distance.
+
+The [sight tree](../../docs/navigation.md) connects visible cell centres.
+Build it once per start and map, then trace parents from any goal. Nonzero
+terrain costs are treated alike. Use the regular search for weighted maps.
+SDK 0.3.0 predates this option and still runs the regular example.
+
 ## Try a different route
 
 In [route.h](route.h), replace a `#` wall with a `.` floor tile and rebuild.

@@ -4,6 +4,8 @@
 #include "mod/module_host.h"
 #include "ui/ui_service.h"
 
+#include <stdbool.h>
+
 typedef struct Caption
 {
     const LaiueUiServiceV1 *ui;
@@ -12,7 +14,8 @@ typedef struct Caption
     LaiueGraphicsDeviceV2 *device;
     int32_t width, height;
     uint32_t pathCount, smoothCount, count;
-    LaiueUiQuadV1 quads[80];
+    bool available, shortest;
+    LaiueUiQuadV1 quads[104]; /* Up to 96 characters and five rectangles. */
 } Caption;
 
 static void CaptionOpen(Caption *c, LaiueModuleHost *host)
@@ -63,12 +66,34 @@ static const char *CaptionLabel(char text[22], uint32_t value, const char *unit)
     return start;
 }
 
+static void CaptionFrame(Caption *c, float x, float width, float h, float stroke)
+{
+    const float top = h * 0.895f, height = h * 0.07f, radius = h * 0.016f;
+    c->ui->rect(c->context, x, top, width, height, radius, 0xffbc8150u);
+    c->ui->rect(c->context, x + stroke, top + stroke, width - 2 * stroke, height - 2 * stroke,
+                radius - stroke, 0xff472f19u);
+}
+
+static void CaptionCentered(Caption *c, float center, float y, float space, uint32_t color,
+                            const char *label)
+{
+    const char initial[] = {label[0], '\0'};
+    float width = c->ui->textWidthUtf8(c->context, label);
+    if (width > space)
+    {
+        label = initial;
+        width = c->ui->textWidthUtf8(c->context, label);
+    }
+    c->ui->textUtf8(c->context, center - width * 0.5f, y, color, label);
+}
+
 static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t width, int32_t height,
-                           uint32_t pathCount, uint32_t smoothCount)
+                           uint32_t pathCount, uint32_t smoothCount, bool available, bool shortest)
 {
     /* A moving marker doesn't change any of the text or the font atlas. */
     if (c->count && c->device == device && c->width == width && c->height == height &&
-        c->pathCount == pathCount && c->smoothCount == smoothCount)
+        c->pathCount == pathCount && c->smoothCount == smoothCount && c->available == available &&
+        c->shortest == shortest)
         return;
     c->count = 0u;
     const LaiueUiServiceV1 *ui = c->ui;
@@ -89,10 +114,12 @@ static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t wi
     c->height = height;
     c->pathCount = pathCount;
     c->smoothCount = smoothCount;
+    c->available = available;
+    c->shortest = shortest;
 
     const float w = (float)width, h = (float)height, em = ui->textWidthUtf8(ctx, "M");
     const float left = w * 0.055f, right = w - left, top = h * 0.06f - em * 0.7f;
-    const uint32_t white = 0xfffff7edu;
+    const uint32_t white = 0xfffff7edu, blue = 0xffffd477u, gold = 0xff77daffu;
     char a[22], b[22];
     const char *cells = CaptionLabel(a, pathCount, "cell");
     const char *points = CaptionLabel(b, smoothCount, "waypoint");
@@ -100,25 +127,35 @@ static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t wi
     const float x1 = x2 - em * 1.6f - ui->textWidthUtf8(ctx, cells);
     if (x1 >= left)
     {
-        ui->textUtf8(ctx, x1, top, 0xffffd477u, cells);
-        ui->textUtf8(ctx, x2, top, 0xff77daffu, points);
+        ui->textUtf8(ctx, x1, top, blue, cells);
+        ui->textUtf8(ctx, x2, top, gold, points);
     }
     const char *title = "laiue  /  Route";
     if (x1 < left || left + ui->textWidthUtf8(ctx, title) + em < x1)
         ui->textUtf8(ctx, left, top, white, title);
 
-    const float bottom = h * 0.93f, y = bottom - em * 0.7f;
+    const float y = h * 0.93f - em * 0.7f;
+    const float space = (available ? 0.50f : 0.80f) * w - left - em;
     const char *hint = "Tap the map to move the flag";
-    if (left + ui->textWidthUtf8(ctx, hint) + em < w * 0.80f)
+    if (ui->textWidthUtf8(ctx, hint) > space)
+        hint = "Tap to move the flag";
+    if (ui->textWidthUtf8(ctx, hint) <= space)
         ui->textUtf8(ctx, left, y, 0xffeadac1u, hint);
-    const float reset = ui->textWidthUtf8(ctx, "Reset");
-    const float half = reset + em > w * 0.11f ? (reset + em) * 0.5f : w * 0.055f;
-    const float center = right - half, radius = h * 0.016f;
+
     const float stroke = 1.0f + h * 0.001f;
-    ui->rect(ctx, center - half, bottom - h * 0.035f, 2 * half, h * 0.07f, radius, 0xffbc8150u);
-    ui->rect(ctx, center - half + stroke, bottom - h * 0.035f + stroke, 2 * (half - stroke),
-             h * 0.07f - 2 * stroke, radius - stroke, 0xff472f19u);
-    ui->textUtf8(ctx, center - reset * 0.5f, y, white, "Reset");
+    if (available)
+    {
+        const float segment = 0.15f * w, inset = 2.0f * stroke;
+        const uint32_t ink = 0xff382111u;
+        CaptionFrame(c, 0.50f * w, 2 * segment, h, stroke);
+        ui->rect(ctx, (shortest ? 0.65f : 0.50f) * w + inset, h * 0.895f + inset,
+                 segment - 2 * inset, h * 0.07f - 2 * inset, h * 0.012f, shortest ? gold : blue);
+        CaptionCentered(c, 0.575f * w, y, segment - 3 * inset, shortest ? white : ink, "Quick");
+        CaptionCentered(c, 0.725f * w, y, segment - 3 * inset, shortest ? ink : white, "Shortest");
+    }
+    const float reset = w * 0.11f;
+    CaptionFrame(c, right - reset, reset, h, stroke);
+    CaptionCentered(c, right - reset * 0.5f, y, reset - 4 * stroke, white, "Reset");
     if (!ui->copyDrawList(ctx, c->quads, sizeof(c->quads) / sizeof(c->quads[0]), &c->count))
         c->count = 0u;
 }

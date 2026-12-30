@@ -579,6 +579,171 @@ uint32_t LaiueNavGridSmoothPath(const LaiueNavGrid *grid, LaiueNavCell *cells, u
     return output;
 }
 
+/* Округление вверх сохраняет неравенство треугольника. Любая достижимая
+ * клетка доступна и соседними шагами, поэтому даже 4095 диагоналей плюс
+ * один отрезок через всю карту укладываются в uint32_t. */
+static uint32_t SightDistance(LaiueNavCell from, LaiueNavCell to)
+{
+    const uint64_t dx = Distance(from.x, to.x);
+    const uint64_t dy = Distance(from.y, to.y);
+    const uint64_t squared = (dx * dx + dy * dy) * LAIUE_NAV_SIGHT_SCALE * LAIUE_NAV_SIGHT_SCALE;
+    return (uint32_t)NavIntegerSqrt(squared - 1u) + 1u;
+}
+
+static LaiueNavCell SightCell(const LaiueNavRect *bounds, uint32_t index)
+{
+    return (LaiueNavCell){bounds->x + (int64_t)(index % bounds->width),
+                          bounds->y + (int64_t)(index / bounds->width)};
+}
+
+static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, LaiueNavCell origin,
+                           LaiueNavSightNode *nodes, uint32_t area, uint16_t *steps)
+{
+    /* Шаги по четырём сторонам дают нижнюю оценку для проверки
+     * видимости. Любой видимый отрезок допускает ровно |dx| + |dy|
+     * таких шагов, в том числе у углов. Отдельные острова пропускаем. */
+    const uint32_t root = AreaIndex(bounds, origin.x, origin.y);
+    uint16_t *pending = steps + area;
+    bool clear = true;
+    for (uint32_t i = 0; i < area; ++i)
+    {
+        const LaiueNavCell cell = SightCell(bounds, i);
+        const bool open = ReadCell(reader, cell.x, cell.y) != 0u;
+        if (!open)
+            clear = false;
+        steps[i] = open ? UINT16_MAX : 0u;
+        nodes[i] = (LaiueNavSightNode){UINT32_MAX, UINT32_MAX};
+    }
+    nodes[root] = (LaiueNavSightNode){0u, root};
+    if (clear)
+    {
+        for (uint32_t i = 0; i < area; ++i)
+            if (i != root)
+                nodes[i] = (LaiueNavSightNode){SightDistance(origin, SightCell(bounds, i)), root};
+        return;
+    }
+
+    steps[root] = 0u;
+    pending[0] = (uint16_t)root;
+    uint32_t left = bounds->width, right = 0u, top = bounds->height, bottom = 0u;
+    uint32_t count = 1u;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint32_t index = pending[i];
+        const uint32_t x = index % bounds->width, y = index / bounds->width;
+        if (x < left)
+            left = x;
+        if (x > right)
+            right = x;
+        if (y < top)
+            top = y;
+        if (y > bottom)
+            bottom = y;
+        for (uint32_t d = 0; d < 8u; d += 2u)
+        {
+            const uint32_t nx = x + (uint32_t)directionX[d];
+            const uint32_t ny = y + (uint32_t)directionY[d];
+            if (nx >= bounds->width || ny >= bounds->height)
+                continue;
+            const uint32_t next = nx + ny * bounds->width;
+            if (steps[next] == UINT16_MAX)
+            {
+                steps[next] = (uint16_t)(steps[index] + 1u);
+                pending[count++] = (uint16_t)next;
+            }
+        }
+    }
+
+    /* Если достижимая область заполняет свой прямоугольник, видны
+     * сразу все её клетки. Это охватывает и улицы шириной в клетку. */
+    if ((right - left + 1u) * (bottom - top + 1u) == count)
+    {
+        for (uint32_t i = 1u; i < count; ++i)
+        {
+            const uint32_t index = pending[i];
+            nodes[index] =
+                (LaiueNavSightNode){SightDistance(origin, SightCell(bounds, index)), root};
+        }
+        return;
+    }
+
+    /* Дейкстра по видимым центрам без хранения графа. */
+    uint32_t current = root;
+    pending[0] = pending[--count];
+    while (count)
+    {
+        const LaiueNavCell from = SightCell(bounds, current);
+        const LaiueNavSightNode base = nodes[current];
+        /* Самая дальняя клетка по числу прямых шагов лежит в углу.
+         * За этой границей можно пропустить и перевод индекса в координаты. */
+        const uint32_t x = current % bounds->width, y = current / bounds->width;
+        const uint32_t range = (x - left > right - x ? x - left : right - x) +
+                               (y - top > bottom - y ? y - top : bottom - y);
+        const uint32_t level = steps[current];
+        uint32_t best = UINT32_MAX, slot = 0u;
+        bool allDirect = true;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            LaiueNavSightNode *next = &nodes[pending[i]];
+            /* Напрямую от корня или общего предка уже не длиннее
+             * пути через current. Такие лучи проверять незачем. */
+            if (next->parent != root && next->parent != base.parent && next->cost > base.cost &&
+                Distance(level, steps[pending[i]]) <= range)
+            {
+                const LaiueNavCell to = SightCell(bounds, pending[i]);
+                const uint32_t delta = (uint32_t)Distance(level, steps[pending[i]]);
+                if (delta <= Distance(from.x, to.x) + Distance(from.y, to.y))
+                {
+                    const uint32_t cost = base.cost + SightDistance(from, to);
+                    if (cost < next->cost && LineOfSight(reader, from, from, to, UINT8_MAX))
+                        *next = (LaiueNavSightNode){cost, current};
+                }
+            }
+            if (next->parent != root)
+                allDirect = false;
+            if (next->cost < best)
+            {
+                best = next->cost;
+                slot = i;
+            }
+        }
+        if (allDirect || best == UINT32_MAX)
+            break;
+        current = pending[slot];
+        pending[slot] = pending[--count];
+    }
+}
+
+/* Keep the 2 KiB scratch space out of callers' stack frames. With LTCG
+ * multiple inlined builds can exceed the no-CRT Windows stack probe limit. */
+#if defined(_MSC_VER)
+__declspec(noinline)
+#endif
+LaiueNavStatus LaiueNavGridBuildSightTree(const LaiueNavGrid *grid, const LaiueNavRect *bounds,
+                                          LaiueNavCell origin, LaiueNavSightNode *nodes,
+                                          uint32_t capacity)
+{
+    if (!grid || !bounds || !nodes || !Inside(bounds, origin.x, origin.y) ||
+        bounds->x > INT64_MAX - (int64_t)bounds->width ||
+        bounds->y > INT64_MAX - (int64_t)bounds->height)
+        return LAIUE_NAV_INVALID_ARGUMENT;
+    if ((uint64_t)bounds->width * bounds->height > LAIUE_NAV_SIGHT_MAXIMUM_AREA)
+        return LAIUE_NAV_LIMIT_REACHED;
+    const uint32_t area = bounds->width * bounds->height;
+    CellReader reader = {grid, NULL, 0, 0, false};
+    if (capacity < area || !ReadCell(&reader, origin.x, origin.y))
+        return LAIUE_NAV_INVALID_ARGUMENT;
+
+    uint16_t local[1024];
+    uint16_t *steps = area <= 512u ? local : PlatformAllocate(sizeof(*steps) * 2u * area, false);
+    if (!steps)
+        return LAIUE_NAV_OUT_OF_MEMORY;
+    BuildSightTree(&reader, bounds, origin, nodes, area, steps);
+    if (steps != local)
+        PlatformFree(steps);
+    return LAIUE_NAV_OK;
+}
+
 /* ---- Поле потока ------------------------------------------------------------- */
 
 LaiueNavStatus LaiueNavFlowFieldCreate(LaiueNavFlowField **outField)

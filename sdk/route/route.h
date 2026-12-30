@@ -63,6 +63,19 @@ static void RouteClose(Route *route)
     route->pathCount = route->smoothCount = 0u;
 }
 
+static bool RouteSmooth(Route *route, uint32_t pathCount)
+{
+    const uint32_t count = route->nav->gridSmoothPath(route->grid, route->scratch, pathCount);
+    if (count < 2u || count > pathCount)
+    {
+        route->error = "Invalid waypoint count.";
+        return false;
+    }
+    memcpy(route->smooth, route->scratch, count * sizeof(*route->smooth));
+    route->smoothCount = count;
+    return true;
+}
+
 static bool RouteTarget(Route *route, int x, int y)
 {
     if (!route || !route->nav || RouteBlocked(x, y) ||
@@ -92,17 +105,11 @@ static bool RouteTarget(Route *route, int x, int y)
         raw[i][0] = (uint8_t)cell.x;
         raw[i][1] = (uint8_t)cell.y;
     }
-    const uint32_t count = route->nav->gridSmoothPath(route->grid, route->scratch, result.count);
-    if (count < 2u || count > result.count)
-    {
-        route->error = "Invalid waypoint count.";
+    if (!RouteSmooth(route, result.count))
         return false;
-    }
     for (uint32_t i = 0u; i < result.count; ++i)
         route->path[i] = (LaiueNavCell){raw[i][0], raw[i][1]};
-    memcpy(route->smooth, route->scratch, count * sizeof(*route->smooth));
     route->pathCount = result.count;
-    route->smoothCount = count;
     route->goal = request.goal;
     route->error = NULL;
     return true;
@@ -166,3 +173,45 @@ static bool RouteOpen(Route *route, const LaiueNavigationServiceV1 *nav)
     RouteClose(route);
     return false;
 }
+
+#if defined(LAIUE_NAV_SIGHT_SCALE)
+static inline bool RouteSupportsSight(const Route *route)
+{
+    const LaiueNavigationServiceV1 *nav = route->nav;
+    return nav &&
+           nav->structSize >=
+               LAIUE_NAVIGATION_SERVICE_V1_BASE_SIZE + sizeof(nav->gridBuildSightTree) &&
+           nav->gridBuildSightTree;
+}
+
+static inline bool RouteBuildSight(const Route *route, LaiueNavSightNode nodes[RouteCells])
+{
+    const LaiueNavRect bounds = {0, 0, RouteWidth, RouteHeight};
+    return RouteSupportsSight(route) &&
+           route->nav->gridBuildSightTree(route->grid, &bounds, route->start, nodes, RouteCells) ==
+               LAIUE_NAV_OK;
+}
+
+static inline uint32_t RouteIndex(LaiueNavCell cell)
+{
+    return (uint32_t)(cell.y * RouteWidth + cell.x);
+}
+
+/* Follow parents backwards. Leave the displayed line intact on failure. */
+static inline bool RouteShortest(Route *route, const LaiueNavSightNode nodes[RouteCells])
+{
+    const uint32_t start = RouteIndex(route->start);
+    uint32_t first = RouteCells;
+    for (uint32_t i = RouteIndex(route->goal);; i = nodes[i].parent)
+    {
+        if (i >= RouteCells || !first || nodes[i].cost == UINT32_MAX)
+            return false;
+        route->scratch[--first] = (LaiueNavCell){i % RouteWidth, i / RouteWidth};
+        if (i == start)
+            break;
+    }
+    route->smoothCount = RouteCells - first;
+    memcpy(route->smooth, route->scratch + first, route->smoothCount * sizeof(*route->smooth));
+    return true;
+}
+#endif

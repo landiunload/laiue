@@ -1,10 +1,11 @@
 # Route
 
-Tap or click a free tile to move the flag. **Reset** replays the original
-journey. The cyan dashes trace the A* search result. The gold line connects
-the waypoints after smoothing. Watch the dot follow the shorter route.
+Tap or click a free tile to move the flag. The cyan dashes show the A*
+grid path. The dot follows the gold line. Switch between **Quick** for
+fast smoothing and **Shortest** for the shortest path through visible
+cell centres. **Reset** restores the original flag and Quick mode.
 
-![Android screenshot with a moving cyan dot, 35 cells and 10 waypoints](android.png)
+![Android screenshot with a moving cyan dot and two routing modes](android.png)
 
 Captured on Android 15 with software Vulkan at 2400 × 1080. The terrain,
 trees and route are coloured triangles. The [terminal example](../../sdk/route)
@@ -15,9 +16,11 @@ waits for input or a redraw.
 ## Which route is shortest?
 
 A* minimises grid cost. On this map each straight step costs 1,000 and
-each diagonal costs 1,414. The original flag costs 41,038. The gold path
-skips visible intermediate cells to reduce turns. A route with more turns
-can still be shorter in metres. See [navigation](../../docs/navigation.md).
+each diagonal costs 1,414. The original flag costs 41,038. Quick skips
+visible intermediate cells, taking 39.35 cells through 10 points. Shortest
+takes 38.30 through 11 points. It builds a tree on first use and reuses it
+for every flag. Only the gold line changes. The [console demo](../../sdk/route)
+prints the points with `find_route --shortest`.
 
 ## Android
 

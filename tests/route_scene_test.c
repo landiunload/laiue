@@ -39,6 +39,11 @@ LAIUE_TEST_ENTRY(RouteSceneEntry)
     static Route route;
     static Mesh mesh, rebuilt;
     Check(!RouteOpen(&route, NULL), "A missing provider must fail cleanly");
+    LaiueNavigationServiceV1 legacy = *LaiueNavigationGetStaticServiceV1();
+    legacy.structSize = LAIUE_NAVIGATION_SERVICE_V1_BASE_SIZE;
+    Check(RouteOpen(&route, &legacy) && !RouteSupportsSight(&route) && route.smoothCount == 10u,
+          "The original service still supports quick smoothing");
+    RouteClose(&route);
     Check(RouteOpen(&route, LaiueNavigationGetStaticServiceV1()), "Route did not open");
     Check(route.pathCount == 35 && route.smoothCount == 10, "The cover route changed");
     const LaiueNavCell initial = route.goal;
@@ -49,6 +54,16 @@ LAIUE_TEST_ENTRY(RouteSceneEntry)
                   LAIUE_NAV_OK &&
               route.nav->flowFieldCost(distances, initial.x, initial.y) == 41038u,
           "The cover route cost changed");
+    static LaiueNavSightNode nodes[RouteCells];
+    Check(RouteBuildSight(&route, nodes) && RouteShortest(&route, nodes) &&
+              route.smoothCount == 11u && nodes[RouteIndex(initial)].cost == 2509891u,
+          "The shortest visible route changed");
+    const LaiueNavSightNode saved = nodes[RouteIndex(initial)];
+    nodes[RouteIndex(initial)].parent = RouteIndex(initial);
+    Check(!RouteShortest(&route, nodes) && route.smoothCount == 11u, "Cycle in sight tree");
+    nodes[RouteIndex(initial)] = saved;
+    memcpy(route.scratch, route.path, route.pathCount * sizeof(*route.path));
+    Check(RouteSmooth(&route, route.pathCount) && route.smoothCount == 10u, "Back to quick");
     Check(Compose(&mesh, &route), "Cover mesh too large");
     Check(!Pick(&route, Fit(1280, 720), 0, 0), "Outside tap changed the route");
     const View views[] = {Fit(2400, 1080), Fit(1280, 720), Fit(800, 1200)};
@@ -83,6 +98,9 @@ LAIUE_TEST_ENTRY(RouteSceneEntry)
                                      mesh.count * sizeof(mesh.vertices[0])) == 0,
                           "The cached and rebuilt scenes must agree");
                 }
+                if (v == 0u)
+                    Check(RouteShortest(&route, nodes) && Compose(&mesh, &route),
+                          "Shortest route unavailable");
                 bool moving = false;
                 const Point a = Traveller(&route, 0, &moving);
                 Check(moving && a.x == Center(route.start).x && a.y == Center(route.start).y,

@@ -24,13 +24,42 @@ static void PrintRoute(const Route *route)
     puts("\nS start   G goal   # wall   * route   o waypoint");
 }
 
-int main(void)
+static int PrintShortest(Route *route)
 {
+#if defined(LAIUE_NAV_SIGHT_SCALE)
+    LaiueNavSightNode nodes[RouteCells];
+    if (!RouteBuildSight(route, nodes) || !RouteShortest(route, nodes))
+    {
+        fputs("Shortest route unavailable. Check the navigation module and map.\n", stderr);
+        return 1;
+    }
+    const double length = (double)nodes[RouteIndex(route->goal)].cost / LAIUE_NAV_SIGHT_SCALE;
+    printf("Shortest  %.2f cells  ->  %" PRIu32 " waypoints\n", length, route->smoothCount);
+    for (uint32_t i = 0; i < route->smoothCount; ++i)
+        printf("(%" PRId64 ",%" PRId64 ")%c", route->smooth[i].x, route->smooth[i].y,
+               i + 1u == route->smoothCount ? '\n' : ' ');
+    return 0;
+#else
+    (void)route;
+    fputs("This SDK lacks sight trees.\n", stderr);
+    return 125;
+#endif
+}
+
+int main(int argc, char **argv)
+{
+    const bool shortest = argc == 2 && strcmp(argv[1], "--shortest") == 0;
+    if (argc != 1 && !shortest)
+    {
+        fputs("Usage: find_route [--shortest]\n", stderr);
+        return 1;
+    }
     LaiueModuleHost *host = NULL;
     LaiueModuleDiagnostic error = {0};
     const LaiueNavigationServiceV1 *nav = LaiueModuleOpenServiceV1(
         "navigation", LAIUE_NAVIGATION_SERVICE_NAME, LAIUE_NAVIGATION_SERVICE_ABI_VERSION_1,
-        sizeof(*nav), &host, &error);
+        offsetof(LaiueNavigationServiceV1, gridSmoothPath) + sizeof(nav->gridSmoothPath), &host,
+        &error);
     if (!nav)
     {
         fprintf(stderr, "%s\n", error.message);
@@ -38,12 +67,17 @@ int main(void)
     }
 
     static Route route;
-    const bool ready = RouteOpen(&route, nav);
-    if (ready)
-        PrintRoute(&route);
-    else
+    int result = 0;
+    if (!RouteOpen(&route, nav))
+    {
         fprintf(stderr, "%s\n", route.error);
+        result = 1;
+    }
+    else if (shortest)
+        result = PrintShortest(&route);
+    else
+        PrintRoute(&route);
     RouteClose(&route);
     LaiueModuleHostDestroy(host);
-    return ready ? 0 : 1;
+    return result;
 }

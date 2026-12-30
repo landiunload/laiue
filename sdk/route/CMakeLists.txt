@@ -9,3 +9,6 @@ laiue_use_modules(find_route navigation)
 enable_testing()
 add_test(NAME route.map COMMAND find_route)
 set_tests_properties(route.map PROPERTIES PASS_REGULAR_EXPRESSION "35 cells  ->  10 waypoints")
+add_test(NAME route.shortest COMMAND find_route --shortest)
+set_tests_properties(route.shortest PROPERTIES SKIP_RETURN_CODE 125
+    PASS_REGULAR_EXPRESSION "Shortest  38[.]30 cells  ->  11 waypoints")
