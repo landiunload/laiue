@@ -1035,6 +1035,82 @@ static void TestSectionBatches(const LaiueTaskExecutor *pool)
     LaiuePersistClose(source);
 }
 
+static void CheckCopiedSection(LaiuePersistReader *reader, uint32_t index, char name, uint64_t tag,
+                               LaiuePersistCodec codec, const uint8_t *expected, size_t size)
+{
+    uint8_t data[64];
+    LaiuePersistSectionInfo info = {.structSize = sizeof(info)};
+    Expect(LaiuePersistReaderGetSection(reader, index, &info) && info.name[0] == name &&
+               !info.name[1] && info.tag == tag && info.rawSize == size && info.codec == codec,
+           "copied section metadata");
+    ExpectStatus(LaiuePersistReaderRead(reader, index, data, sizeof(data)), LAIUE_PERSIST_OK,
+                 "read copied section");
+    Expect(memcmp(data, expected, size) == 0, "copied bytes match their source");
+}
+
+static void TestMixedCopies(void)
+{
+    /* Matching compressed lengths make b in the first file appear adjacent
+     * to c in the second. Their payloads are deliberately different. */
+    LaiuePersistReader *source[2];
+    LaiuePersistSaveDesc save = SaveDesc(savePath, 2u, LAIUE_PERSIST_CODEC_LZ);
+    uint8_t data[10][64];
+    for (uint32_t file = 0u; file < 2u; ++file)
+    {
+        LaiuePersistDocument *input = NewDocument(1u);
+        for (uint32_t i = 0u; i < (file ? 10u : 8u); ++i)
+        {
+            const char name[] = {(char)('a' + i), 0};
+            LaiuePersistSectionDesc desc = Section(name, 1u);
+            desc.tag = 10u * file + i + 1u;
+            memset(data[i], (int)desc.tag, sizeof(data[i]));
+            const size_t size = i == 4u ? 0u : sizeof(data[i]);
+            ExpectStatus(LaiuePersistDocumentAddBorrowed(input, &desc, data[i], size),
+                         LAIUE_PERSIST_OK, "add copy source");
+        }
+        ExpectStatus(LaiuePersistSave(input, &save), LAIUE_PERSIST_OK, "write copy source");
+        LaiuePersistDocumentDestroy(input);
+        source[file] = OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    }
+
+    /* Copy c,d,h,j from the second file, skipping i. Replace f and take
+     * everything else (including empty e) from the first file. */
+    LaiuePersistDocument *output = NewDocument(2u);
+    const uint32_t selected[] = {2u, 3u, 7u, 9u};
+    for (uint32_t i = 0u; i < sizeof(selected) / sizeof(*selected); ++i)
+        ExpectStatus(LaiuePersistDocumentCopySection(output, source[1], selected[i]),
+                     LAIUE_PERSIST_OK, "copy selected compressed sections");
+    LaiuePersistSectionDesc replacement = Section("f", 1u);
+    replacement.tag = 21u;
+    memset(data[0], 21, sizeof(data[0]));
+    ExpectStatus(LaiuePersistDocumentAddBorrowed(output, &replacement, data[0], sizeof(data[0])),
+                 LAIUE_PERSIST_OK, "replace f");
+    ExpectStatus(LaiuePersistDocumentCopyRemaining(output, source[0]), LAIUE_PERSIST_OK,
+                 "fill gaps from first file");
+    save.codec = LAIUE_PERSIST_CODEC_NONE;
+    ExpectStatus(LaiuePersistSave(output, &save), LAIUE_PERSIST_OK, "merge two open sources");
+    LaiuePersistDocumentDestroy(output);
+    LaiuePersistClose(source[0]);
+    LaiuePersistClose(source[1]);
+
+    LaiuePersistReader *reader =
+        OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    const uint8_t tags[] = {1u, 2u, 13u, 14u, 5u, 21u, 7u, 18u, 20u};
+    LaiuePersistFileInfo info = {.structSize = sizeof(info)};
+    Expect(LaiuePersistReaderGetInfo(reader, &info) && info.sectionCount == sizeof(tags),
+           "only requested sections copied");
+    for (uint32_t i = 0u; i < sizeof(tags); ++i)
+    {
+        const char name = "abcdefghj"[i];
+        const LaiuePersistCodec codec =
+            name == 'e' || name == 'f' ? LAIUE_PERSIST_CODEC_NONE : LAIUE_PERSIST_CODEC_LZ;
+        memset(data[0], tags[i], sizeof(data[0]));
+        CheckCopiedSection(reader, i, name, tags[i], codec, data[0],
+                           name == 'e' ? 0u : sizeof(data[0]));
+    }
+    LaiuePersistClose(reader);
+}
+
 static void StoreReferenceCrc(uint8_t *target, const uint8_t *bytes, uint64_t size)
 {
     const uint32_t crc = ReferenceCrc32c(bytes, size);
@@ -1056,13 +1132,16 @@ static void TestVerificationWindows(void)
      * oversized section and a final group of three small sections. */
     const uint32_t window = 1024u * 1024u;
     const uint32_t sizes[] = {window - 1u, 0u, 1u, window, window + 1u, 3u, 7u, 5u};
+    uint32_t offsets[sizeof(sizes) / sizeof(*sizes)];
     const uint32_t count = (uint32_t)(sizeof(sizes) / sizeof(*sizes));
     LaiuePersistDocument *document = NewDocument(1u);
     uint32_t payload = 0u;
     for (uint32_t i = 0u; i < count; ++i)
     {
         const char name[] = {(char)('a' + i), '\0'};
-        const LaiuePersistSectionDesc desc = Section(name, 1u);
+        LaiuePersistSectionDesc desc = Section(name, 1u);
+        offsets[i] = payload;
+        desc.tag = payload;
         ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, bigData + payload, sizes[i]),
                      LAIUE_PERSIST_OK, "add verification section");
         payload += sizes[i];
@@ -1085,6 +1164,21 @@ static void TestVerificationWindows(void)
                memcmp(bytes + 32u, bigData, payload) == 0,
            "raw sections remain contiguous and byte exact after copying");
     uint8_t *directory = bytes + 32u + payload;
+    /* A valid directory CRC must not hide contradictory metadata. */
+    uint8_t *one = directory + 2u * 128u;
+    one[116] ^= 1u;
+    UpdateDirectory(bytes, size, directory);
+    OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_CORRUPT);
+    one[116] ^= 1u;
+    one[109] = LAIUE_PERSIST_CODEC_LZ;
+    one[96] = 0u;
+    memset(one + 116u, 0, 4u);
+    UpdateDirectory(bytes, size, directory);
+    OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_CORRUPT);
+    one[109] = LAIUE_PERSIST_CODEC_NONE;
+    one[96] = 1u;
+    memcpy(one + 116u, one + 112u, 4u);
+    UpdateDirectory(bytes, size, directory);
     directory[-1] ^= 1u;
     Expect(WriteWholeFile(savePath, bytes, size), "damage last byte in a group");
     reader = OpenSave(savePath, 1u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_OK);
@@ -1115,6 +1209,21 @@ static void TestVerificationWindows(void)
                  "read the relocated final section");
     Expect(memcmp(tail, bigData + payload - sizes[count - 1u] - sizeof(tail), sizeof(tail)) == 0,
            "directory offset selects the relocated bytes");
+    document = NewDocument(3u);
+    for (uint32_t i = count - 3u; i < count; ++i)
+        ExpectStatus(LaiuePersistDocumentCopySection(document, reader, i), LAIUE_PERSIST_OK,
+                     "copy across gap and backwards seek");
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "save relocated sections");
+    LaiuePersistDocumentDestroy(document);
+    LaiuePersistClose(reader);
+    reader = OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    const uint32_t original[] = {count - 3u, count - 1u, count - 2u};
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        const uint32_t index = original[i];
+        CheckCopiedSection(reader, i, "fgh"[i], offsets[index], LAIUE_PERSIST_CODEC_NONE,
+                           bigData + offsets[index], sizes[index]);
+    }
     LaiuePersistClose(reader);
 
     uint8_t *name = epilogue - 128u;
@@ -1195,6 +1304,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     TestJobs();
     TestLoadJob();
     TestSectionBatches(&executor);
+    TestMixedCopies();
     TestVerificationWindows();
 
     LaiueTaskPoolDestroy(pool);

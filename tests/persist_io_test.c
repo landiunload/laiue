@@ -6,7 +6,7 @@
 
 static uint32_t writes, flushes, reads, shortWriteAt;
 static size_t requested;
-static bool failFlush, failRead, damageLast;
+static bool failFlush, failRead, shortRead, damageLast;
 static PersistProgressCounters *cancelAtFlush;
 static PersistProgressCounters *cancelOnRead;
 
@@ -53,6 +53,8 @@ bool PersistTestReadAt(PlatformReadFile *file, uint64_t offset, void *buffer, ui
         *outRead = 0u;
         return false;
     }
+    if (shortRead && offset == PERSIST_PROLOGUE_SIZE && count)
+        --count;
     if (!PlatformFileReadAt(file, offset, buffer, count, outRead))
         return false;
     if (cancelOnRead && offset == PERSIST_PROLOGUE_SIZE)
@@ -201,8 +203,54 @@ LAIUE_TEST_ENTRY(PersistIoTestEntryPoint)
         Verify(backup, 1u);
     }
     LaiuePersistDocumentDestroy(document);
+
+    /* Copy the current generation over itself. The backup must rotate only
+     * on success, even when the fault is in the last byte of a read window. */
+    open.verify = LAIUE_PERSIST_VERIFY_STRUCTURE;
+    Check(LaiuePersistOpen(&open, &reader, NULL) == LAIUE_PERSIST_OK, "open copy source");
+    document = Document(0u, NULL, 0u);
+    Check(LaiuePersistDocumentCopyRemaining(document, reader) == LAIUE_PERSIST_OK,
+          "copy remaining sections");
+    for (uint32_t fault = 0u; fault < 4u; ++fault)
+    {
+        PersistProgressCounters progress = {0};
+        reads = flushes = 0u;
+        failRead = fault == 0u;
+        shortRead = fault == 1u;
+        damageLast = fault == 2u;
+        cancelOnRead = fault == 3u ? &progress : NULL;
+        const LaiuePersistStatus expected = failRead       ? LAIUE_PERSIST_IO_ERROR
+                                            : cancelOnRead ? LAIUE_PERSIST_CANCELLED
+                                                           : LAIUE_PERSIST_CORRUPT;
+        Check(PersistSaveRun(document, &save, &progress) == expected && !flushes &&
+                  (damageLast || reads == 1u),
+              "failed copy stops before sync");
+        failRead = shortRead = damageLast = false;
+        cancelOnRead = NULL;
+        Missing(temporary);
+        Verify(path, 2u);
+        Verify(backup, 1u);
+    }
+
+    reads = writes = flushes = 0u;
+    requested = 0u;
+    Check(LaiuePersistSave(document, &save) == LAIUE_PERSIST_OK && flushes == 1u,
+          "retry copied sections");
+    PrintCount("persist_io copy_reads=", reads);
+    PrintCount(" copy_writes=", writes);
+    PrintCount(" copy_alloc_bytes=", requested);
+    LaiueTestRuntimeWrite("\n");
+    /* The original copy path allocated the largest stored section. */
+    const bool boundedCopy = reads && reads <= 4u && requested <= saveBytes + BYTES;
+    LaiuePersistDocumentDestroy(document);
+    LaiuePersistClose(reader);
+    Missing(temporary);
+    Verify(path, 2u);
+    Verify(backup, 2u);
     Check(PlatformFileDeleteUtf8(path) && PlatformFileDeleteUtf8(backup), "cleanup");
     Check(writeCount <= 19u && structure == 3u && full == 4u, "bounded section I/O");
+    Check(boundedCopy, "bounded copy reads and allocations");
+    open.verify = LAIUE_PERSIST_VERIFY_FULL;
 
     /* A small document uses both backup path slots before rotating files. */
     static uint8_t block[1024] = {1u};

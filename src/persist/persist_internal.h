@@ -194,18 +194,17 @@ uint64_t PersistLoadU64(const uint8_t *bytes);
 bool PersistBuildPath(const char *path, const char *suffix, char *output);
 /* Строка ".k" для резервной копии k (1–16). */
 void PersistBackupSuffix(uint32_t index, char suffix[PERSIST_PATH_SUFFIX_CAPACITY]);
-/* Стабильная сортировка индексов по имени. scratch — count элементов. */
-void PersistSortIndices(uint32_t *indices, uint32_t *scratch, uint32_t count,
-                        const char *(*nameAt)(const void *context, uint32_t index),
-                        const void *context);
+bool PersistSectionsOrdered(const LaiuePersistDocument *document);
+/* Sort indices [0, count) using the next count elements for scratch. */
+void PersistSortSections(const LaiuePersistDocument *document, uint32_t *indices);
 
 void PersistChunksRelease(PersistChunks *chunks);
 bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size);
 void PersistWriterInit(LaiuePersistSectionWriter *writer, PersistChunks *target);
 
-/* Считывает хранимые байты секции в buffer начиная с внутреннего offset. */
-LaiuePersistStatus PersistReaderReadStored(LaiuePersistReader *reader, const PersistEntry *entry,
-                                           uint64_t offset, void *buffer, uint32_t count);
+/* Read an already validated physical span. Short reads mean corruption. */
+LaiuePersistStatus PersistReaderReadExact(LaiuePersistReader *reader, uint64_t offset, void *buffer,
+                                          uint32_t count);
 const PersistEntry *PersistReaderEntry(const LaiuePersistReader *reader, uint32_t index);
 /* Start with NULL and free after the last section. Each concurrent caller
  * owns its own scratch buffer, even when sharing a reader. */
