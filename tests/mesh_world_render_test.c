@@ -337,10 +337,16 @@ static void TestGeometryAndLifecycle(void)
     Draws(renderer, &camera, NULL, items, 4u);
     const LaiueGraphicsHandle old = items[0].vertexBuffer;
     const uint32_t live = device.live;
+    const uint32_t beforeEdit = cellRevisionQueries;
+    const uint32_t beforeListing = cellInstanceQueries;
     device.failUpload = 1u;
     Expect(renderApi->update(renderer, &camera, 40.0f, 0u, &pending) == 0u && pending != 0u &&
                device.live == live,
            "failed upload cleans temporary buffers");
+    Expect(cellRevisionQueries == beforeEdit + 3u,
+           "one revision per cell plus the rebuild validation for the changed cell");
+    Expect(cellInstanceQueries == beforeListing + 1u,
+           "a changed cell fitting existing storage needs one instance listing");
     Expect(Draws(renderer, &camera, NULL, items, 4u) == 2u && items[0].vertexBuffer == old,
            "failed rebuild preserves old geometry");
     device.failUpload = 0u;
@@ -372,11 +378,22 @@ static void TestNearestBudget(void)
     LaiueMeshWorldRendererV1 *renderer = CreateRenderer(world, 1u);
     RegisterTriangle(renderer);
     Expect(renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u, "far cell caches");
-    Add(world, 0, 0.0f);
+    const LaiueMeshInstanceV1 nearCell = Add(world, 0, 0.0f);
     camera.cell.x = 0;
+    device.failUpload = 1u;
+    Expect(renderApi->update(renderer, &camera, 40.0f, 0u, NULL) == 0u && device.live == 1u,
+           "failed upload leaves the planned eviction uncommitted");
+    device.failUpload = 0u;
+    LaiueGraphicsDrawItemV2 item;
+    Expect(worldApi->setFlags(world, nearCell, 0u) != 0u &&
+               renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u &&
+               Draws(renderer, &camera, NULL, &item, 1u) == 1u &&
+               Near(item.originRelative[0], 16.0f),
+           "a retry needing no buffer does not apply the failed build's eviction");
+    Expect(worldApi->setFlags(world, nearCell, LAIUE_MESH_INSTANCE_VISIBLE) != 0u,
+           "nearest cell becomes visible again");
     Expect(renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u,
            "camera approaches new cell");
-    LaiueGraphicsDrawItemV2 item;
     Expect(Draws(renderer, &camera, NULL, &item, 1u) == 1u && Near(item.originRelative[0], 0.0f),
            "new nearest cell replaces cached farther cell under buffer budget");
     LaiueMeshRenderStatsV1 stats = {0};
@@ -384,6 +401,13 @@ static void TestNearestBudget(void)
     Expect(renderApi->stats(renderer, &stats) != 0u && stats.cells == 2u && stats.buffers == 1u &&
                stats.overBudget == 1u && stats.pending == 0u,
            "eviction counts as over budget in the update that evicts");
+    camera.cell.x = 1;
+    camera.local[0] = 8.0f;
+    Expect(renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u &&
+               Draws(renderer, &camera, NULL, &item, 1u) == 1u &&
+               Near(item.originRelative[0], -8.0f) && renderApi->stats(renderer, &stats) != 0u &&
+               stats.rebuilt == 1u && stats.overBudget == 1u,
+           "camera motion reprioritizes excluded cells even when the query set is unchanged");
     uint32_t count = UINT32_MAX;
     LaiueMeshPositionV1 invalid = camera;
     invalid.cell.x = INT64_MIN;
@@ -1036,6 +1060,16 @@ static void TestConservativeCellPolicy(void)
                    Draws(renderer, &camera, NULL, items, 3u) == 2u &&
                    items[0].vertexBuffer == items[1].vertexBuffer && device.live == 2u,
                "the second pure cell joins the existing shared pair without a baked duplicate");
+        const LaiueMeshInstanceV1 last = AddModel(world, 1, 2.0f, 7u);
+        Expect(renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u &&
+                   Draws(renderer, &camera, NULL, items, 3u) == 2u && items[0].indexBuffer == 0u &&
+                   items[1].indexBuffer == 0u && items[1].indexCount == 12u,
+               "a change in the last cell can also demote the unchanged first cell");
+        Expect(worldApi->remove(world, last) != 0u &&
+                   renderApi->update(renderer, &camera, 40.0f, 0u, NULL) != 0u &&
+                   Draws(renderer, &camera, NULL, items, 3u) == 2u && items[0].indexBuffer != 0u &&
+                   items[0].indexBuffer == items[1].indexBuffer && device.live == 2u,
+               "restoring the last cell also promotes its unchanged peer");
         Add(world, 2, 0.0f);
         Expect(renderApi->update(renderer, &camera, 70.0f, 0u, NULL) != 0u &&
                    Draws(renderer, &camera, NULL, items, 3u) == 3u && device.live == 2u,

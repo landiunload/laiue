@@ -91,12 +91,12 @@ typedef struct RenderCell
     bool censusEligible;
     bool sharedDesired;
     bool builtShared;
+    bool budgetEvict;
     uint32_t budgetExcluded;
     RenderBatch *batches;
-    uint32_t batchCount;
     RenderPlacement *placements;
+    uint32_t batchCount;
     uint32_t placementCount;
-    bool budgetEvict;
     double distanceSquared;
     float boundsMin[3];
     float boundsMax[3];
@@ -132,7 +132,6 @@ struct LaiueMeshWorldRendererV1
     uint32_t materialCapacity;
     RenderCell *cells;
     uint32_t cellCount;
-    uint32_t cellCapacity;
 
     /* Bumped by anything that changes baked geometry without changing the
      * world: a model, the lighting. */
@@ -619,20 +618,24 @@ static bool ReadCellInstances(LaiueMeshWorldRendererV1 *renderer, const LaiueMes
 {
     const LaiueMeshWorldServiceV1 *world = renderer->worldService;
     uint32_t count = 0u;
-    if (world->cellInstances(renderer->world, coord, NULL, 0u, &count) == 0u || count == UINT32_MAX)
+    /* A short listing reports the full count. Only repeat the query when
+     * the existing scratch storage could not hold every instance. */
+    if (world->cellInstances(renderer->world, coord, renderer->instances,
+                             renderer->instanceCapacity, &count) == 0u ||
+        count == UINT32_MAX)
         return false;
+    if (count <= renderer->instanceCapacity)
+    {
+        *outCount = count;
+        return true;
+    }
     LaiueMeshInstanceInfoV1 *instances = (LaiueMeshInstanceInfoV1 *)GrowArray(
         renderer->instances, &renderer->instanceCapacity, count, sizeof(*instances));
-    if (count != 0u && instances == NULL)
+    if (instances == NULL)
         return false;
     renderer->instances = instances;
-    uint32_t listed = 0u;
-    if (count != 0u &&
-        (world->cellInstances(renderer->world, coord, instances, count, &listed) == 0u ||
-         listed > count))
-        return false;
-    *outCount = listed;
-    return true;
+    return world->cellInstances(renderer->world, coord, instances, count, outCount) != 0u &&
+           *outCount <= count;
 }
 
 /* One ordinary item per material already describes this cell. Sharing several
@@ -670,10 +673,18 @@ static bool SharedCellInstance(const LaiueMeshWorldRendererV1 *renderer, uint32_
     return true;
 }
 
-static bool ProbeCell(LaiueMeshWorldRendererV1 *renderer, RenderCell *cell, bool *outChanged)
+static uint64_t QueryRevision(const LaiueMeshWorldRendererV1 *renderer, const RenderCell *cell,
+                              uint64_t observed)
+{
+    return observed != 0u ? observed
+                          : renderer->worldService->cellRevision(renderer->world, &cell->coord);
+}
+
+static bool ProbeCell(LaiueMeshWorldRendererV1 *renderer, RenderCell *cell, uint64_t observed,
+                      bool *outChanged)
 {
     const LaiueMeshWorldServiceV1 *world = renderer->worldService;
-    const uint64_t revision = world->cellRevision(renderer->world, &cell->coord);
+    const uint64_t revision = QueryRevision(renderer, cell, observed);
     if (cell->censusGeneration == renderer->generation && cell->censusRevision == revision)
         return true;
     uint32_t count = 0u;
@@ -684,11 +695,15 @@ static bool ProbeCell(LaiueMeshWorldRendererV1 *renderer, RenderCell *cell, bool
     const bool eligible = SharedCellInstance(renderer, count, &instance, &model);
     if (world->cellRevision(renderer->world, &cell->coord) != revision)
         return false;
+    /* A transform change can require a rebuild without changing which
+     * models qualify for sharing across the entire query. */
+    const uint32_t modelId = eligible ? renderer->models[model].model : 0u;
+    if (cell->censusEligible != eligible || cell->censusModel != modelId)
+        *outChanged = true;
     cell->censusRevision = revision;
     cell->censusGeneration = renderer->generation;
     cell->censusEligible = eligible;
-    cell->censusModel = eligible ? renderer->models[model].model : 0u;
-    *outChanged = true;
+    cell->censusModel = modelId;
     return true;
 }
 
@@ -1077,12 +1092,13 @@ static RenderBuildResult BuildCell(LaiueMeshWorldRendererV1 *renderer, RenderCel
     uint32_t needed = 0u;
     for (uint32_t i = 0u; i < renderer->accumulatorCount; ++i)
         needed += renderer->accumulators[i].count != 0u ? 1u : 0u;
-    /* Cached distant cells must not monopolize the budget when the camera
-     * approaches an
-     * unbuilt cell. Check availability without changing the
-     * cache: a failed GPU upload must
-     * leave the old buffers intact. */
-    if (!PlanCellBudget(renderer, cell, needed))
+    /* Shared pairs are already counted. The old baked batches will
+     * retire on success. If the rest fits, skip both eviction scans. Only commit a plan made for
+     * this build, since an earlier upload may have failed after choosing victims. */
+    const bool planEvictions =
+        (uint64_t)renderer->bufferCount + renderer->indexBufferCount + needed - cell->batchCount >
+        renderer->maximumBuffers;
+    if (planEvictions && !PlanCellBudget(renderer, cell, needed))
     {
         ReleaseBatches(renderer, &temporary);
         cell->budgetExcluded = 1u;
@@ -1130,16 +1146,17 @@ static RenderBuildResult BuildCell(LaiueMeshWorldRendererV1 *renderer, RenderCel
         batches[created].buffer = buffer;
         ++created;
     }
-    for (uint32_t i = 0u; i < renderer->cellCount; ++i)
-    {
-        RenderCell *other = &renderer->cells[i];
-        if (!other->budgetEvict)
-            continue;
-        ReleaseBatches(renderer, other);
-        other->built = 0u;
-        other->budgetExcluded = 1u;
-        other->budgetEvict = false;
-    }
+    if (planEvictions)
+        for (uint32_t i = 0u; i < renderer->cellCount; ++i)
+        {
+            RenderCell *other = &renderer->cells[i];
+            if (!other->budgetEvict)
+                continue;
+            ReleaseBatches(renderer, other);
+            other->built = 0u;
+            other->budgetExcluded = 1u;
+            other->budgetEvict = false;
+        }
     ReleaseBatches(renderer, cell);
     cell->batches = batches;
     cell->batchCount = created;
@@ -1251,28 +1268,65 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
             return 0u;
     }
 
-    /* Prepare the next census before retiring any cached cell. A failed probe
-     * leaves both
-     * the old geometry and its policy snapshot available. Unchanged
-     * cells reuse their census
-     * without listing instances or shading normals. */
-    if ((uint64_t)count + 1u > SIZE_MAX / sizeof(RenderCell))
-        return 0u;
-    RenderCell *next = (RenderCell *)PlatformAllocate(sizeof(RenderCell) * (count + 1u), false);
-    if (next == NULL)
-        return 0u;
-    RenderCandidate *candidates = (RenderCandidate *)GrowArray(
-        renderer->candidates, &renderer->candidateCapacity, count + 1u, sizeof(RenderCandidate));
-    if (candidates == NULL)
+    /* The camera can move without changing the query set. Distances matter
+     * only when rebuilding or evicting cells, so a fully resident set can
+     * keep its storage until a coordinate, revision or generation changes. */
+    uint32_t clean = 0u;
+    uint64_t changedRevision = 0u;
+    if (count == renderer->cellCount && renderer->stats.pending == 0u &&
+        renderer->stats.overBudget == 0u)
     {
-        PlatformFree(next);
-        return 0u;
+        for (; clean < count; ++clean)
+        {
+            const RenderCell *cell = &renderer->cells[clean];
+            if (cell->built == 0u || cell->generation != renderer->generation ||
+                cell->builtShared != cell->sharedDesired ||
+                !CellEqual(&cell->coord, &renderer->query[clean]) ||
+                (renderer->sharedGeometry && (cell->censusGeneration != cell->generation ||
+                                              cell->censusRevision != cell->revision)))
+                break;
+            const uint64_t revision = world->cellRevision(renderer->world, &cell->coord);
+            if (cell->revision != revision)
+            {
+                /* Reuse this lookup for planning. Probes and builds still
+                 * validate the world independently when reading instances. */
+                changedRevision = revision;
+                break;
+            }
+        }
+        if (clean == count)
+        {
+            renderer->stats.rebuilt = 0u;
+            return 1u;
+        }
     }
-    renderer->candidates = candidates;
+
+    /* Prepare the next census before retiring any cached cell. On a failed
+     * probe the old geometry and its policy snapshot stay available. */
+    RenderCell *next = NULL;
+    RenderCandidate *candidates = renderer->candidates;
+    if (count != 0u)
+    {
+        if (sizeof(RenderCell) > SIZE_MAX / count)
+            return 0u;
+        next = PlatformAllocate(sizeof(RenderCell) * count, false);
+        if (next == NULL)
+            return 0u;
+        candidates =
+            GrowArray(candidates, &renderer->candidateCapacity, count, sizeof(RenderCandidate));
+        if (candidates == NULL)
+        {
+            PlatformFree(next);
+            return 0u;
+        }
+        renderer->candidates = candidates;
+    }
     bool cellsChanged = count != renderer->cellCount;
     bool replan = cellsChanged;
-    uint32_t old = 0u;
-    for (uint32_t i = 0u; i < count; ++i)
+    if (clean != 0u)
+        memcpy(next, renderer->cells, sizeof(RenderCell) * clean);
+    uint32_t old = clean;
+    for (uint32_t i = clean; i < count; ++i)
     {
         while (old < renderer->cellCount &&
                CompareCells(&renderer->cells[old].coord, &renderer->query[i]) < 0)
@@ -1291,7 +1345,8 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
             next[i].coord = renderer->query[i];
             cellsChanged = replan = true;
         }
-        if (renderer->sharedGeometry && !ProbeCell(renderer, &next[i], &replan))
+        if (renderer->sharedGeometry &&
+            !ProbeCell(renderer, &next[i], i == clean ? changedRevision : 0u, &replan))
         {
             PlatformFree(next);
             return 0u;
@@ -1335,7 +1390,6 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
     PlatformFree(renderer->cells);
     renderer->cells = next;
     renderer->cellCount = count;
-    renderer->cellCapacity = count + 1u;
 
     uint32_t candidateCount = 0u;
     LaiueMeshPositionV1 center = *camera;
@@ -1353,11 +1407,14 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
             distanceSquared += metres * metres;
         }
         cell->distanceSquared = distanceSquared;
+        /* A later edit may change sharing even for the verified prefix. */
         if (cell->built != 0u && cell->generation == renderer->generation &&
             cell->builtShared == cell->sharedDesired &&
-            cell->revision == (renderer->sharedGeometry
-                                   ? cell->censusRevision
-                                   : world->cellRevision(renderer->world, &cell->coord)))
+            (i < clean ||
+             cell->revision ==
+                 (renderer->sharedGeometry
+                      ? cell->censusRevision
+                      : QueryRevision(renderer, cell, i == clean ? changedRevision : 0u))))
             continue;
         candidates[candidateCount].cell = i;
         candidates[candidateCount].distanceSquared = distanceSquared;

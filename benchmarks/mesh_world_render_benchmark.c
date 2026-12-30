@@ -1,7 +1,7 @@
 /* Manual public-host A/B benchmark. Point LAIUE_MESH_RENDER_BENCH_MODULE_DIR
  * at an immutable baseline or candidate module directory. Timings separately
- * cover warm renderer updates and CPU submission; frame setup, GPU execution,
- * capture and fence waits remain outside both measurements. */
+ * cover warm renderer updates, single-cell edits in long runs and CPU submission.
+ * World mutations, frame setup, GPU execution and capture are outside the timers. */
 #include "graphics/graphics_device_service.h"
 #include "mesh_world_render/mesh_world_render_service.h"
 #include "mod/module_host.h"
@@ -38,6 +38,7 @@ typedef struct Benchmark
     LaiueMeshWorldV1 *world;
     LaiueMeshWorldRendererV1 *renderer;
     LaiueMeshPositionV1 camera;
+    LaiueMeshInstanceV1 editTarget;
 } Benchmark;
 
 static void Require(bool condition, const char *message)
@@ -286,9 +287,61 @@ static void CreateScene(Benchmark *benchmark, bool unique)
         LaiueMeshInstanceV1 handle = 0u;
         Require(benchmark->worldApi->add(benchmark->world, &instance, &handle) != 0u,
                 "place benchmark quad");
+        if (i == (unique ? 0u : PURE_CELLS - 1u))
+            benchmark->editTarget = handle;
     }
     memset(&benchmark->camera, 0, sizeof(benchmark->camera));
     benchmark->camera.local[0] = benchmark->camera.local[1] = 8.0f;
+}
+
+static void RunLastCellEdits(Benchmark *benchmark, bool unique, uint64_t imageHash)
+{
+    LaiueMeshInstanceInfoV1 target;
+    Require(benchmark->worldApi->get(benchmark->world, benchmark->editTarget, &target) != 0u,
+            "visible quad in the last occupied cell");
+    const float originalX = target.transform.position.local[0];
+    for (uint32_t sample = 0u; sample < SAMPLES; ++sample)
+    {
+        double elapsed = 0.0;
+        for (uint32_t repeat = 0u; repeat < REPETITIONS; ++repeat)
+        {
+            target.transform.position.local[0] = originalX + ((repeat & 1u) ? 0.0f : 0.25f);
+            Require(benchmark->worldApi->setTransform(benchmark->world, target.handle,
+                                                      &target.transform) != 0u,
+                    "move quad within the last cell");
+            uint32_t pending = UINT32_MAX;
+            const double start = PlatformMonotonicSeconds();
+            const uint32_t result = benchmark->renderApi->update(
+                benchmark->renderer, &benchmark->camera, QUERY_RADIUS, 16u, &pending);
+            elapsed += PlatformMonotonicSeconds() - start;
+            const LaiueMeshRenderStatsV1 stats = RendererStats(benchmark);
+            Require(result != 0u && pending == 0u && stats.rebuilt == 1u &&
+                        stats.overBudget == 0u && stats.cells == (unique ? 1u : PURE_CELLS),
+                    "only the edited cell rebuilds");
+
+            /* Drain baked uploads in small groups. Center the readback on the edited
+             * quad so stale geometry fails both the moved and restored pixel checks. */
+            const bool capture = sample == 0u && (repeat == 0u || repeat + 1u == REPETITIONS);
+            if (!capture && (repeat + 1u) % 16u != 0u)
+                continue;
+            Begin(benchmark, capture);
+            if (capture)
+            {
+                Benchmark view = *benchmark;
+                view.camera = target.transform.position;
+                view.camera.local[2] = 0.0f;
+                Require(Submit(&view) != 0u, "submit edited scene");
+            }
+            End(benchmark);
+            if (capture)
+                Require(Capture(benchmark) == imageHash, "edited quad follows its transform");
+        }
+        LaiueTestRuntimeWrite(unique ? "dirty_scene=unique8" : "dirty_scene=pure40");
+        Field(" sample=", sample);
+        Field(" repetitions=", REPETITIONS);
+        Field(" update_ns=", Nanoseconds(elapsed, REPETITIONS));
+        LaiueTestRuntimeWrite("\n");
+    }
 }
 
 static void RunScene(Benchmark *benchmark, bool unique)
@@ -428,6 +481,8 @@ static void RunScene(Benchmark *benchmark, bool unique)
               diagnostics.resourceHandleCount - base.resourceHandleCount);
         LaiueTestRuntimeWrite("\n");
     }
+    if (longRun)
+        RunLastCellEdits(benchmark, unique, imageHash);
     benchmark->renderApi->destroy(benchmark->renderer);
     benchmark->worldApi->destroy(benchmark->world);
     benchmark->graphicsApi->destroyDevice(benchmark->device);
