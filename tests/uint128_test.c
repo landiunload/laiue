@@ -60,7 +60,7 @@ static void CheckDigitLengths(void)
     for (uint32_t n = 1u; n < LAIUE_UINT128_TEXT_CAPACITY; ++n)
     {
         char text[LAIUE_UINT128_TEXT_CAPACITY];
-        for (uint32_t sample = 0u; sample < 16u; ++sample)
+        for (uint32_t sample = 0u; sample < 17u; ++sample)
         {
             /* Powers of ten and sparse groups exercise zero padding. Restrict the leading digit
              * of 39-digit samples so every generated value fits. */
@@ -72,6 +72,8 @@ static void CheckDigitLengths(void)
                     digit = i == 0u ? 1u : 0u;
                 else if (sample == 1u)
                     digit = i == 0u || (n - 1u - i) % 9u == 0u ? 1u : 0u;
+                else if (sample == 16u)
+                    digit = i == 0u ? 1u : (n - 1u - i) % 8u == 0u ? 9u : 0u;
                 else if (!i)
                     digit = 1u + digit % (n == 39u ? 2u : 9u);
                 text[i] = (char)('0' + digit);

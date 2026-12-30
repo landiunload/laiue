@@ -1,5 +1,6 @@
 #include "numeric/decimal_service.h"
 #include "wide_arithmetic.h"
+#include "math/decimal_digits.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -101,11 +102,6 @@ uint32_t LaiueUInt128TryParse(const char *text, uint32_t length, LaiueUInt128 *o
 
 uint32_t LaiueUInt128Format(LaiueUInt128 value, char *out, uint32_t capacity)
 {
-    static const char pairs[] = "0001020304050607080910111213141516171819"
-                                "2021222324252627282930313233343536373839"
-                                "4041424344454647484950515253545556575859"
-                                "6061626364656667686970717273747576777879"
-                                "8081828384858687888990919293949596979899";
     if (!out || capacity < 2u)
         return 0u;
     if (!value.hi && value.lo < 100u)
@@ -118,44 +114,28 @@ uint32_t LaiueUInt128Format(LaiueUInt128 value, char *out, uint32_t capacity)
         }
         if (capacity < 3u)
             return 0u;
-        memcpy(out, pairs + value.lo * 2u, 2u);
+        memcpy(out, DecimalDigitPairs + value.lo * 2u, 2u);
         out[2] = '\0';
         return 2u;
     }
     char buffer[LAIUE_UINT128_TEXT_CAPACITY];
     uint32_t start = LAIUE_UINT128_TEXT_CAPACITY - 1u;
     buffer[start] = '\0';
-    /* Each division yields nine digits. A remainder shifted by 32 bits
+    /* Each division yields eight digits. A remainder shifted by 32 bits
      * still fits in uint64_t, including on compilers without __int128. */
     while (value.hi)
     {
-        const uint32_t base = 1000000000u;
+        const uint32_t base = 100000000u;
         const uint64_t high = ((value.hi % base) << 32u) | (value.lo >> 32u);
         const uint64_t low = ((high % base) << 32u) | (uint32_t)value.lo;
         value.hi /= base;
         value.lo = ((high / base) << 32u) | (low / base);
-        uint32_t digits = (uint32_t)(low % base);
-        for (uint32_t i = 0u; i < 4u; ++i)
-        {
-            start -= 2u;
-            memcpy(buffer + start, pairs + (size_t)(digits % 100u) * 2u, 2u);
-            digits /= 100u;
-        }
-        buffer[--start] = (char)('0' + digits);
+        const uint32_t digits = (uint32_t)(low % base);
+        start -= 8u;
+        WriteFourDigits(buffer + start, digits / 10000u);
+        WriteFourDigits(buffer + start + 4u, digits % 10000u);
     }
-    while (value.lo >= 100u)
-    {
-        start -= 2u;
-        memcpy(buffer + start, pairs + (value.lo % 100u) * 2u, 2u);
-        value.lo /= 100u;
-    }
-    if (value.lo < 10u)
-        buffer[--start] = (char)('0' + value.lo);
-    else
-    {
-        start -= 2u;
-        memcpy(buffer + start, pairs + value.lo * 2u, 2u);
-    }
+    start = PrependDecimalU64(buffer, start, value.lo);
     const uint32_t bytes = LAIUE_UINT128_TEXT_CAPACITY - start;
     if (bytes > capacity)
         return 0u;

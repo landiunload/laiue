@@ -41,7 +41,7 @@ set(allowed_navigation mod navigation platform task)
 # Транспорт видит ОС только через platform: сокеты, часы, случайные байты.
 # Арифметику поля X25519 он делит с подписями из crypto.
 set(allowed_net crypto mod net platform)
-set(allowed_numeric mod numeric platform)
+set(allowed_numeric math mod numeric platform)
 # Физике доступны только числа: реализация мира ей по-прежнему не
 # видна, свойства блоков приходят через callback.
 set(allowed_physics math mod numeric physics task)
