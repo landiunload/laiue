@@ -1,12 +1,12 @@
-/* Same window and origin, different obstacles. Time rebuilding the tree
+/* Same origin, different windows and obstacles. Time rebuilding the tree
  * separately from finding a first waypoint for a moving target. */
 #include "../sdk/route/route.h"
 #include "benchmark_csv.h"
 #include "platform/system.h"
 
-static const LaiueNavRect bounds = {0, 0, RouteWidth, RouteHeight};
-static LaiueNavSightNode nodes[RouteCells], reference[RouteCells];
-static uint32_t goals[RouteCells];
+static LaiueNavSightNode nodes[LAIUE_NAV_SIGHT_MAXIMUM_AREA];
+static LaiueNavSightNode reference[LAIUE_NAV_SIGHT_MAXIMUM_AREA];
+static uint32_t goals[LAIUE_NAV_SIGHT_MAXIMUM_AREA];
 
 static void Check(bool ok, const char *why)
 {
@@ -17,10 +17,11 @@ static void Check(bool ok, const char *why)
     }
 }
 
-static void CheckEdge(const LaiueNavGrid *grid, uint32_t from, uint32_t to, uint64_t cost)
+static void CheckEdge(const LaiueNavGrid *grid, uint32_t width, uint32_t from, uint32_t to,
+                      uint64_t cost)
 {
-    const int ax = (int)(from % RouteWidth), ay = (int)(from / RouteWidth);
-    const int bx = (int)(to % RouteWidth), by = (int)(to / RouteWidth);
+    const int ax = (int)(from % width), ay = (int)(from / width);
+    const int bx = (int)(to % width), by = (int)(to / width);
     const int dx = bx - ax, dy = by - ay;
     const uint64_t squared =
         (uint64_t)(dx * dx + dy * dy) * LAIUE_NAV_SIGHT_SCALE * LAIUE_NAV_SIGHT_SCALE;
@@ -38,8 +39,10 @@ static void CheckEdge(const LaiueNavGrid *grid, uint32_t from, uint32_t to, uint
         }
 }
 
-static uint32_t Verify(const LaiueNavGrid *grid, LaiueNavCell origin, uint32_t root)
+static uint32_t Verify(const LaiueNavGrid *grid, LaiueNavRect bounds, LaiueNavCell origin,
+                       uint32_t root)
 {
+    const uint32_t area = bounds.width * bounds.height;
     /* Ordinary grid paths have the same reachability, but different costs. */
     LaiueNavFlowField *field = NULL;
     Check(LaiueNavFlowFieldCreate(&field) == LAIUE_NAV_OK &&
@@ -47,48 +50,50 @@ static uint32_t Verify(const LaiueNavGrid *grid, LaiueNavCell origin, uint32_t r
           "Reachability");
     Check(reference[root].parent == root && reference[root].cost == 0u, "Root");
     uint32_t count = 0u;
-    for (uint32_t i = 0u; i < RouteCells; ++i)
+    for (uint32_t i = 0u; i < area; ++i)
     {
         const LaiueNavSightNode node = reference[i];
-        const uint32_t cost = LaiueNavFlowFieldCost(field, i % RouteWidth, i / RouteWidth);
+        const uint32_t cost = LaiueNavFlowFieldCost(field, i % bounds.width, i / bounds.width);
         if (cost == LAIUE_NAV_FLOW_UNREACHABLE)
             Check(node.parent == UINT32_MAX && node.cost == UINT32_MAX, "Unreachable");
         else if (i != root)
         {
-            Check(node.parent < RouteCells && reference[node.parent].cost < node.cost, "Parent");
-            CheckEdge(grid, node.parent, i, node.cost - reference[node.parent].cost);
+            Check(node.parent < area && reference[node.parent].cost < node.cost, "Parent");
+            CheckEdge(grid, bounds.width, node.parent, i, node.cost - reference[node.parent].cost);
             goals[count++] = i;
         }
     }
     LaiueNavFlowFieldDestroy(field);
     Check(count > 0u, "No targets");
     /* With no walls the direct segment gives the exact optimum. */
-    if (count == RouteCells - 1u)
+    if (count == area - 1u)
         for (uint32_t i = 0u; i < count; ++i)
-            CheckEdge(grid, root, goals[i], reference[goals[i]].cost);
+            CheckEdge(grid, bounds.width, root, goals[i], reference[goals[i]].cost);
     return count;
 }
 
-static void Measure(const char *scenario, const LaiueNavGrid *grid, LaiueNavCell origin)
+static void Measure(const char *scenario, const LaiueNavGrid *grid, LaiueNavRect bounds,
+                    LaiueNavCell origin, uint32_t builds)
 {
-    const uint32_t root = (uint32_t)origin.y * RouteWidth + (uint32_t)origin.x;
-    Check(LaiueNavGridBuildSightTree(grid, &bounds, origin, reference, RouteCells) == LAIUE_NAV_OK,
+    const uint32_t area = bounds.width * bounds.height;
+    const size_t bytes = area * sizeof(*nodes);
+    const uint32_t root = (uint32_t)origin.y * bounds.width + (uint32_t)origin.x;
+    Check(LaiueNavGridBuildSightTree(grid, &bounds, origin, reference, area) == LAIUE_NAV_OK,
           "Initial build");
-    const uint32_t count = Verify(grid, origin, root);
-    const uint32_t builds = 8u;
+    const uint32_t count = Verify(grid, bounds, origin, root);
     uint64_t elapsed = 0u;
     for (uint32_t pass = 0u; pass < builds; ++pass)
     {
-        memset(nodes, 0xA5, sizeof(nodes));
+        memset(nodes, 0xA5, bytes);
         const uint64_t start = PlatformMonotonicNanoseconds();
         const LaiueNavStatus status =
-            LaiueNavGridBuildSightTree(grid, &bounds, origin, nodes, RouteCells);
+            LaiueNavGridBuildSightTree(grid, &bounds, origin, nodes, area);
         elapsed += PlatformMonotonicNanoseconds() - start;
-        Check(status == LAIUE_NAV_OK && !memcmp(nodes, reference, sizeof(nodes)), "Tree changed");
+        Check(status == LAIUE_NAV_OK && !memcmp(nodes, reference, bytes), "Tree changed");
     }
 
     uint64_t checksum = 0u;
-    for (uint32_t i = 0u; i < RouteCells; ++i)
+    for (uint32_t i = 0u; i < area; ++i)
         checksum = (checksum * 31u + nodes[i].parent) * 31u + nodes[i].cost;
     /* Shuffle once outside the timer. Every pass uses each reachable destination. */
     uint32_t seed = 42u;
@@ -100,7 +105,7 @@ static void Measure(const char *scenario, const LaiueNavGrid *grid, LaiueNavCell
         goals[i] = goals[j];
         goals[j] = tmp;
     }
-    const uint32_t repeats = 1024u;
+    const uint32_t repeats = area > RouteCells ? 128u : 1024u;
     const uint64_t start = PlatformMonotonicNanoseconds();
     for (uint32_t pass = 0u; pass < repeats; ++pass)
         for (uint32_t i = 0u; i < count; ++i)
@@ -112,9 +117,9 @@ static void Measure(const char *scenario, const LaiueNavGrid *grid, LaiueNavCell
         }
     const uint64_t queryTime = PlatformMonotonicNanoseconds() - start;
     LaiueTestRuntimeWrite(scenario);
-    BenchmarkColumn(RouteCells);
+    BenchmarkColumn(area);
     BenchmarkColumn(count);
-    BenchmarkColumn(sizeof(nodes));
+    BenchmarkColumn(bytes);
     BenchmarkColumn(builds);
     BenchmarkColumn(elapsed);
     BenchmarkColumn((uint64_t)repeats * count);
@@ -127,11 +132,12 @@ LAIUE_TEST_ENTRY(NavigationSightEntry)
 {
     static Route route;
     Check(RouteOpen(&route, LaiueNavigationGetStaticServiceV1()), "Route setup");
+    const LaiueNavRect bounds = {0, 0, RouteWidth, RouteHeight};
     LaiueTestRuntimeWrite(
         "scenario,cells,goals,tree_bytes,builds,build_ns,queries,first_step_ns,checksum\n");
-    Measure("route", route.grid, route.start);
+    Measure("route", route.grid, bounds, route.start, 8u);
     Check(LaiueNavGridFillRect(route.grid, &bounds, 1u) == LAIUE_NAV_OK, "Clear grid");
-    Measure("open", route.grid, route.start);
+    Measure("open", route.grid, bounds, route.start, 8u);
     /* Alternate narrow passages at opposite ends. Isolate the top row. */
     for (int y = 1; y < RouteHeight; y += 2)
     {
@@ -139,7 +145,24 @@ LAIUE_TEST_ENTRY(NavigationSightEntry)
         const LaiueNavRect wall = {(y & 2) ? 1 : 0, y, width, 1u};
         Check(LaiueNavGridFillRect(route.grid, &wall, 0u) == LAIUE_NAV_OK, "Wall");
     }
-    Measure("corridors", route.grid, route.start);
+    Measure("corridors", route.grid, bounds, route.start, 8u);
+
+    /* At the area limit, compare the direct-distance path against two rooms
+     * connected by a single door. Time just one expensive rebuild per run. */
+    const LaiueNavRect large = {0, 0, 64u, 64u}, divider = {32, 0, 1u, 64u};
+    Check(LaiueNavGridFillRect(route.grid, &large, 1u) == LAIUE_NAV_OK, "Clear large grid");
+    Measure("open_64", route.grid, large, route.start, 8u);
+    const uint32_t corner = large.width * large.height - 1u;
+    const uint32_t direct = nodes[corner].cost;
+    Check(LaiueNavGridFillRect(route.grid, &divider, 0u) == LAIUE_NAV_OK &&
+              LaiueNavGridSetCell(route.grid, divider.x, route.start.y, 1u) == LAIUE_NAV_OK,
+          "Create doorway");
+    Measure("gate_64", route.grid, large, route.start, 1u);
+    const uint32_t opposite = (uint32_t)route.start.y * large.width + large.width - 1u;
+    const uint32_t distance = large.width - 1u - (uint32_t)route.start.x;
+    Check(nodes[opposite].cost == distance * LAIUE_NAV_SIGHT_SCALE,
+          "Straight path through doorway");
+    Check(nodes[corner].cost > direct && nodes[corner].cost < UINT32_MAX, "Missing detour");
     RouteClose(&route);
     LAIUE_TEST_SUCCESS();
 }

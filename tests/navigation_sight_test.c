@@ -107,6 +107,36 @@ static void CheckMap(LaiueNavGrid *grid, const LaiueNavigationServiceV1 *nav, La
     Check(revision == LaiueNavGridRevision(grid), "Search modified grid");
 }
 
+/* The only connection between these rows is at the far end. The bottom
+ * row starts outside the initial search range, even though its leftmost
+ * cell is two rows from the root. Cutting either corner is forbidden. */
+static void CheckLongDetour(LaiueNavGrid *grid)
+{
+    enum
+    {
+        Width = LAIUE_NAV_SIGHT_MAXIMUM_AREA / 3u,
+        Area = Width * 3u
+    };
+    static LaiueNavSightNode nodes[Area];
+    const LaiueNavRect r = {-700, -64, Width, 3u};
+    const LaiueNavRect wall = {r.x, r.y + 1, Width - 1u, 1u};
+    Check(LaiueNavGridFillRect(grid, &r, 255u) == LAIUE_NAV_OK &&
+              LaiueNavGridFillRect(grid, &wall, 0u) == LAIUE_NAV_OK &&
+              LaiueNavGridBuildSightTree(grid, &r, Cell(r, 0), nodes, Area) == LAIUE_NAV_OK,
+          "Long detour");
+    for (uint32_t x = 0u; x < Width; ++x)
+    {
+        Check(nodes[x].parent == 0u && nodes[x].cost == x * LAIUE_NAV_SIGHT_SCALE, "Direct row");
+        if (x + 1u < Width)
+            Check(nodes[Width + x].cost == UINT32_MAX && nodes[Width + x].parent == UINT32_MAX,
+                  "Wall reached");
+        const LaiueNavSightNode end = nodes[2u * Width + x];
+        Check(end.parent == (x + 1u < Width ? Area - 1u : Width - 1u) &&
+                  end.cost == (2u * Width - x) * LAIUE_NAV_SIGHT_SCALE,
+              "Wrong turn or skipped row");
+    }
+}
+
 static void CheckLimits(LaiueNavGrid *grid)
 {
     static LaiueNavSightNode nodes[4097], saved[4097];
@@ -168,7 +198,14 @@ LAIUE_TEST_ENTRY(NavigationSightEntry)
     CheckMap(grid, nav, extremes, 0u);
     for (uint32_t i = 0; i < 20u; ++i)
         CheckMap(grid, nav, extremes, 1u << i);
+    uint32_t mask = 17u;
+    for (uint32_t i = 0; i < 128u; ++i)
+    {
+        mask = mask * 1664525u + 1013904223u;
+        CheckMap(grid, nav, extremes, mask >> 12u);
+    }
     CheckLimits(grid);
+    CheckLongDetour(grid);
     LaiueNavGridDestroy(grid);
     LAIUE_TEST_SUCCESS();
 }
