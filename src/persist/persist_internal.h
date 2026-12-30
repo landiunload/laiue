@@ -194,10 +194,9 @@ uint64_t PersistLoadU64(const uint8_t *bytes);
 bool PersistBuildPath(const char *path, const char *suffix, char *output);
 /* Строка ".k" для резервной копии k (1–16). */
 void PersistBackupSuffix(uint32_t index, char suffix[PERSIST_PATH_SUFFIX_CAPACITY]);
-/* Стабильная сортировка индексов по имени. scratch — count элементов. */
-void PersistSortIndices(uint32_t *indices, uint32_t *scratch, uint32_t count,
-                        const char *(*nameAt)(const void *context, uint32_t index),
-                        const void *context);
+bool PersistSectionsOrdered(const LaiuePersistDocument *document);
+/* Sort indices [0, count) using the next count elements for scratch. */
+void PersistSortSections(const LaiuePersistDocument *document, uint32_t *indices);
 
 void PersistChunksRelease(PersistChunks *chunks);
 bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size);

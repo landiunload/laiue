@@ -106,13 +106,21 @@ void PersistBackupSuffix(uint32_t index, char suffix[PERSIST_PATH_SUFFIX_CAPACIT
     suffix[length] = '\0';
 }
 
-void PersistSortIndices(uint32_t *indices, uint32_t *scratch, uint32_t count,
-                        const char *(*nameAt)(const void *context, uint32_t index),
-                        const void *context)
+bool PersistSectionsOrdered(const LaiuePersistDocument *document)
 {
+    for (uint32_t i = 1u; i < document->count; ++i)
+        if (PersistNameCompare(document->sections[i - 1u].name, document->sections[i].name) > 0)
+            return false;
+    return true;
+}
+
+void PersistSortSections(const LaiuePersistDocument *document, uint32_t *indices)
+{
+    const uint32_t count = document->count;
+    const PersistSection *sections = document->sections;
     /* Восходящее слияние: стабильно, O(n log n), без рекурсии. */
     uint32_t *source = indices;
-    uint32_t *target = scratch;
+    uint32_t *target = indices + count;
     for (uint32_t width = 1u; width<count; width = width> UINT32_MAX / 2u ? count : width * 2u)
     {
         for (uint32_t left = 0u; left < count; left += width * 2u)
@@ -124,8 +132,8 @@ void PersistSortIndices(uint32_t *indices, uint32_t *scratch, uint32_t count,
             uint32_t output = left;
             while (first < middle && second < right)
             {
-                if (PersistNameCompare(nameAt(context, source[second]),
-                                       nameAt(context, source[first])) < 0)
+                if (PersistNameCompare(sections[source[second]].name,
+                                       sections[source[first]].name) < 0)
                     target[output++] = source[second++];
                 else
                     target[output++] = source[first++];
@@ -391,11 +399,6 @@ LaiuePersistStatus LaiuePersistDocumentCopySection(LaiuePersistDocument *documen
     return LAIUE_PERSIST_OK;
 }
 
-static const char *DocumentNameAt(const void *context, uint32_t index)
-{
-    return ((const LaiuePersistDocument *)context)->sections[index].name;
-}
-
 LaiuePersistStatus LaiuePersistDocumentCopyRemaining(LaiuePersistDocument *document,
                                                      LaiuePersistReader *reader)
 {
@@ -403,37 +406,36 @@ LaiuePersistStatus LaiuePersistDocumentCopyRemaining(LaiuePersistDocument *docum
         return LAIUE_PERSIST_INVALID_ARGUMENT;
     const uint32_t existing = document->count;
     uint32_t *sorted = NULL;
-    if (existing != 0u)
+    if (!reader->count)
+        return LAIUE_PERSIST_OK;
+    if (!PersistSectionsOrdered(document))
     {
         sorted = PlatformAllocate((size_t)existing * 2u * sizeof(*sorted), false);
         if (sorted == NULL)
             return LAIUE_PERSIST_OUT_OF_MEMORY;
         for (uint32_t index = 0u; index < existing; ++index)
             sorted[index] = index;
-        PersistSortIndices(sorted, sorted + existing, existing, DocumentNameAt, document);
+        PersistSortSections(document, sorted);
     }
+    /* Reader names are strictly increasing. Keep only indices across
+     * appends, which may move the document's section array. */
     LaiuePersistStatus status = LAIUE_PERSIST_OK;
+    uint32_t cursor = 0u;
     for (uint32_t index = 0u; index < reader->count && status == LAIUE_PERSIST_OK; ++index)
     {
         const char *name = reader->entries[index].name;
-        uint32_t low = 0u;
-        uint32_t high = existing;
-        bool present = false;
-        while (low < high)
+        int order = -1;
+        while (cursor < existing)
         {
-            const uint32_t middle = low + (high - low) / 2u;
-            const int order = PersistNameCompare(document->sections[sorted[middle]].name, name);
-            if (order == 0)
-            {
-                present = true;
+            const uint32_t current = sorted ? sorted[cursor] : cursor;
+            order = PersistNameCompare(document->sections[current].name, name);
+            if (order >= 0)
                 break;
-            }
-            if (order < 0)
-                low = middle + 1u;
-            else
-                high = middle;
+            ++cursor;
         }
-        if (!present)
+        if (order == 0)
+            ++cursor;
+        else
             status = LaiuePersistDocumentCopySection(document, reader, index);
     }
     PlatformFree(sorted);

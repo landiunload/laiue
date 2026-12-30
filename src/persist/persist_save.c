@@ -226,11 +226,6 @@ static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *se
     return crc == source->storedCrc ? LAIUE_PERSIST_OK : LAIUE_PERSIST_CORRUPT;
 }
 
-static const char *SectionNameAt(const void *context, uint32_t index)
-{
-    return ((const LaiuePersistDocument *)context)->sections[index].name;
-}
-
 static void EncodeEntry(uint8_t *record, const PersistEntry *entry)
 {
     memcpy(record, entry->name, LAIUE_PERSIST_SECTION_NAME_CAPACITY);
@@ -460,8 +455,8 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
         status = LAIUE_PERSIST_OUT_OF_MEMORY;
         goto cleanup;
     }
-    PersistSortIndices(state.order, state.order + (count == 0u ? 1u : count), count, SectionNameAt,
-                       document);
+    if (!PersistSectionsOrdered(document))
+        PersistSortSections(document, state.order);
     for (uint32_t index = 1u; index < count; ++index)
         if (PersistNameCompare(document->sections[state.order[index - 1u]].name,
                                document->sections[state.order[index]].name) == 0)

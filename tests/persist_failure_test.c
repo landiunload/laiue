@@ -68,13 +68,10 @@ void PersistTestFree(void *memory)
     PlatformFree(header);
 }
 
-/* The same translation unit also implements copying from a reader. */
+/* Use parsed directory entries without linking file I/O. */
 const PersistEntry *PersistReaderEntry(const LaiuePersistReader *reader, uint32_t index)
 {
-    (void)reader;
-    (void)index;
-    Expect(false, "unexpected reader access");
-    return NULL;
+    return reader && index < reader->count ? &reader->entries[index] : NULL;
 }
 
 static bool AddSection(LaiuePersistDocument *document, uint32_t id, bool large, LaiueArenaV1 *arena)
@@ -135,6 +132,42 @@ static void CheckFailure(void)
     failAt = 0u;
 }
 
+static void TestCopyRemaining(void)
+{
+    static PersistEntry entries[] = {{.name = "a"}, {.name = "b"}, {.name = "c"}};
+    LaiuePersistReader reader = {.entries = entries, .count = 3u};
+    const LaiuePersistDocumentDesc desc = {.structSize = sizeof(desc)};
+    LaiuePersistDocument *doc = NULL;
+    Expect(LaiuePersistDocumentCreate(&desc, &doc) == LAIUE_PERSIST_OK &&
+               LaiuePersistDocumentCopySection(doc, &reader, 2u) == LAIUE_PERSIST_OK &&
+               LaiuePersistDocumentCopySection(doc, &reader, 0u) == LAIUE_PERSIST_OK,
+           "seed unordered sections");
+    const size_t retained = liveBytes;
+    failAt = calls + 1u;
+    Expect(LaiuePersistDocumentCopyRemaining(doc, &reader) == LAIUE_PERSIST_OUT_OF_MEMORY &&
+               liveBytes == retained && doc->count == 2u && doc->sections[0].source.index == 2u &&
+               doc->sections[1].source.index == 0u,
+           "failed index allocation preserves original sections");
+    CheckFailure();
+    Expect(LaiuePersistDocumentCopyRemaining(doc, &reader) == LAIUE_PERSIST_OK &&
+               doc->count == 3u && doc->sections[0].source.index == 2u &&
+               doc->sections[1].source.index == 0u && doc->sections[2].source.index == 1u,
+           "retry appends only the missing section");
+    LaiuePersistDocumentDestroy(doc);
+
+    Expect(LaiuePersistDocumentCreate(&desc, &doc) == LAIUE_PERSIST_OK &&
+               LaiuePersistDocumentCopyRemaining(doc, &reader) == LAIUE_PERSIST_OK,
+           "seed sorted sections");
+    const uint32_t before = calls;
+    failAt = before + 1u;
+    Expect(LaiuePersistDocumentCopyRemaining(doc, &reader) == LAIUE_PERSIST_OK && calls == before &&
+               doc->count == 3u,
+           "sorted full overlap needs no index allocation");
+    failAt = 0u;
+    LaiuePersistDocumentDestroy(doc);
+    Expect(liveBytes == 0u, "copy releases every allocation");
+}
+
 static uint32_t BuildDocument(uint32_t reject, LaiueArenaV1 *arena)
 {
     calls = 0u;
@@ -190,5 +223,6 @@ LAIUE_TEST_ENTRY(PersistFailureTestEntryPoint)
     LaiueArenaV1 arena;
     Expect(LaiueArenaInit(&arena, bytes, sizeof(bytes)), "initialize workspace");
     (void)BuildDocument(0u, &arena);
+    TestCopyRemaining();
     LAIUE_TEST_SUCCESS();
 }
