@@ -801,7 +801,7 @@ jobs:
           # отдельные .so в APK.
           cmake --preset android-x86_64-shared "${sdk_options[@]}"
           cmake --build build/android-x86_64-shared --config Release \
-            --target laiue_viewer_apk --parallel
+            --target laiue_viewer_apk laiue_route_apk --parallel
       - name: Boot the emulator with software Vulkan
         id: emulator
         timeout-minutes: 4
