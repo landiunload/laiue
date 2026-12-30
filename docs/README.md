@@ -1,8 +1,8 @@
 # laiue documentation
 
-Start with [Route](../sdk/route/README.md) for pathfinding or
-[Receipt](../sdk/receipt/README.md) for a command-line app. Both are small
-C17 projects that run with the [desktop SDK](https://github.com/landiunload/laiue/releases/latest).
+Try [Route](../sdk/route/README.md) for pathfinding, [Receipt](../sdk/receipt/README.md)
+for decimal arithmetic or [Checkpoint](../sdk/store/README.md) for durable saves.
+Each is a standalone C17 project for the [desktop SDK](https://github.com/landiunload/laiue/releases/latest).
 The examples are in English. The detailed guides below are in Russian.
 
 ## Choose a module
@@ -16,6 +16,9 @@ The examples are in English. The detailed guides below are in Russian.
 | Move agents or simulate bodies | [Navigation](navigation.md) · [Character physics](physics.md) · [Rigid bodies](rigid_physics.md) |
 | Load and display assets | [Content formats](content_formats.md) · [Geometry](graphics_geometry.md) · [Animation](animationpacks.md) · [Audio](audio.md) |
 | Extend or profile the engine | [Native modules](modding.md) · [Live code](../sdk/live_module/README.md) · [Diagnostics](diagnostics.md) |
+
+For interactive examples, [explore a voxel world](https://github.com/landiunload/laiue/tree/main/examples/walk)
+or [play a skeletal animation](https://github.com/landiunload/laiue/tree/main/examples/animation).
 
 ## Deployment
 

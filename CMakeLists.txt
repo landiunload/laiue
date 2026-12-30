@@ -424,10 +424,12 @@ install(DIRECTORY "${PROJECT_SOURCE_DIR}/docs/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/docs"
     COMPONENT Engine
     FILES_MATCHING PATTERN "*.md" PATTERN "route.svg")
-foreach(starter IN ITEMS route receipt)
+foreach(starter IN ITEMS route receipt store)
     install(FILES "sdk/${starter}/CMakeLists.txt" "sdk/${starter}/main.c" "sdk/${starter}/README.md"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/${starter}" COMPONENT Engine)
 endforeach()
+install(FILES "sdk/store/check.cmake"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/store" COMPONENT Engine)
 install(FILES "sdk/receipt/reject.cmake"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/receipt" COMPONENT Engine)
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/sdk/native_module_template"
