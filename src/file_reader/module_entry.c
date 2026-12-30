@@ -12,11 +12,19 @@ static void *Open(const char *path, uint32_t capacity, uint64_t *sizeBytes)
     return file;
 }
 
+/* General file clients can request arbitrary block sizes. Leave the
+ * audio decoder's own access pattern and contiguous views unchanged. */
+static uint32_t ReadAt(void *context, uint64_t offset, void *bytes, uint32_t count)
+{
+    PlatformFileSource *source = context;
+    return source && LaiueReadWindowReadAtEx(&source->window, offset, bytes, count, true);
+}
+
 static const LaiueFileReaderServiceV1 service = {
     .structSize = sizeof(LaiueFileReaderServiceV1),
     .abiVersion = LAIUE_FILE_READER_SERVICE_ABI_VERSION_1,
     .open = Open,
-    .readAt = PlatformFileSourceReadAt,
+    .readAt = ReadAt,
     .close = PlatformFileSourceClose,
 };
 

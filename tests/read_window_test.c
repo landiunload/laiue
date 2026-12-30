@@ -98,7 +98,7 @@ static void Reverse(void)
     Read(&window, 0u, 1u, 11u, 53u);
 }
 
-static void MixedRanges(void)
+static void MixedRanges(bool reusePrefix)
 {
     Source source = {.size = 37u};
     LaiueReadWindowV1 window;
@@ -110,7 +110,7 @@ static void MixedRanges(void)
         {
             const uint32_t count = 1u + (i % 16u);
             const uint32_t offset = (i * 13u) % (38u - count);
-            CHECK(LaiueReadWindowReadAt(&window, offset, output, count));
+            CHECK(LaiueReadWindowReadAtEx(&window, offset, output, count, reusePrefix));
             for (uint32_t j = 0u; j < count; ++j)
                 CHECK(output[j] == Value(offset + j));
         }
@@ -136,6 +136,66 @@ static void Failures(void)
     source.failures = 1u;
     CHECK(!LaiueReadWindowReadAt(&window, 0u, output, sizeof(output)));
     Read(&window, 0u, 2u, 9u, 45u);
+}
+
+static void ReadFive(LaiueReadWindowV1 *window, uint32_t offset, bool success)
+{
+    uint8_t output[7];
+    memset(output, 0x6B, sizeof(output));
+    CHECK((LaiueReadWindowReadAtEx(window, offset, output + 1u, 5u, true) != 0u) == success);
+    CHECK(output[0] == 0x6B && output[6] == 0x6B);
+    if (success)
+        for (uint32_t i = 0u; i < 5u; ++i)
+            CHECK(output[i + 1u] == Value(offset + i));
+}
+
+static void SequentialPrefix(void)
+{
+    Source source = {.size = 40u};
+    LaiueReadWindowV1 window;
+    uint8_t cache[8], output[6] = {0};
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+    CHECK(!LaiueReadWindowReadAtEx(&window, 35u, output, 6u, true));
+    CHECK(!LaiueReadWindowReadAtEx(&window, 0u, cache, 1u, true));
+    CHECK(!source.calls && !window.next);
+    for (uint32_t i = 0u; i < 40u; i += 5u)
+        ReadFive(&window, i, true);
+    CHECK(source.calls == 5u && source.bytes == 40u);
+
+    /* The default callback still fills from the requested offset. */
+    source = (Source){.size = 40u};
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+    Read(&window, 0u, 5u, 1u, 8u);
+    Read(&window, 5u, 5u, 2u, 16u);
+    Read(&window, 10u, 5u, 3u, 24u);
+
+    /* The failed fill poisons the cache. Only the missing two bytes
+     * need a retry, which can itself fail. Re-read the same request. */
+    for (uint32_t failures = 1u; failures <= 2u; ++failures)
+    {
+        source = (Source){.size = 40u};
+        CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+        ReadFive(&window, 0u, true);
+        source.failures = failures;
+        ReadFive(&window, 5u, failures == 1u);
+        CHECK(source.calls == 3u && source.bytes == 18u && !source.failures);
+        CHECK(!window.valid && window.next == 10u);
+        ReadFive(&window, 5u, true);
+        CHECK(source.calls == 4u && source.bytes == 26u);
+    }
+
+    /* Reject the overrun before copying a cached prefix. A failed
+     * exact suffix at EOF must propagate without an internal retry. */
+    source = (Source){.size = 10u};
+    CHECK(LaiueReadWindowInit(&window, &source, ReadAt, source.size, cache, sizeof(cache)));
+    ReadFive(&window, 0u, true);
+    CHECK(!LaiueReadWindowReadAtEx(&window, 5u, output, 6u, true));
+    CHECK(source.calls == 1u && window.next == 5u && !output[0] && !output[1] && !output[2]);
+    source.failures = 1u;
+    ReadFive(&window, 5u, false);
+    CHECK(source.calls == 2u && source.bytes == 10u && !window.valid);
+    ReadFive(&window, 5u, true);
+    CHECK(source.calls == 3u && source.bytes == 15u);
 }
 
 static void Boundaries(void)
@@ -209,8 +269,10 @@ LAIUE_TEST_ENTRY(ReadWindowTestEntryPoint)
 {
     AccessPatterns();
     Reverse();
-    MixedRanges();
+    MixedRanges(false);
+    MixedRanges(true);
     Failures();
+    SequentialPrefix();
     Boundaries();
     Views();
     LAIUE_TEST_SUCCESS();
