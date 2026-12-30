@@ -36,6 +36,7 @@ option(LAIUE_BUILD_UI "Build the backend-neutral UI module" ON)
 option(LAIUE_BUILD_MODEL "Build the model pack module (OBJ and .lo)" ON)
 option(LAIUE_BUILD_ANIMATION "Build the animation pack module (.lk)" ON)
 option(LAIUE_BUILD_MESH_WORLD "Build the infinite mesh world module" ON)
+option(LAIUE_BUILD_NAVIGATION "Build the navigation module" ON)
 
 # Набор графического backend-а не выбирает оконный и вводный provider.
 # Windows-слой одинаково доступен для D3D12 и Vulkan; сам Vulkan при этом
@@ -138,7 +139,9 @@ if(LAIUE_BUILD_DIAGNOSTICS)
 endif()
 add_subdirectory(src/simulation/world)
 add_subdirectory(src/simulation/physics)
-add_subdirectory(src/simulation/navigation)
+if(LAIUE_BUILD_NAVIGATION)
+    add_subdirectory(src/simulation/navigation)
+endif()
 add_subdirectory(src/assets/content)
 add_subdirectory(src/simulation/character)
 add_subdirectory(src/simulation/voxel)
@@ -429,12 +432,16 @@ install(DIRECTORY "${PROJECT_SOURCE_DIR}/docs/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/docs"
     COMPONENT Engine
     FILES_MATCHING PATTERN "*.md" PATTERN "route.svg")
-foreach(starter IN ITEMS route receipt store)
+set(laiue_starters receipt store)
+if(TARGET laiue_navigation)
+    list(PREPEND laiue_starters route)
+    install(FILES "sdk/route/route.h"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/route" COMPONENT Engine)
+endif()
+foreach(starter IN LISTS laiue_starters)
     install(FILES "sdk/${starter}/CMakeLists.txt" "sdk/${starter}/main.c" "sdk/${starter}/README.md"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/${starter}" COMPONENT Engine)
 endforeach()
-install(FILES "sdk/route/route.h"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/route" COMPONENT Engine)
 install(FILES "sdk/store/check.cmake"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/laiue/sdk/store" COMPONENT Engine)
 install(FILES "sdk/receipt/reject.cmake"
