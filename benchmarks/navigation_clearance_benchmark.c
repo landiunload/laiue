@@ -112,17 +112,29 @@ static void CheckCentreBaseline(const Route *route)
           "Route centre reference changed");
 }
 
-static uint64_t Measure(const char *scenario, const Route *route, uint32_t clearance)
+static LaiueNavPathResult Measure(const char *scenario, const Route *route, uint32_t clearance,
+                                  bool reachable)
 {
     LaiueNavPathResult expected = {.structSize = sizeof(expected)};
     LaiueNavGridClearancePath(route->grid, &bounds, route->start, route->goal, clearance, reference,
                               RouteCells, &expected);
-    Check(expected.status == LAIUE_NAV_OK && expected.pathStatus == LAIUE_NAV_PATH_FOUND &&
-              expected.count >= 2u && expected.count <= RouteCells,
-          "Path not found");
-    Check(AtCentre(reference[0], route->start) &&
-              AtCentre(reference[expected.count - 1u], route->goal),
-          "Wrong endpoints");
+    Check(expected.status == LAIUE_NAV_OK, "Search failed");
+    if (reachable)
+    {
+        Check(expected.pathStatus == LAIUE_NAV_PATH_FOUND && expected.count >= 2u &&
+                  expected.count <= RouteCells,
+              "Path not found");
+        Check(AtCentre(reference[0], route->start) &&
+                  AtCentre(reference[expected.count - 1u], route->goal),
+              "Wrong endpoints");
+    }
+    else
+    {
+        Check(expected.pathStatus == LAIUE_NAV_PATH_NO_PATH && !expected.count &&
+                  expected.expansions > 1u,
+              "Expected an exhaustive search behind a sealed gate");
+        memset(reference, 0xa5, sizeof(reference));
+    }
     uint64_t cost = 0u, checksum = 0u;
     for (uint32_t i = 0u; i < expected.count; ++i)
     {
@@ -140,6 +152,7 @@ static uint64_t Measure(const char *scenario, const Route *route, uint32_t clear
     }
     Check(cost == expected.cost, "Incorrect Q16 distance");
 
+    const size_t bytes = reachable ? expected.count * sizeof(*points) : sizeof(points);
     const uint32_t searches = 32u;
     uint64_t elapsed = 0u;
     for (uint32_t i = 0; i < searches; ++i)
@@ -152,8 +165,7 @@ static uint64_t Measure(const char *scenario, const Route *route, uint32_t clear
         elapsed += PlatformMonotonicNanoseconds() - begin;
         Check(result.status == expected.status && result.pathStatus == expected.pathStatus &&
                   result.count == expected.count && result.cost == cost &&
-                  result.expansions == expected.expansions &&
-                  !memcmp(points, reference, expected.count * sizeof(*points)),
+                  result.expansions == expected.expansions && !memcmp(points, reference, bytes),
               "Path changed");
     }
     LaiueTestRuntimeWrite(scenario);
@@ -165,7 +177,7 @@ static uint64_t Measure(const char *scenario, const Route *route, uint32_t clear
     BenchmarkColumn(elapsed);
     BenchmarkColumn(checksum);
     LaiueTestRuntimeWrite("\n");
-    return cost;
+    return expected;
 }
 
 LAIUE_TEST_ENTRY(NavigationClearanceEntry)
@@ -175,19 +187,47 @@ LAIUE_TEST_ENTRY(NavigationClearanceEntry)
     LaiueTestRuntimeWrite(
         "scenario,clearance_q8,points,expansions,cost_q16,searches,total_ns,checksum\n");
     CheckCentreBaseline(&route);
-    const uint64_t original = Measure("route", &route, 64u);
+    const uint64_t original = Measure("route", &route, 64u, true).cost;
     Check(original == 2495418u, "Route corner reference changed");
-    Measure("route", &route, 16u);
-    Measure("route", &route, 1u);
+    Measure("route", &route, 16u, true);
+    Measure("route", &route, 1u, true);
     Check(LaiueNavGridFillRect(route.grid, &bounds, 1u) == LAIUE_NAV_OK, "Clear grid");
-    const uint64_t direct = Measure("open", &route, 64u);
+    const uint64_t direct = Measure("open", &route, 64u, true).cost;
     Check(original > direct && AtCentre(reference[1], route.goal), "Expected direct segment");
     for (int x = 5; x < RouteWidth - 1; x += 6)
     {
         const LaiueNavRect wall = {x, (x / 6) % 2, 1u, RouteHeight - 1u};
         Check(LaiueNavGridFillRect(route.grid, &wall, 0u) == LAIUE_NAV_OK, "Build corridor");
     }
-    Check(Measure("corridors", &route, 64u) > direct, "Expected detour");
+    Check(Measure("corridors", &route, 64u, true).cost > direct, "Expected detour");
+
+    /* Two endpoints, 15 isolated walls and one edge wall give 64 nodes.
+     * A remote corner adds just one node without changing the route. */
+    Check(LaiueNavGridFillRect(route.grid, &bounds, 1u) == LAIUE_NAV_OK, "Clear grid");
+    for (int x = 3; x <= 31; x += 2)
+        Check(LaiueNavGridSetCell(route.grid, x, 6, 0u) == LAIUE_NAV_OK, "Build wall row");
+    Check(LaiueNavGridSetCell(route.grid, 0, 2, 0u) == LAIUE_NAV_OK, "Set edge wall");
+    const LaiueNavPathResult local = Measure("nodes_64", &route, 64u, true);
+    memcpy(route.turns, reference, local.count * sizeof(*reference));
+    Check(LaiueNavGridSetCell(route.grid, 34, 12, 0u) == LAIUE_NAV_OK, "Set corner wall");
+    const LaiueNavPathResult extra = Measure("nodes_65", &route, 64u, true);
+    Check(local.cost > direct && local.cost == extra.cost && local.count == extra.count &&
+              local.expansions == extra.expansions &&
+              !memcmp(route.turns, reference, local.count * sizeof(*reference)),
+          "Remote corner changed the search");
+
+    Check(LaiueNavGridFillRect(route.grid, &bounds, 1u) == LAIUE_NAV_OK, "Clear grid");
+    for (int y = 2; y <= 10; y += 2)
+        for (int x = 2; x <= 32; x += 2)
+            Check(LaiueNavGridSetCell(route.grid, x, y, 0u) == LAIUE_NAV_OK, "Set dense walls");
+    const uint64_t narrow = Measure("dense", &route, 1u, true).cost;
+    const uint64_t wide = Measure("dense", &route, 127u, true).cost;
+    Check(narrow > direct && wide > narrow, "Expected a wider detour");
+    const LaiueNavRect barrier = {31, 0, 1u, RouteHeight - 1u};
+    Check(LaiueNavGridFillRect(route.grid, &barrier, 0u) == LAIUE_NAV_OK, "Build barrier");
+    Check(Measure("gate", &route, 127u, true).cost > wide, "Expected a detour through the gate");
+    Check(LaiueNavGridSetCell(route.grid, 31, RouteHeight - 1, 0u) == LAIUE_NAV_OK, "Seal gate");
+    Measure("sealed", &route, 127u, false);
     RouteClose(&route);
     LAIUE_TEST_SUCCESS();
 }

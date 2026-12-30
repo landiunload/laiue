@@ -197,7 +197,13 @@ LAIUE_TEST_ENTRY(NavigationSightEntry)
     const LaiueNavRect extremes = {INT64_MIN, INT64_MAX - 4, 5, 4};
     CheckMap(grid, nav, extremes, 0u);
     for (uint32_t i = 0; i < 20u; ++i)
+    {
         CheckMap(grid, nav, extremes, 1u << i);
+        /* A 9 by 1 ray touches four cells at its midpoint. An 8 by 1
+         * ray crosses one edge there. Check each wall in both orientations. */
+        CheckMap(grid, nav, (LaiueNavRect){-3, 63, 10, 2}, 1u << i);
+        CheckMap(grid, nav, (LaiueNavRect){63, -3, 2, 10}, 1u << i);
+    }
     uint32_t mask = 17u;
     for (uint32_t i = 0; i < 128u; ++i)
     {

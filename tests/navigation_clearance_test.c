@@ -218,6 +218,9 @@ static void CheckLimits(LaiueNavGrid *grid, const LaiueNavigationServiceV1 *nav)
     Check(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_FOUND &&
               result.count == 4u && result.cost == cost && Same(path[4], saved[4]),
           "Exact buffer failed");
+    Check(result.expansions == 4u && result.cost == 177456u && Same(path[1], (Point){224u, 224u}) &&
+              Same(path[2], (Point){544u, 224u}),
+          "Equal detours must keep the first upper corners");
     LaiueNavGridClearancePath(grid, &r, a, b, 32, saved, 4u, &result);
     Check(!memcmp(path, saved, sizeof(path)), "Inconsistent tie or service result");
     LaiueNavGridClearancePath(grid, &r, a, a, 32, NULL, 0u, &result);
@@ -233,6 +236,41 @@ static void CheckLimits(LaiueNavGrid *grid, const LaiueNavigationServiceV1 *nav)
           "Inclusive area limit or large local coordinates");
 }
 
+/* The middle chunk starts at local column 63 and ends just before 127.
+ * Both turns cross word boundaries, with a different bit offset per row. */
+static void CheckChunkEdges(uint8_t defaultCost)
+{
+    const LaiueNavGridDesc desc = {sizeof(desc), defaultCost};
+    LaiueNavGrid *grid = NULL;
+    Check(LaiueNavGridCreate(&desc, &grid) == LAIUE_NAV_OK, "Create chunk grid");
+    const LaiueNavRect window = {-63, 23, 130, 3}, middle = {0, 0, 64, 64};
+    const LaiueNavCell from = {-63, 24}, to = {66, 24};
+    const LaiueNavRect left = {-64, 0, 64, 64}, right = {64, 0, 64, 64};
+    Check(LaiueNavGridFillRect(grid, &left, 1u) == LAIUE_NAV_OK &&
+              LaiueNavGridFillRect(grid, &right, 255u) == LAIUE_NAV_OK &&
+              LaiueNavGridFillRect(grid, &middle, 0u) == LAIUE_NAV_OK,
+          "Build separated chunks");
+    Point path[4];
+    LaiueNavPathResult result = {.structSize = sizeof(result)};
+    LaiueNavGridClearancePath(grid, &window, from, to, 64u, path, 4u, &result);
+    Check(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_NO_PATH,
+          "Missing or uniform blocked chunk was ignored");
+
+    const LaiueNavRect gap = {0, 23, 64, 1};
+    Check(LaiueNavGridFillRect(grid, &gap, 1u) == LAIUE_NAV_OK, "Open passage");
+    LaiueNavGridClearancePath(grid, &window, from, to, 64u, path, 4u, &result);
+    Check(result.pathStatus == LAIUE_NAV_PATH_FOUND && result.count == 4u &&
+              Same(path[1], (Point){63u * 256u - 64u, 192u}) &&
+              Same(path[2], (Point){127u * 256u + 64u, 192u}),
+          "Lost a turn on a word or chunk boundary");
+    Check(LaiueNavGridFillRect(grid, &middle, 2u) == LAIUE_NAV_OK, "Remove wall");
+    LaiueNavGridClearancePath(grid, &window, from, to, 64u, path, 4u, &result);
+    Check(result.pathStatus == LAIUE_NAV_PATH_FOUND && result.count == 2u &&
+              result.cost == UINT64_C(129) * LAIUE_NAV_SIGHT_SCALE && !result.expansions,
+          "Uniform open chunks did not give a direct path");
+    LaiueNavGridDestroy(grid);
+}
+
 LAIUE_TEST_ENTRY(NavigationClearanceEntry)
 {
     const LaiueNavigationServiceV1 *nav = LaiueNavigationGetStaticServiceV1();
@@ -245,6 +283,8 @@ LAIUE_TEST_ENTRY(NavigationClearanceEntry)
     const LaiueNavGridDesc desc = {sizeof(desc), 1u};
     Check(LaiueNavGridCreate(&desc, &grid) == LAIUE_NAV_OK, "Create grid");
     CheckLimits(grid, nav);
+    CheckChunkEdges(0u);
+    CheckChunkEdges(1u);
     const uint32_t radii[] = {1, 32, 64, 127};
     for (uint32_t walls = 0; walls < 512u; ++walls)
         for (unsigned i = 0; i < sizeof(radii) / sizeof(*radii); ++i)
