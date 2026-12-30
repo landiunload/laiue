@@ -48,7 +48,7 @@ static LaiuePersistStatus LoadSections(LaiuePersistJob *job, LaiuePersistReader 
     PlatformAtomicStoreU32Release(&job->progress.sectionsTotal, reader->count);
     for (uint32_t index = 0u; index < reader->count && status == LAIUE_PERSIST_OK; ++index)
     {
-        if (PlatformAtomicLoadU32Acquire(&job->progress.cancel) != 0u)
+        if (PersistCancelled(&job->progress))
         {
             status = LAIUE_PERSIST_CANCELLED;
             break;

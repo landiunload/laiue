@@ -1035,6 +1035,102 @@ static void TestSectionBatches(const LaiueTaskExecutor *pool)
     LaiuePersistClose(source);
 }
 
+static void StoreReferenceCrc(uint8_t *target, const uint8_t *bytes, uint64_t size)
+{
+    const uint32_t crc = ReferenceCrc32c(bytes, size);
+    for (uint32_t i = 0u; i < 4u; ++i)
+        target[i] = (uint8_t)(crc >> (8u * i));
+}
+
+static void UpdateDirectory(uint8_t *bytes, uint64_t size, uint8_t *directory)
+{
+    uint8_t *end = bytes + size - 40u;
+    StoreReferenceCrc(end + 28u, directory, (uint64_t)(end - directory));
+    StoreReferenceCrc(end + 36u, end, 36u);
+    Expect(WriteWholeFile(savePath, bytes, size), "write changed directory with valid CRCs");
+}
+
+static void TestVerificationWindows(void)
+{
+    /* A full window split by an empty section, then one exact window, one
+     * oversized section and a final group of three small sections. */
+    const uint32_t window = 1024u * 1024u;
+    const uint32_t sizes[] = {window - 1u, 0u, 1u, window, window + 1u, 3u, 7u, 5u};
+    const uint32_t count = (uint32_t)(sizeof(sizes) / sizeof(*sizes));
+    LaiuePersistDocument *document = NewDocument(1u);
+    uint32_t payload = 0u;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const char name[] = {(char)('a' + i), '\0'};
+        const LaiuePersistSectionDesc desc = Section(name, 1u);
+        ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, bigData + payload, sizes[i]),
+                     LAIUE_PERSIST_OK, "add verification section");
+        payload += sizes[i];
+    }
+    LaiuePersistSaveDesc save = SaveDesc(savePath, 2u, LAIUE_PERSIST_CODEC_NONE);
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "save verification groups");
+    LaiuePersistDocumentDestroy(document);
+    LaiuePersistReader *reader =
+        OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    document = NewDocument(2u);
+    ExpectStatus(LaiuePersistDocumentCopyRemaining(document, reader), LAIUE_PERSIST_OK,
+                 "copy verification groups");
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "save copied groups");
+    LaiuePersistDocumentDestroy(document);
+    LaiuePersistClose(reader);
+
+    uint8_t *bytes = NULL;
+    uint64_t size = 0u;
+    Expect(ReadWholeFile(savePath, &bytes, &size) && size == 32u + payload + count * 128u + 40u &&
+               memcmp(bytes + 32u, bigData, payload) == 0,
+           "raw sections remain contiguous and byte exact after copying");
+    uint8_t *directory = bytes + 32u + payload;
+    directory[-1] ^= 1u;
+    Expect(WriteWholeFile(savePath, bytes, size), "damage last byte in a group");
+    reader = OpenSave(savePath, 1u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_OK);
+    uint8_t tail[7];
+    ExpectStatus(LaiuePersistReaderRead(reader, count - 2u, tail, sizeof(tail)), LAIUE_PERSIST_OK,
+                 "undamaged neighbor still reads");
+    ExpectStatus(LaiuePersistReaderRead(reader, count - 1u, tail, sizeof(tail)),
+                 LAIUE_PERSIST_CORRUPT, "structure verification defers the final section CRC");
+    LaiuePersistClose(reader);
+    LaiuePersistOpenReport report = {.structSize = sizeof(report)};
+    reader = OpenSave(savePath, 1u, LAIUE_PERSIST_VERIFY_FULL, &report, LAIUE_PERSIST_OK);
+    Expect(report.chosenCandidate == 1u && report.candidateStatus[0] == LAIUE_PERSIST_CORRUPT,
+           "full verification rejects corruption at the end of a group");
+    LaiuePersistClose(reader);
+
+    /* V1 sorts directory names only. Swap two payload references to force
+     * a forward gap followed by a backwards seek, keeping all data covered. */
+    directory[-1] ^= 1u;
+    uint8_t *epilogue = directory + count * 128u;
+    uint8_t *last = epilogue - 128u + LAIUE_PERSIST_SECTION_NAME_CAPACITY;
+    uint8_t metadata[128u - LAIUE_PERSIST_SECTION_NAME_CAPACITY];
+    memcpy(metadata, last, sizeof(metadata));
+    memcpy(last, last - 128u, sizeof(metadata));
+    memcpy(last - 128u, metadata, sizeof(metadata));
+    UpdateDirectory(bytes, size, directory);
+    reader = OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    ExpectStatus(LaiuePersistReaderRead(reader, count - 1u, tail, sizeof(tail)), LAIUE_PERSIST_OK,
+                 "read the relocated final section");
+    Expect(memcmp(tail, bigData + payload - sizes[count - 1u] - sizeof(tail), sizeof(tail)) == 0,
+           "directory offset selects the relocated bytes");
+    LaiuePersistClose(reader);
+
+    uint8_t *name = epilogue - 128u;
+    memset(name, 'z', LAIUE_PERSIST_SECTION_NAME_CAPACITY - 1u);
+    UpdateDirectory(bytes, size, directory);
+    reader = OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_OK);
+    LaiuePersistClose(reader);
+    name[17u] = 0u;
+    UpdateDirectory(bytes, size, directory);
+    OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_CORRUPT);
+    memset(name, 'z', LAIUE_PERSIST_SECTION_NAME_CAPACITY);
+    UpdateDirectory(bytes, size, directory);
+    OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_STRUCTURE, NULL, LAIUE_PERSIST_CORRUPT);
+    PlatformFree(bytes);
+}
+
 static void Cleanup(void)
 {
     static const char *const suffixes[] = {"", ".1", ".2", ".3", ".tmp"};
@@ -1099,6 +1195,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     TestJobs();
     TestLoadJob();
     TestSectionBatches(&executor);
+    TestVerificationWindows();
 
     LaiueTaskPoolDestroy(pool);
     PlatformFree(bigData);

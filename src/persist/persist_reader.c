@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#define ENTRIES_PER_CHUNK (PERSIST_IO_CHUNK / PERSIST_ENTRY_SIZE)
+
 const PersistEntry *PersistReaderEntry(const LaiuePersistReader *reader, uint32_t index)
 {
     return reader == NULL || index >= reader->count ? NULL : &reader->entries[index];
@@ -40,15 +42,12 @@ static void CloseReader(LaiuePersistReader *reader)
 static LaiuePersistStatus ParseEntry(const uint8_t *bytes, uint64_t directoryOffset,
                                      PersistEntry *entry)
 {
-    memset(entry, 0, sizeof(*entry));
-    memcpy(entry->name, bytes, LAIUE_PERSIST_SECTION_NAME_CAPACITY);
+    static const char padding[LAIUE_PERSIST_SECTION_NAME_CAPACITY] = {0};
+    memcpy(entry->name, bytes, sizeof(entry->name));
     uint32_t length = 0u;
-    if (entry->name[LAIUE_PERSIST_SECTION_NAME_CAPACITY - 1u] != '\0' ||
-        !PersistNameValid(entry->name, &length))
+    if (!PersistNameValid(entry->name, &length) ||
+        memcmp(entry->name + length, padding, sizeof(entry->name) - length) != 0)
         return LAIUE_PERSIST_CORRUPT;
-    for (uint32_t index = length; index < LAIUE_PERSIST_SECTION_NAME_CAPACITY; ++index)
-        if (entry->name[index] != '\0')
-            return LAIUE_PERSIST_CORRUPT;
     entry->offset = PersistLoadU64(bytes + 80u);
     entry->storedSize = PersistLoadU64(bytes + 88u);
     entry->rawSize = PersistLoadU64(bytes + 96u);
@@ -76,25 +75,63 @@ static LaiuePersistStatus ParseEntry(const uint8_t *bytes, uint64_t directoryOff
     return LAIUE_PERSIST_OK;
 }
 
-static LaiuePersistStatus VerifyStoredCrc(LaiuePersistReader *reader, const PersistEntry *entry,
-                                          uint8_t *buffer, PersistProgressCounters *progress)
+/* Names are sorted, offsets need not be. Limit lookahead to one directory
+ * chunk too, so empty sections cannot delay cancellation indefinitely. */
+static uint32_t VerificationReadSize(const LaiuePersistReader *reader, uint32_t index,
+                                     uint64_t start, uint64_t remaining)
 {
-    uint32_t crc = 0u;
-    for (uint64_t offset = 0u; offset < entry->storedSize;)
+    if (remaining >= PERSIST_IO_CHUNK)
+        return PERSIST_IO_CHUNK;
+    uint32_t bytes = (uint32_t)remaining;
+    const uint32_t limit = index + ENTRIES_PER_CHUNK;
+    for (uint32_t i = index + 1u; i < reader->count && i < limit; ++i)
     {
-        if (progress != NULL && PlatformAtomicLoadU32Acquire(&progress->cancel) != 0u)
-            return LAIUE_PERSIST_CANCELLED;
-        uint64_t part = entry->storedSize - offset;
-        if (part > PERSIST_IO_CHUNK)
-            part = PERSIST_IO_CHUNK;
-        const LaiuePersistStatus status =
-            PersistReaderReadStored(reader, entry, offset, buffer, (uint32_t)part);
-        if (status != LAIUE_PERSIST_OK)
-            return status;
-        crc = LaiuePersistCrc32c(crc, buffer, part);
-        offset += part;
+        const PersistEntry *tail = &reader->entries[i];
+        if (tail->offset != start + bytes || tail->storedSize > PERSIST_IO_CHUNK - bytes)
+            break;
+        bytes += (uint32_t)tail->storedSize;
     }
-    return crc == entry->storedCrc ? LAIUE_PERSIST_OK : LAIUE_PERSIST_CORRUPT;
+    return bytes;
+}
+
+static LaiuePersistStatus VerifyStoredCrc(LaiuePersistReader *reader, uint8_t *buffer,
+                                          PersistProgressCounters *progress)
+{
+    uint32_t available = 0u;
+    const uint8_t *next = buffer;
+    for (uint32_t index = 0u; index < reader->count; ++index)
+    {
+        const PersistEntry *entry = &reader->entries[index];
+        uint32_t crc = 0u;
+        uint64_t offset = 0u;
+        do
+        {
+            if (PersistCancelled(progress))
+                return LAIUE_PERSIST_CANCELLED;
+            if (!entry->storedSize)
+                break;
+            const uint64_t remaining = entry->storedSize - offset;
+            if (available == 0u)
+            {
+                const uint64_t start = entry->offset + offset;
+                available = VerificationReadSize(reader, index, start, remaining);
+                const LaiuePersistStatus status = ReadExact(reader, start, buffer, available);
+                if (status != LAIUE_PERSIST_OK)
+                    return status;
+                next = buffer;
+            }
+            const uint32_t part = remaining < available ? (uint32_t)remaining : available;
+            crc = LaiuePersistCrc32c(crc, next, part);
+            next += part;
+            available -= part;
+            offset += part;
+        } while (offset < entry->storedSize);
+        if (crc != entry->storedCrc)
+            return LAIUE_PERSIST_CORRUPT;
+        if (progress)
+            (void)PlatformAtomicAddI64(&progress->bytesDone, (int64_t)entry->storedSize);
+    }
+    return LAIUE_PERSIST_OK;
 }
 
 static LaiuePersistStatus OpenSingle(const char *path, const LaiuePersistOpenDesc *desc,
@@ -181,12 +218,18 @@ static LaiuePersistStatus OpenSingle(const char *path, const LaiuePersistOpenDes
         }
     }
     reader->count = count;
-    const uint32_t entriesPerChunk = PERSIST_IO_CHUNK / PERSIST_ENTRY_SIZE;
     uint32_t crc = 0u;
     status = LAIUE_PERSIST_OK;
-    for (uint32_t first = 0u; first < count && status == LAIUE_PERSIST_OK; first += entriesPerChunk)
+    for (uint32_t first = 0u; first < count && status == LAIUE_PERSIST_OK;
+         first += ENTRIES_PER_CHUNK)
     {
-        const uint32_t batch = count - first < entriesPerChunk ? count - first : entriesPerChunk;
+        if (PersistCancelled(progress))
+        {
+            status = LAIUE_PERSIST_CANCELLED;
+            break;
+        }
+        const uint32_t batch =
+            count - first < ENTRIES_PER_CHUNK ? count - first : ENTRIES_PER_CHUNK;
         status = ReadExact(reader, directoryOffset + (uint64_t)first * PERSIST_ENTRY_SIZE, buffer,
                            batch * PERSIST_ENTRY_SIZE);
         if (status != LAIUE_PERSIST_OK)
@@ -205,15 +248,7 @@ static LaiuePersistStatus OpenSingle(const char *path, const LaiuePersistOpenDes
     if (status == LAIUE_PERSIST_OK && crc != directoryCrc)
         status = LAIUE_PERSIST_CORRUPT;
     if (status == LAIUE_PERSIST_OK && desc->verify == LAIUE_PERSIST_VERIFY_FULL)
-    {
-        for (uint32_t index = 0u; index < count && status == LAIUE_PERSIST_OK; ++index)
-        {
-            status = VerifyStoredCrc(reader, &reader->entries[index], buffer, progress);
-            if (progress != NULL)
-                (void)PlatformAtomicAddI64(&progress->bytesDone,
-                                           (int64_t)reader->entries[index].storedSize);
-        }
-    }
+        status = VerifyStoredCrc(reader, buffer, progress);
     PlatformFree(buffer);
     if (status != LAIUE_PERSIST_OK)
         goto fail;

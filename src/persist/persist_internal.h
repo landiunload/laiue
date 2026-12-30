@@ -179,6 +179,11 @@ typedef struct PersistProgressCounters
     volatile int64_t bytesTotal;
 } PersistProgressCounters;
 
+static inline bool PersistCancelled(const PersistProgressCounters *progress)
+{
+    return progress != NULL && PlatformAtomicLoadU32Acquire(&progress->cancel) != 0u;
+}
+
 bool PersistNameValid(const char *name, uint32_t *outLength);
 int PersistNameCompare(const char *first, const char *second);
 void PersistStoreU32(uint8_t *bytes, uint32_t value);
