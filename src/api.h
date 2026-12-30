@@ -111,6 +111,12 @@
 #define LAIUE_CSV_API LAIUE_IMPORT
 #endif
 
+#if defined(LAIUE_BUILD_JSON)
+#define LAIUE_JSON_API LAIUE_EXPORT
+#else
+#define LAIUE_JSON_API LAIUE_IMPORT
+#endif
+
 #if defined(LAIUE_BUILD_DEADLINE)
 #define LAIUE_DEADLINE_API LAIUE_EXPORT
 #else

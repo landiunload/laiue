@@ -191,6 +191,41 @@ static bool CheckCsv(void)
 }
 #endif
 
+#if defined(LAIUE_CONSUMER_HAS_JSON)
+#include "json/json_service.h"
+
+static bool CheckJson(void)
+{
+    LaiueModuleHost *owner = NULL;
+    LaiueModuleDiagnostic diagnostic;
+    const LaiueJsonServiceV1 *api =
+        LaiueModuleOpenServiceV1("json", LAIUE_JSON_SERVICE_NAME, LAIUE_JSON_SERVICE_ABI_VERSION_1,
+                                 sizeof(*api), &owner, &diagnostic);
+    if (!api)
+        return false;
+    static const char expected[] =
+        "{\"rows\":[-7,18446744073709551615,2.50,true,null,\"a\\\"b\\n\"]}";
+    char bytes[sizeof(expected) - 1u];
+    LaiueJsonWriterV1 writer = {.structSize = sizeof(writer)};
+    size_t written = 0u;
+    const bool valid =
+        api->init && api->beginObject && api->key && api->beginArray && api->i64 && api->u64 &&
+        api->number && api->boolean && api->nullValue && api->string && api->end && api->finish &&
+        api->init(&writer, bytes, sizeof(bytes)) == LAIUE_JSON_OK &&
+        api->beginObject(&writer) == LAIUE_JSON_OK &&
+        api->key(&writer, "rows", 4u) == LAIUE_JSON_OK &&
+        api->beginArray(&writer) == LAIUE_JSON_OK && api->i64(&writer, -7) == LAIUE_JSON_OK &&
+        api->u64(&writer, UINT64_MAX) == LAIUE_JSON_OK &&
+        api->number(&writer, "2.50", 4u) == LAIUE_JSON_OK &&
+        api->boolean(&writer, true) == LAIUE_JSON_OK && api->nullValue(&writer) == LAIUE_JSON_OK &&
+        api->string(&writer, "a\"b\n", 4u) == LAIUE_JSON_OK && api->end(&writer) == LAIUE_JSON_OK &&
+        api->end(&writer) == LAIUE_JSON_OK && api->finish(&writer, &written) == LAIUE_JSON_OK &&
+        written == sizeof(bytes) && !memcmp(bytes, expected, written);
+    LaiueModuleHostDestroy(owner);
+    return valid;
+}
+#endif
+
 #if defined(LAIUE_CONSUMER_HAS_DEADLINE)
 #include "deadline/deadline_service.h"
 
@@ -536,6 +571,10 @@ int main(int argc, char **argv)
 #if defined(LAIUE_CONSUMER_HAS_CSV)
     if (!CheckCsv())
         return 48;
+#endif
+#if defined(LAIUE_CONSUMER_HAS_JSON)
+    if (!CheckJson())
+        return 50;
 #endif
 #if defined(LAIUE_CONSUMER_HAS_DEADLINE)
     if (!CheckDeadlines())

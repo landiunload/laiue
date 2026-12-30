@@ -103,6 +103,10 @@ option(LAIUE_BUILD_CSV "Build the streaming CSV reader and writer" ON)
 if(LAIUE_BUILD_CSV)
     add_subdirectory(src/csv)
 endif()
+option(LAIUE_BUILD_JSON "Build the bounded JSON writer" ON)
+if(LAIUE_BUILD_JSON)
+    add_subdirectory(src/json)
+endif()
 
 option(LAIUE_BUILD_DEADLINE "Build the standalone deadline queue" ON)
 if(LAIUE_BUILD_DEADLINE)
@@ -352,6 +356,7 @@ laiue_install_headers(laiue_kv kv kv/kv.h kv/kv_service.h)
 laiue_install_headers(laiue_journal journal journal/journal.h journal/journal_service.h)
 laiue_install_headers(laiue_http http http/http.h http/http_service.h)
 laiue_install_headers(laiue_csv csv csv/csv.h csv/csv_service.h)
+laiue_install_headers(laiue_json json json/json.h json/json_service.h)
 laiue_install_headers(laiue_latency latency
     diagnostics/latency/latency.h diagnostics/latency/latency_service.h)
 # Заголовки диагностики ставятся всегда: без LAIUE_DIAGNOSTICS их макросы пусты.

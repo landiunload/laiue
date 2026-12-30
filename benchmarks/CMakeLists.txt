@@ -23,6 +23,11 @@ if(TARGET laiue_csv)
         LIBRARIES laiue::csv laiue::platform_support)
 endif()
 
+if(TARGET laiue_json)
+    laiue_add_harness(laiue_json_benchmark JsonBenchmarkEntryPoint json_benchmark.c
+        LIBRARIES laiue::json laiue::platform_support)
+endif()
+
 if(TARGET laiue_deadline)
     laiue_add_harness(laiue_deadline_benchmark DeadlineBenchmarkEntryPoint
         deadline_benchmark.c LIBRARIES laiue::deadline laiue::platform_support)

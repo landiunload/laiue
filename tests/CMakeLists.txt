@@ -198,6 +198,10 @@ if(TARGET laiue_csv)
     laiue_add_harness(laiue_csv_test CsvTestEntryPoint csv_test.c
         LIBRARIES laiue::csv TEST laiue.csv.stream)
 endif()
+if(TARGET laiue_json)
+    laiue_add_harness(laiue_json_test JsonTestEntryPoint json_test.c
+        LIBRARIES laiue::json TEST laiue.json.writer)
+endif()
 
 if(TARGET laiue_deadline)
     laiue_add_harness(laiue_deadline_test DeadlineTestEntryPoint deadline_test.c
