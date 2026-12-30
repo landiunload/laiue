@@ -312,6 +312,8 @@ laiue_add_harness(laiue_navigation_test NavigationTestEntryPoint navigation_test
     TEST laiue.navigation.paths TIMEOUT 120)
 laiue_add_harness(laiue_navigation_sight_test NavigationSightEntry navigation_sight_test.c
     LIBRARIES laiue::navigation TEST laiue.navigation.sight_tree)
+laiue_add_harness(laiue_navigation_clearance_test NavigationClearanceEntry navigation_clearance_test.c
+    LIBRARIES laiue::navigation TEST laiue.navigation.clearance)
 laiue_add_harness(laiue_route_scene_test RouteSceneEntry route_scene_test.c
     LIBRARIES laiue::navigation laiue::math_support TEST laiue.navigation.route_scene)
 laiue_add_harness(laiue_navigation_query_test NavigationQueryTestEntryPoint
@@ -322,7 +324,7 @@ laiue_add_harness(laiue_navigation_sqrt_test NavigationSqrtTestEntryPoint
     STATIC INCLUDES "${laiue_src}/simulation" TEST laiue.navigation.integer_sqrt)
 # Allocation faults are injected only into copies of the production bodies.
 set(laiue_navigation_failure_sources)
-foreach(source nav_graph nav_grid nav_query)
+foreach(source nav_graph nav_grid nav_query nav_clearance)
     configure_file("${laiue_src}/simulation/navigation/${source}.c"
         "${CMAKE_CURRENT_BINARY_DIR}/navigation_failure_${source}.c" COPYONLY)
     list(APPEND laiue_navigation_failure_sources

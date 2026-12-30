@@ -75,6 +75,8 @@ laiue_add_harness(laiue_navigation_benchmark NavigationBenchmarkEntryPoint navig
     LIBRARIES laiue::navigation laiue::task laiue::platform_support)
 laiue_add_harness(laiue_navigation_sight_benchmark NavigationSightEntry navigation_sight_benchmark.c
     LIBRARIES laiue::navigation laiue::platform_support)
+laiue_add_harness(laiue_navigation_clearance_benchmark NavigationClearanceEntry navigation_clearance_benchmark.c
+    LIBRARIES laiue::navigation laiue::platform_support)
 laiue_add_harness(laiue_persist_benchmark PersistBenchmarkEntryPoint persist_benchmark.c
     LIBRARIES laiue::persist laiue::task laiue::platform_support)
 laiue_add_harness(laiue_persist_writer_benchmark PersistWriterBenchmarkEntryPoint

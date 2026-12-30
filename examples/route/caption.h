@@ -6,6 +6,15 @@
 
 #include <stdbool.h>
 
+enum
+{
+    CaptionQuick,
+    CaptionShortest,
+    CaptionCorners,
+    CaptionReset,
+    CaptionNone
+};
+
 typedef struct Caption
 {
     const LaiueUiServiceV1 *ui;
@@ -14,9 +23,26 @@ typedef struct Caption
     LaiueGraphicsDeviceV2 *device;
     int32_t width, height;
     uint32_t pathCount, smoothCount, count;
-    bool available, shortest;
+    uint32_t modes, mode;
     LaiueUiQuadV1 quads[104]; /* Up to 96 characters and five rectangles. */
 } Caption;
+
+/* Anchor the mode strip at Reset so older modules keep their button positions. */
+static float CaptionBoundary(float width, uint32_t remaining)
+{
+    return width * (float)(80u - 15u * remaining) / 100.0f;
+}
+
+static uint32_t CaptionButton(const Caption *c, int32_t width, int32_t height, int32_t x, int32_t y)
+{
+    if (!c->count || c->width != width || c->height != height || x < 0 || x >= width ||
+        (float)y <= 0.86f * (float)height || y >= height)
+        return CaptionNone;
+    for (uint32_t i = 0u; i <= c->modes; ++i)
+        if ((float)x >= CaptionBoundary((float)width, i))
+            return i ? c->modes - i : CaptionReset;
+    return CaptionNone;
+}
 
 static void CaptionOpen(Caption *c, LaiueModuleHost *host)
 {
@@ -88,12 +114,12 @@ static void CaptionCentered(Caption *c, float center, float y, float space, uint
 }
 
 static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t width, int32_t height,
-                           uint32_t pathCount, uint32_t smoothCount, bool available, bool shortest)
+                           uint32_t pathCount, uint32_t smoothCount, uint32_t modes, uint32_t mode)
 {
     /* A moving marker doesn't change any of the text or the font atlas. */
     if (c->count && c->device == device && c->width == width && c->height == height &&
-        c->pathCount == pathCount && c->smoothCount == smoothCount && c->available == available &&
-        c->shortest == shortest)
+        c->pathCount == pathCount && c->smoothCount == smoothCount && c->modes == modes &&
+        c->mode == mode)
         return;
     c->count = 0u;
     const LaiueUiServiceV1 *ui = c->ui;
@@ -114,8 +140,8 @@ static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t wi
     c->height = height;
     c->pathCount = pathCount;
     c->smoothCount = smoothCount;
-    c->available = available;
-    c->shortest = shortest;
+    c->modes = modes;
+    c->mode = mode;
 
     const float w = (float)width, h = (float)height, em = ui->textWidthUtf8(ctx, "M");
     const float left = w * 0.055f, right = w - left, top = h * 0.06f - em * 0.7f;
@@ -135,7 +161,8 @@ static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t wi
         ui->textUtf8(ctx, left, top, white, title);
 
     const float y = h * 0.93f - em * 0.7f;
-    const float space = (available ? 0.50f : 0.80f) * w - left - em;
+    const float start = CaptionBoundary(w, modes);
+    const float space = start - left - em;
     const char *hint = "Tap the map to move the flag";
     if (ui->textWidthUtf8(ctx, hint) > space)
         hint = "Tap to move the flag";
@@ -143,15 +170,19 @@ static void CaptionPrepare(Caption *c, LaiueGraphicsDeviceV2 *device, int32_t wi
         ui->textUtf8(ctx, left, y, 0xffeadac1u, hint);
 
     const float stroke = 1.0f + h * 0.001f;
-    if (available)
+    if (modes)
     {
-        const float segment = 0.15f * w, inset = 2.0f * stroke;
+        static const char *const labels[] = {"Quick", "Shortest", "Corners"};
+        const float segment = (CaptionBoundary(w, 0u) - start) / (float)modes;
+        const float inset = 2.0f * stroke;
         const uint32_t ink = 0xff382111u;
-        CaptionFrame(c, 0.50f * w, 2 * segment, h, stroke);
-        ui->rect(ctx, (shortest ? 0.65f : 0.50f) * w + inset, h * 0.895f + inset,
-                 segment - 2 * inset, h * 0.07f - 2 * inset, h * 0.012f, shortest ? gold : blue);
-        CaptionCentered(c, 0.575f * w, y, segment - 3 * inset, shortest ? white : ink, "Quick");
-        CaptionCentered(c, 0.725f * w, y, segment - 3 * inset, shortest ? ink : white, "Shortest");
+        CaptionFrame(c, start, (float)modes * segment, h, stroke);
+        ui->rect(ctx, CaptionBoundary(w, modes - mode) + inset, h * 0.895f + inset,
+                 segment - 2 * inset, h * 0.07f - 2 * inset, h * 0.012f,
+                 mode == CaptionQuick ? blue : gold);
+        for (uint32_t i = 0u; i < modes; ++i)
+            CaptionCentered(c, CaptionBoundary(w, modes - i) + segment * 0.5f, y,
+                            segment - 3 * inset, mode == i ? ink : white, labels[i]);
     }
     const float reset = w * 0.11f;
     CaptionFrame(c, right - reset, reset, h, stroke);

@@ -150,3 +150,14 @@ static inline void NavQuerySet(LaiueNavQuery *query, uint32_t node, uint64_t g, 
 
 /* Целый квадратный корень с округлением вниз. */
 uint64_t NavIntegerSqrt(uint64_t value);
+
+/* One bit per cell in the immutable search window. */
+typedef struct NavWalls
+{
+    uint64_t bits[(LAIUE_NAV_SIGHT_MAXIMUM_AREA + 63u) / 64u];
+    uint32_t width, height;
+} NavWalls;
+
+void NavSearchCorners(const NavWalls *walls, LaiueNavPoint256 start, LaiueNavPoint256 goal,
+                      uint32_t clearance, LaiueNavPoint256 *points, uint32_t capacity,
+                      LaiueNavPathResult *result);

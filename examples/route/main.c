@@ -24,7 +24,8 @@ typedef struct Demo
     Caption caption;
     Mesh mesh;
     double start;
-    bool dirty, failed, recovering, shortest;
+    uint32_t modes, mode;
+    bool dirty, failed, recovering;
 } Demo;
 
 static void InputEvent(void *ctx, void *event)
@@ -170,10 +171,15 @@ static void FrameFailure(Demo *demo, bool canRetry)
     }
 }
 
-static bool SelectPath(Demo *demo, bool shortest)
+static bool SelectPath(Demo *demo, uint32_t mode)
 {
     Route *route = &demo->route;
-    if (shortest)
+    if (mode == CaptionCorners)
+    {
+        if (!RouteCorners(route))
+            return false;
+    }
+    else if (mode == CaptionShortest)
     {
         if (!demo->sight)
         {
@@ -196,7 +202,7 @@ static bool SelectPath(Demo *demo, bool shortest)
         if (!RouteSmooth(route, route->pathCount))
             return false;
     }
-    demo->shortest = shortest;
+    demo->mode = mode;
     return true;
 }
 
@@ -231,31 +237,29 @@ static void Frame(void *ctx)
     else if (resized)
         demo->graphics->resize(demo->device, width, height);
     const View view = Fit(width, height);
-    const bool available = RouteSupportsSight(&demo->route);
     if (demo->inputs->wasMouseButtonPressed(demo->input, INPUT_MOUSE_BUTTON_LEFT))
     {
         int32_t x = 0, y = 0;
         windows->getCursorClientPosition(window, &x, &y);
-        const bool bottom = demo->caption.count && demo->caption.width == width &&
-                            demo->caption.height == height && (float)y > 0.86f * (float)height;
-        if (bottom && (float)x >= 0.8f * (float)width)
+        const uint32_t button = CaptionButton(&demo->caption, width, height, x, y);
+        if (button == CaptionReset)
         {
             if (RouteTarget(&demo->route, (int)demo->initial.x, (int)demo->initial.y))
-                demo->shortest = false;
-            else if (demo->shortest)
-                (void)SelectPath(demo, false);
+                demo->mode = CaptionQuick;
+            else if (demo->mode != CaptionQuick)
+                (void)SelectPath(demo, CaptionQuick);
             demo->dirty = true;
         }
-        else if (bottom && available && (float)x >= 0.5f * (float)width)
+        else if (button != CaptionNone)
         {
-            const bool shortest = (float)x >= 0.65f * (float)width;
-            if (demo->shortest != shortest && SelectPath(demo, shortest))
+            if (demo->mode != button && SelectPath(demo, button))
                 demo->dirty = true;
         }
         else if (Pick(&demo->route, view, x, y))
         {
-            if (demo->shortest)
-                demo->shortest = RouteShortest(&demo->route, demo->sight);
+            /* Pick already prepared Quick for this flag. Keep it if the optional search fails. */
+            if (demo->mode != CaptionQuick && !SelectPath(demo, demo->mode))
+                demo->mode = CaptionQuick;
             demo->dirty = true;
         }
     }
@@ -267,7 +271,7 @@ static void Frame(void *ctx)
         .viewProjection = {xScale * view.scale, 0, 0, 0, 0, yScale * view.scale, 0, 0, 0, 0, 1, 0,
                            xScale * view.left - 1, yScale * view.top + 1, 0, 1}};
     CaptionPrepare(&demo->caption, device, width, height, demo->route.pathCount,
-                   demo->route.smoothCount, available, demo->shortest);
+                   demo->route.smoothCount, demo->modes, demo->mode);
     if (!Prepare(demo) || !device->setCamera(device, &camera))
     {
         FrameFailure(demo, false);
@@ -344,6 +348,8 @@ static bool Open(Demo *demo, const char *provider, const char *providerId)
         !RouteOpen(&demo->route, nav))
         return false;
     demo->initial = demo->route.goal;
+    demo->modes =
+        RouteSupportsSight(&demo->route) ? (RouteSupportsCorners(&demo->route) ? 3u : 2u) : 0u;
     const WindowConfiguration configuration = {
         .title = L"laiue Route", .width = 1440, .height = 720};
     demo->window = demo->windows->create(&configuration);

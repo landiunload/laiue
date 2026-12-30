@@ -37,6 +37,18 @@ Build it once per start and map, then trace parents from any goal. Nonzero
 terrain costs are treated alike. Use the regular search for weighted maps.
 SDK 0.3.0 predates this option and still runs the regular example.
 
+## Turn between cell centres
+
+Run `./build/find_route --corners` with a current SDK. A square half a cell
+wide takes a 38.08-cell route through 10 points. The same square restricted
+to turns at cell centres needs 39.80 cells. The older `--shortest` mode
+models a point and can pass too close to a wall for this square.
+
+Both commands print coordinates relative to the centre of the first cell.
+The [corner search](../../docs/navigation.md) returns coordinates from
+the map boundary in units of 1/256 cell. The example uses a fixed half-width
+of 64 units and converts the output for display.
+
 ## Try a different route
 
 In [route.h](route.h), replace a `#` wall with a `.` floor tile and rebuild.

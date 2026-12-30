@@ -40,6 +40,7 @@ static const LaiueNavigationServiceV1 service = {
     .flowFieldDirection = LaiueNavFlowFieldDirection,
     .flowFieldCost = LaiueNavFlowFieldCost,
     .gridBuildSightTree = LaiueNavGridBuildSightTree,
+    .gridClearancePath = LaiueNavGridClearancePath,
 };
 
 typedef struct NavigationModuleState

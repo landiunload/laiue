@@ -601,34 +601,34 @@ static void SightDirect(LaiueNavSightNode *nodes, uint32_t width, uint32_t root,
 
 /* Оба конца и все пересечения внутри снимка. Та же проверка углов, что
  * в LineOfSight, но по локальным смещениям без повторного поиска чанков. */
-static bool SightClear(const uint16_t *steps, uint32_t from, uint32_t to, int32_t dx, int32_t dy,
-                       int32_t width)
+static bool SightClear(const uint16_t *steps, uint32_t from, uint32_t to, int32_t sx, int32_t sy,
+                       int32_t dx, int32_t dy)
 {
-    const int32_t sx = dx >= 0 ? 1 : -1;
-    const int32_t sy = dy >= 0 ? width : -width;
-    dx = dx >= 0 ? dx : -dx;
-    dy = dy >= 0 ? dy : -dy;
+    /* Между соседними границами по длинной оси пересекается не более
+     * одной границы по короткой. Последний шаг всегда по длинной оси. */
+    if (dy > dx)
+    {
+        const int32_t span = dx, step = sx;
+        dx = dy;
+        dy = span;
+        sx = sy;
+        sy = step;
+    }
     int32_t decision = dy - dx;
     int32_t index = (int32_t)from;
     while (index != (int32_t)to)
     {
-        if (decision == 0)
+        if (decision >= 0)
         {
-            if (!steps[index + sx] || !steps[index + sy])
+            if (!decision && !steps[index + sx])
                 return false;
-            index += sx + sy;
-            decision += 2 * (dy - dx);
-        }
-        else if (decision < 0)
-        {
-            index += sx;
-            decision += 2 * dy;
-        }
-        else
-        {
             index += sy;
+            if (!steps[index])
+                return false;
             decision -= 2 * dx;
         }
+        index += sx;
+        decision += 2 * dy;
         if (!steps[index])
             return false;
     }
@@ -720,6 +720,9 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
     const uint32_t reciprocal = ((1u << 24) + bounds->width - 1u) / bounds->width;
     uint32_t current = root, active = 1u;
     pending[0] = pending[--count];
+    /* После обработки корня прямые пути уже окончательны. Остаётся
+     * учитывать только клетки, для которых нужны промежуточные точки. */
+    uint32_t indirect = count;
     while (count)
     {
         const LaiueNavSightNode base = nodes[current];
@@ -737,7 +740,6 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
             active = count;
         while (active < count && steps[pending[active]] <= level + range)
             ++active;
-        bool allDirect = active == count;
         for (uint32_t i = 0; i < active; ++i)
         {
             LaiueNavSightNode *next = &nodes[pending[i]];
@@ -749,30 +751,36 @@ static void BuildSightTree(CellReader *reader, const LaiueNavRect *bounds, Laiue
                 const uint32_t row = (uint32_t)(((uint64_t)pending[i] * reciprocal) >> 24);
                 const int32_t dx = (int32_t)(pending[i] - row * bounds->width) - (int32_t)x;
                 const int32_t dy = (int32_t)row - (int32_t)y;
-                const uint32_t ax = (uint32_t)(dx >= 0 ? dx : -dx);
-                const uint32_t ay = (uint32_t)(dy >= 0 ? dy : -dy);
-                if (Distance(level, steps[pending[i]]) <= ax + ay)
+                const int32_t ax = dx >= 0 ? dx : -dx;
+                const int32_t ay = dy >= 0 ? dy : -dy;
+                if (Distance(level, steps[pending[i]]) <= (uint32_t)(ax + ay))
                 {
                     /* Округление вверх. Только строго более короткий путь
                      * меняет родителя, равные варианты сохраняют порядок. */
                     const uint64_t limit = next->cost - base.cost - 1u;
-                    const uint64_t squared = SightSquared(ax, ay);
+                    const uint64_t squared = SightSquared((uint32_t)ax, (uint32_t)ay);
+                    const int32_t width = (int32_t)bounds->width;
                     if (squared <= limit * limit &&
-                        SightClear(steps, current, pending[i], dx, dy, (int32_t)bounds->width))
+                        SightClear(steps, current, pending[i], dx >= 0 ? 1 : -1,
+                                   dy >= 0 ? width : -width, ax, ay))
+                    {
                         *next = (LaiueNavSightNode){base.cost + SightDistance(squared), current};
+                        if (current == root)
+                            --indirect;
+                    }
                 }
             }
-            if (next->parent != root)
-                allDirect = false;
             if (next->cost < best)
             {
                 best = next->cost;
                 slot = i;
             }
         }
-        if (allDirect || best == UINT32_MAX)
+        if (!indirect || best == UINT32_MAX)
             break;
         current = pending[slot];
+        if (nodes[current].parent != root)
+            --indirect;
         pending[slot] = pending[--count];
     }
 }
@@ -940,4 +948,46 @@ uint32_t LaiueNavFlowFieldCost(const LaiueNavFlowField *field, int64_t x, int64_
         return LAIUE_NAV_FLOW_UNREACHABLE;
     const uint64_t cost = field->query.nodes[index].g;
     return cost >= LAIUE_NAV_FLOW_UNREACHABLE ? LAIUE_NAV_FLOW_UNREACHABLE - 1u : (uint32_t)cost;
+}
+
+static LaiueNavPoint256 LocalCenter(const LaiueNavRect *bounds, LaiueNavCell cell)
+{
+    return (LaiueNavPoint256){(uint32_t)(cell.x - bounds->x) * 256u + 128u,
+                              (uint32_t)(cell.y - bounds->y) * 256u + 128u};
+}
+
+void LaiueNavGridClearancePath(const LaiueNavGrid *grid, const LaiueNavRect *bounds,
+                               LaiueNavCell start, LaiueNavCell goal, uint32_t clearance,
+                               LaiueNavPoint256 *points, uint32_t capacity,
+                               LaiueNavPathResult *result)
+{
+    if (!result || result->structSize < sizeof(*result))
+        return;
+    if (!grid || !bounds || (!points && capacity) || !clearance || clearance >= 128u ||
+        !bounds->width || !bounds->height || bounds->x > INT64_MAX - (int64_t)bounds->width ||
+        bounds->y > INT64_MAX - (int64_t)bounds->height)
+    {
+        SetGridResult(result, LAIUE_NAV_PATH_ERROR, LAIUE_NAV_INVALID_ARGUMENT, 0u, 0u, 0u);
+        return;
+    }
+    if ((uint64_t)bounds->width * bounds->height > LAIUE_NAV_SIGHT_MAXIMUM_AREA)
+    {
+        SetGridResult(result, LAIUE_NAV_PATH_ERROR, LAIUE_NAV_LIMIT_REACHED, 0u, 0u, 0u);
+        return;
+    }
+    SetGridResult(result, LAIUE_NAV_PATH_NO_PATH, LAIUE_NAV_OK, 0u, 0u, 0u);
+    CellReader reader = {grid, NULL, 0, 0, false};
+    if (!Inside(bounds, start.x, start.y) || !Inside(bounds, goal.x, goal.y) ||
+        !ReadCell(&reader, start.x, start.y) || !ReadCell(&reader, goal.x, goal.y))
+        return;
+    NavWalls walls = {.width = bounds->width, .height = bounds->height};
+    for (uint32_t y = 0u; y < walls.height; ++y)
+        for (uint32_t x = 0u; x < walls.width; ++x)
+            if (!ReadCell(&reader, bounds->x + x, bounds->y + y))
+            {
+                const uint32_t i = y * walls.width + x;
+                walls.bits[i / 64u] |= UINT64_C(1) << (i % 64u);
+            }
+    NavSearchCorners(&walls, LocalCenter(bounds, start), LocalCenter(bounds, goal), clearance,
+                     points, capacity, result);
 }

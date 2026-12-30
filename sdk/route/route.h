@@ -38,9 +38,26 @@ typedef struct Route
     LaiueNavGrid *grid;
     LaiueNavQuery *query;
     LaiueNavCell start, goal;
-    LaiueNavCell path[RouteCells], smooth[RouteCells];
+    LaiueNavCell path[RouteCells];
     uint32_t pathCount, smoothCount;
-    LaiueNavCell scratch[RouteCells];
+    /* Only one line is active. Stage changes separately so a rejected
+     * request never alters the path on screen. */
+    union
+    {
+        LaiueNavCell smooth[RouteCells];
+#if defined(LAIUE_NAV_CLEARANCE_SCALE)
+        LaiueNavPoint256 turns[RouteCells];
+#endif
+    };
+    union
+    {
+        LaiueNavCell scratch[RouteCells];
+#if defined(LAIUE_NAV_CLEARANCE_SCALE)
+        LaiueNavPoint256 candidate[RouteCells];
+#endif
+    };
+    uint64_t cornerCost;
+    bool corners;
     const char *error;
 } Route;
 
@@ -61,6 +78,7 @@ static void RouteClose(Route *route)
     route->grid = NULL;
     route->nav = NULL;
     route->pathCount = route->smoothCount = 0u;
+    route->corners = false;
 }
 
 static bool RouteSmooth(Route *route, uint32_t pathCount)
@@ -73,6 +91,7 @@ static bool RouteSmooth(Route *route, uint32_t pathCount)
     }
     memcpy(route->smooth, route->scratch, count * sizeof(*route->smooth));
     route->smoothCount = count;
+    route->corners = false;
     return true;
 }
 
@@ -210,8 +229,40 @@ static inline bool RouteShortest(Route *route, const LaiueNavSightNode nodes[Rou
         if (i == start)
             break;
     }
+    route->corners = false;
     route->smoothCount = RouteCells - first;
     memcpy(route->smooth, route->scratch + first, route->smoothCount * sizeof(*route->smooth));
+    return true;
+}
+#endif
+
+#if defined(LAIUE_NAV_CLEARANCE_SCALE)
+static inline bool RouteSupportsCorners(const Route *route)
+{
+    const LaiueNavigationServiceV1 *nav = route->nav;
+    return nav &&
+           nav->structSize >= offsetof(LaiueNavigationServiceV1, gridClearancePath) +
+                                  sizeof(nav->gridClearancePath) &&
+           nav->gridClearancePath;
+}
+
+static inline bool RouteCorners(Route *route)
+{
+    if (!RouteSupportsCorners(route))
+        return false;
+    const LaiueNavRect bounds = {0, 0, RouteWidth, RouteHeight};
+    /* Keep a half-cell wide square for every flag on the map. */
+    const uint32_t radius = LAIUE_NAV_CLEARANCE_SCALE / 4u;
+    LaiueNavPathResult result = {.structSize = sizeof(result)};
+    route->nav->gridClearancePath(route->grid, &bounds, route->start, route->goal, radius,
+                                  route->candidate, RouteCells, &result);
+    if (result.status != LAIUE_NAV_OK || result.pathStatus != LAIUE_NAV_PATH_FOUND ||
+        result.count < 2u || result.count > RouteCells)
+        return false;
+    memcpy(route->turns, route->candidate, result.count * sizeof(*route->turns));
+    route->smoothCount = result.count;
+    route->cornerCost = result.cost;
+    route->corners = true;
     return true;
 }
 #endif
