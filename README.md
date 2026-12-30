@@ -25,7 +25,8 @@ to handle a missing service.
 ## Run the map above
 
 [Download the SDK](https://github.com/landiunload/laiue/releases/latest) for Windows,
-Linux or macOS and unpack it. Open the root of the unpacked
+Linux or macOS and unpack it. Start in `share/laiue` if it contains
+`sdk/route`. For v0.3.0, use the root of the unpacked
 [source tree](https://github.com/landiunload/laiue/archive/refs/heads/main.zip).
 Use a C17 compiler, CMake 4.2+ and Ninja. On Windows, open Developer PowerShell.
 Replace `/path/to/sdk` with the directory containing `include` and `lib`.
@@ -45,6 +46,7 @@ both results. Move a wall in the map and rebuild to change the route.
 | Project | What to try |
 | --- | --- |
 | [Receipt](sdk/receipt/README.md) | Add decimal prices exactly and reject overflow with just `numeric`. |
+| [Checkpoint](sdk/store/README.md) | Save a room and a score together, reject a stale update and restore both values. |
 | [Mesh world](https://github.com/landiunload/laiue/tree/main/examples/mesh_world) | Walk through a streamed forest or run it headless. |
 | [Image viewer](https://github.com/landiunload/laiue/tree/main/examples/viewer) | Share one viewer across Windows, Linux and Android. |
 | [Live code](sdk/live_module/README.md) | Rebuild native logic between ticks with a development build of the SDK. |
