@@ -253,6 +253,10 @@ static void CheckIndexChanges(const LaiueJournalServiceV1 *provider, const char 
         {{LAIUE_KV_INSERT, 17, 142}},
         {{LAIUE_KV_DELETE, 20, 20}, {LAIUE_KV_DELETE, 100, 100}},
         {{LAIUE_KV_INSERT, 20, 20}, {LAIUE_KV_INSERT, 100, 100}},
+        /* Inserting 20 and 21 shifts both updates. All three of 20, 21
+         * and 22 refer to the same original index slot. */
+        {{LAIUE_KV_DELETE, 20, 21}, {LAIUE_KV_DELETE, 100, 100}},
+        {{LAIUE_KV_INSERT, 100, 100}, {LAIUE_KV_UPDATE, 22, 23}, {LAIUE_KV_INSERT, 20, 21}},
     };
     /* A direct-address reference, independent of how the sorted index moves.
      * Each live value contains its own key and last commit number. */

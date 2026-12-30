@@ -336,16 +336,20 @@ static void FreeIndex(LaiueKv *store)
 
 /* Insertions shift untouched spans to the right. Walk backwards so each
  * source is still intact, including when several keys enter the same gap. */
-static void InsertInPlace(LaiueKv *store, const Pending *items, uint32_t count)
+static void InsertInPlace(LaiueKv *store, const Pending *items, uint32_t count, uint32_t shift)
 {
     uint32_t end = store->count;
     for (uint32_t i = count; i > 0u; --i)
     {
         const uint32_t at = items[i - 1u].position;
-        if (at < end)
-            memmove((void *)(store->index + at + i), (const void *)(store->index + at),
-                    (end - at) * sizeof(*store->index));
-        store->index[at + i - 1u] = items[i - 1u].next;
+        /* A replaced entry consumes one old slot, but no new slot. */
+        const bool insert = items[i - 1u].change.operation == LAIUE_KV_INSERT;
+        const uint32_t start = at + !insert;
+        if (shift && start < end)
+            memmove((void *)(store->index + start + shift), (const void *)(store->index + start),
+                    (end - start) * sizeof(*store->index));
+        shift -= insert;
+        store->index[at + shift] = items[i - 1u].next;
         end = at;
     }
 }
@@ -385,12 +389,13 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
     if (result != LAIUE_JOURNAL_OK)
         return result;
 
-    bool resize = false;
+    /* Only inserts and deletes move keys. An update in the same commit
+     * must not force a new index or discard its spare capacity. */
+    uint32_t edits = 0u;
     for (uint32_t i = 0u; i < count; ++i)
     {
         const LaiueKvMutation *m = &items[i].change;
-        if (m->operation != LAIUE_KV_UPDATE)
-            resize = true;
+        edits += m->operation != LAIUE_KV_UPDATE;
         if (m->operation != LAIUE_KV_DELETE)
         {
             items[i].next = MakeEntry(m, store->sequence + 1u);
@@ -403,11 +408,11 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
     }
     Entry **replacement = NULL;
     uint32_t capacity = store->count + store->spare;
-    const bool insert = keys == store->count + count;
-    const bool remove = keys + count == store->count;
+    const bool insert = keys == store->count + edits;
+    const bool remove = keys + edits == store->count;
     const bool reuse = (insert && keys <= capacity) ||
                        (!store->front && remove && keys && keys >= capacity - capacity / 4u);
-    if (result == LAIUE_JOURNAL_OK && resize && !reuse && keys)
+    if (result == LAIUE_JOURNAL_OK && edits && !reuse && keys)
     {
         /* Keep indexes that fit a single batch exact on growth. Earlier
          * reservations slowed subsequent full batches on the Windows heap.
@@ -440,17 +445,17 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
         const uint32_t at = items[i].position;
         if (items[i].change.operation != LAIUE_KV_INSERT)
             PlatformFree(store->index[at]);
-        if (!resize)
+        if (!edits)
             store->index[at] = items[i].next;
     }
-    if (resize)
+    if (edits)
     {
         const bool front = reuse ? store->front : insert && items[count - 1u].position == 0u;
         Entry **index = reuse ? store->index : replacement;
         if (front)
-            index = reuse ? index - count : index + (capacity - keys);
+            index = reuse ? index - edits : index + (capacity - keys);
         if (reuse && insert && !front)
-            InsertInPlace(store, items, count);
+            InsertInPlace(store, items, count, edits);
         else if (keys)
             MergeIndex(store, index, items, count);
         if (!reuse)

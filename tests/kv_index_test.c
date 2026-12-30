@@ -46,9 +46,17 @@ void KvIndexFree(void *memory)
     PlatformFree(memory);
 }
 
+#define ROWS (8u * LAIUE_KV_MAX_BATCH)
+
 static struct LaiueJournal
 {
     uint64_t sequence;
+    struct
+    {
+        size_t allocationLimit;
+        uint32_t size;
+        uint8_t bytes[80];
+    } records[ROWS + 4u];
 } journal;
 
 static uint32_t Create(const char *path, uint32_t limit, LaiueJournal **out)
@@ -61,19 +69,23 @@ static uint32_t Create(const char *path, uint32_t limit, LaiueJournal **out)
 
 static uint32_t Open(const char *path, uint32_t limit, uint64_t minimum, LaiueJournal **out)
 {
-    (void)path;
-    (void)limit;
-    (void)minimum;
-    (void)out;
-    return LAIUE_JOURNAL_UNSUPPORTED;
+    CHECK(path && limit == LAIUE_KV_MAX_PACKET && minimum <= journal.sequence);
+    *out = &journal;
+    return LAIUE_JOURNAL_OK;
 }
 
 static uint32_t Replay(LaiueJournal *log, LaiueJournalVisitor visitor, void *context)
 {
-    (void)log;
-    (void)visitor;
-    (void)context;
-    return LAIUE_JOURNAL_UNSUPPORTED;
+    for (uint32_t i = 0u; i < log->sequence; ++i)
+    {
+        /* Replay each batch under its original allocation ceiling. */
+        limitBytes = log->records[i].allocationLimit;
+        const bool ok = visitor(context, i + 1u, log->records[i].bytes, log->records[i].size);
+        limitBytes = 0u;
+        if (!ok)
+            return LAIUE_JOURNAL_STOPPED;
+    }
+    return LAIUE_JOURNAL_OK;
 }
 
 static void Close(LaiueJournal *log)
@@ -91,6 +103,10 @@ static uint32_t Append(LaiueJournal *log, uint64_t previous, const void *bytes, 
     CHECK(log->sequence == previous && bytes && size && !failAt);
     if (rejectAppend)
         return LAIUE_JOURNAL_OUT_OF_MEMORY;
+    CHECK(previous < ROWS + 4u && size <= sizeof(log->records[0].bytes));
+    log->records[previous].allocationLimit = limitBytes;
+    log->records[previous].size = size;
+    memcpy(log->records[previous].bytes, bytes, size);
     ++log->sequence;
     return LAIUE_JOURNAL_OK;
 }
@@ -106,10 +122,15 @@ static const LaiueJournalServiceV1 provider = {
     .replay = Replay,
 };
 
-#define ROWS (8u * LAIUE_KV_MAX_BATCH)
 static uint8_t keys[ROWS][2];
 static uint64_t versions[ROWS];
+static uint32_t values[ROWS];
 static const void *savedKeys[ROWS], *savedValues[ROWS];
+
+static LaiueKvSlice KeyAt(uint32_t i)
+{
+    return (LaiueKvSlice){keys[i], sizeof(keys[i])};
+}
 
 /* Keep the per-commit scratch array out of the no-CRT test entry's frame under LTO. */
 #if defined(_MSC_VER)
@@ -117,23 +138,35 @@ __declspec(noinline)
 #elif defined(__GNUC__)
 __attribute__((noinline))
 #endif
+static uint32_t Commit(LaiueKv *store, uint64_t previous, const LaiueKvMutation *changes,
+                       uint32_t count)
+{
+    return LaiueKvCommit(store, previous, changes, count);
+}
+
 static uint32_t Insert(LaiueKv *store, uint32_t i)
 {
-    const LaiueKvSlice key = {keys[i], sizeof(keys[i])};
+    const LaiueKvSlice key = KeyAt(i);
     const LaiueKvMutation insert = {LAIUE_KV_INSERT, key, key, 0u};
     const uint64_t version = journal.sequence;
-    const uint32_t status = LaiueKvCommit(store, version - 1u, &insert, 1u);
+    const uint32_t status = Commit(store, version - 1u, &insert, 1u);
     if (status == LAIUE_JOURNAL_OK)
+    {
         versions[i] = version;
+        values[i] = i;
+    }
     return status;
 }
 
 static bool Visit(void *context, LaiueKvSlice key, LaiueKvSlice value, uint64_t version)
 {
-    const uint32_t i = (*(uint32_t *)context)++;
+    uint32_t i = *(uint32_t *)context;
+    while (i < ROWS && !versions[i])
+        ++i;
+    *(uint32_t *)context = i + 1u;
     CHECK(i < ROWS && version == versions[i]);
     CHECK(key.size == sizeof(keys[i]) && !memcmp(key.data, keys[i], key.size));
-    CHECK(value.size == key.size && !memcmp(value.data, keys[i], value.size));
+    CHECK(value.size == key.size && !memcmp(value.data, keys[values[i]], value.size));
     if (savedKeys[i])
         CHECK(key.data == savedKeys[i] && value.data == savedValues[i]);
     savedKeys[i] = key.data;
@@ -141,26 +174,75 @@ static bool Visit(void *context, LaiueKvSlice key, LaiueKvSlice value, uint64_t 
     return true;
 }
 
-static void Verify(LaiueKv *store, uint32_t count, bool unchanged)
+static void VerifyAt(LaiueKv *store, uint32_t count, uint64_t sequence, bool unchanged)
 {
     uint32_t seen = 0u;
     if (!unchanged)
         memset((void *)savedKeys, 0, sizeof(savedKeys));
-    CHECK(LaiueKvSequence(store) == count && journal.sequence == count + 1u);
+    CHECK(LaiueKvSequence(store) == sequence && journal.sequence == sequence + 1u);
     CHECK(LaiueKvVisit(store, (LaiueKvSlice){0}, Visit, &seen) == LAIUE_JOURNAL_OK);
     CHECK(seen == count);
     for (uint32_t i = 0u; i <= count && i < ROWS; ++i)
     {
-        const LaiueKvSlice key = {keys[i], sizeof(keys[i])};
+        const LaiueKvSlice key = KeyAt(i);
         LaiueKvSlice value;
         uint64_t version;
         const uint32_t status = LaiueKvGet(store, key, &value, &version);
-        if (i == count)
+        if (i == count || !versions[i])
             CHECK(status == LAIUE_JOURNAL_MISSING);
         else
             CHECK(status == LAIUE_JOURNAL_OK && value.data == savedValues[i] &&
                   value.size == key.size && version == versions[i]);
     }
+}
+
+static void Verify(LaiueKv *store, uint32_t count, bool unchanged)
+{
+    VerifyAt(store, count, count, unchanged);
+}
+
+/* The counter precedes every event. Delete a middle row between updates so
+ * the second update must follow its original entry through compaction. */
+static void Mixed(LaiueKv *store, uint32_t rows, bool front)
+{
+    const uint32_t hole = rows / 2u;
+    for (uint32_t step = 0; step < 2u; ++step)
+    {
+        LaiueKvMutation changes[3] = {
+            {LAIUE_KV_INSERT, KeyAt(rows), KeyAt(rows), 0u},
+            {LAIUE_KV_UPDATE, KeyAt(0), KeyAt(step + 1u), versions[0]},
+        };
+        if (step)
+        {
+            const LaiueKvSlice borrowed = {savedValues[hole], sizeof(keys[hole])};
+            changes[0] = (LaiueKvMutation){LAIUE_KV_UPDATE, KeyAt(rows), borrowed, versions[rows]};
+            changes[2] = (LaiueKvMutation){LAIUE_KV_DELETE, KeyAt(hole), {0}, versions[hole]};
+        }
+        const uint32_t count = step ? 3u : 2u;
+        const uint32_t previous = rows + step;
+        /* Enough for entries and a packet, never a second large index.
+         * Deleting with leading spare may still require a new allocation. */
+        limitBytes = front && step ? 0u : 128u;
+        rejectAppend = true;
+        CHECK(Commit(store, previous, changes, count) == LAIUE_JOURNAL_OUT_OF_MEMORY);
+        rejectAppend = false;
+        CHECK(!restricted);
+        Verify(store, previous, true);
+        CHECK(Commit(store, previous, changes, count) == LAIUE_JOURNAL_OK);
+        limitBytes = 0u;
+        versions[0] = versions[rows] = previous + 1u;
+        values[0] = step + 1u;
+        values[rows] = step ? hole : rows;
+        if (step)
+            versions[hole] = 0u;
+        VerifyAt(store, rows + 1u, previous + 1u, false);
+    }
+    LaiueKvClose(store);
+    CHECK(!live);
+    CHECK(LaiueKvOpen(&provider, "memory", rows + 2u, &store) == LAIUE_JOURNAL_OK);
+    VerifyAt(store, rows + 1u, rows + 2u, false);
+    LaiueKvClose(store);
+    CHECK(!live && !restricted);
 }
 
 LAIUE_TEST_ENTRY(KvIndexTestEntry)
@@ -210,7 +292,7 @@ LAIUE_TEST_ENTRY(KvIndexTestEntry)
         CHECK(!live);
     }
     CHECK(total * 10u < ROWS * 22u);
-    CHECK(spare > 1u);
+    CHECK(spare > 2u && spare < ROWS && spare * sizeof(void *) > 128u);
     for (uint32_t reverse = 0u; reverse < 2u; ++reverse)
     {
         CHECK(LaiueKvCreate(&provider, "memory", &store) == LAIUE_JOURNAL_OK);
@@ -221,11 +303,10 @@ LAIUE_TEST_ENTRY(KvIndexTestEntry)
         const uint8_t gap[] = {0, 0, 1};
         const LaiueKvMutation middle = {LAIUE_KV_INSERT, {gap, sizeof(gap)}, {0}, 0u};
         rejectAppend = true;
-        CHECK(LaiueKvCommit(store, spare, &middle, 1u) == LAIUE_JOURNAL_OUT_OF_MEMORY);
+        CHECK(Commit(store, spare, &middle, 1u) == LAIUE_JOURNAL_OUT_OF_MEMORY);
         rejectAppend = false;
         Verify(store, spare, true);
-        LaiueKvClose(store);
-        CHECK(!live);
+        Mixed(store, spare, reverse != 0u);
     }
 
     /* A larger reservation may fail even when the exact index fits. */
