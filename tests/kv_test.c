@@ -230,6 +230,76 @@ static void Limits(LaiueKv *store)
     CheckBatch(store);
 }
 
+static void CheckIndexChanges(const LaiueJournalServiceV1 *provider, const char *path)
+{
+    typedef struct Range
+    {
+        uint32_t operation, first, last;
+    } Range;
+    static const Range batches[][3] = {
+        {{LAIUE_KV_INSERT, 10, 25}},
+        {{LAIUE_KV_INSERT, 26, 57}},
+        {{LAIUE_KV_INSERT, 65, 176}},
+        {{LAIUE_KV_INSERT, 256, 351}},
+        {{LAIUE_KV_INSERT, 1, 1}},
+        {{LAIUE_KV_INSERT, 0, 0}},
+        {{LAIUE_KV_INSERT, 62, 62}},
+        {{LAIUE_KV_INSERT, 200, 200}},
+        {{LAIUE_KV_INSERT, 58, 61}}, /* All four share the same insertion position. */
+        {{LAIUE_KV_INSERT, 63, 64}, {LAIUE_KV_UPDATE, 25, 27}, {LAIUE_KV_DELETE, 13, 16}},
+        {{LAIUE_KV_DELETE, 17, 142}},
+        {{LAIUE_KV_INSERT, 201, 209}},
+        {{LAIUE_KV_INSERT, 210, 255}},
+        {{LAIUE_KV_INSERT, 17, 142}},
+        {{LAIUE_KV_DELETE, 20, 20}, {LAIUE_KV_DELETE, 100, 100}},
+        {{LAIUE_KV_INSERT, 20, 20}, {LAIUE_KV_INSERT, 100, 100}},
+    };
+    /* A direct-address reference, independent of how the sorted index moves.
+     * Each live value contains its own key and last commit number. */
+    static uint8_t data[352][3];
+    static LaiueKvMutation batch[256];
+    static Row expected[COUNT(data)];
+    LaiueKv *store = NULL;
+    CHECK(LaiueKvCreate(provider, path, &store) == LAIUE_JOURNAL_OK);
+    for (uint32_t step = 0u; step < COUNT(batches); ++step)
+    {
+        const uint32_t sequence = step + 1u;
+        uint32_t count = 0u;
+        for (uint32_t i = 0u; i < COUNT(batches[step]); ++i)
+        {
+            const Range range = batches[step][i];
+            if (!range.operation)
+                break;
+            for (uint32_t key = range.first; key <= range.last; ++key)
+            {
+                uint8_t *item = data[key];
+                const uint8_t previous = item[2];
+                item[0] = (uint8_t)(key >> 8u);
+                item[1] = (uint8_t)key;
+                item[2] = (uint8_t)(range.operation == LAIUE_KV_DELETE ? 0u : sequence);
+                const LaiueKvSlice value = {item, item[2] ? 3u : 0u};
+                batch[count++] = (LaiueKvMutation){range.operation, {item, 2u}, value, previous};
+            }
+        }
+        CHECK(LaiueKvCommit(store, step, batch, count) == LAIUE_JOURNAL_OK);
+        count = 0u;
+        for (uint32_t key = 0u; key < COUNT(data); ++key)
+            if (data[key][2])
+                expected[count++] = (Row){{data[key], 2u}, {data[key], 3u}, data[key][2]};
+        CHECK(LaiueKvSequence(store) == sequence);
+        CheckRows(store, empty, expected, count);
+        if (sequence == 9u || sequence == COUNT(batches))
+        {
+            LaiueKvClose(store);
+            CHECK(LaiueKvOpen(provider, path, sequence, &store) == LAIUE_JOURNAL_OK);
+            CHECK(LaiueKvSequence(store) == sequence);
+            CheckRows(store, empty, expected, count);
+        }
+    }
+    LaiueKvClose(store);
+    CHECK(PlatformFileDeleteUtf8(path));
+}
+
 LAIUE_TEST_ENTRY(KvTestEntry)
 {
     char path[] = "kv_test_00000000000000000000000000000000";
@@ -284,5 +354,6 @@ LAIUE_TEST_ENTRY(KvTestEntry)
     RejectGet(store, item.key, LAIUE_JOURNAL_MISSING);
     LaiueKvClose(store);
     CHECK(PlatformFileDeleteUtf8(path));
+    CheckIndexChanges(provider, path);
     LAIUE_TEST_SUCCESS();
 }

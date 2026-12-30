@@ -36,6 +36,8 @@ enum
     LOCAL_BATCH = 16
 };
 
+_Static_assert(LAIUE_KV_MAX_KEYS <= UINT16_MAX + 1u, "Spare index slots must fit in uint16_t");
+
 struct LaiueKv
 {
     const LaiueJournalServiceV1 *provider;
@@ -46,6 +48,8 @@ struct LaiueKv
     uint64_t sequence;
     uint32_t fault;
     bool visiting;
+    bool front;     /* Spare slots precede the live range for descending inserts. */
+    uint16_t spare; /* Unused pointer slots. The live key count is limited to 65536. */
 };
 
 static LaiueKvSlice Key(const Entry *entry)
@@ -58,10 +62,16 @@ static LaiueKvSlice Value(const Entry *entry)
     return (LaiueKvSlice){(const uint8_t *)(entry + 1) + entry->keySize, entry->valueSize};
 }
 
+/* A machine-word key can be compared at a fixed width. */
+static int CompareBytes(const void *a, const void *b, uint32_t size)
+{
+    return size == sizeof(uint64_t) ? memcmp(a, b, sizeof(uint64_t)) : memcmp(a, b, size);
+}
+
 static int Compare(LaiueKvSlice a, LaiueKvSlice b)
 {
     const uint32_t common = a.size < b.size ? a.size : b.size;
-    const int order = common ? memcmp(a.data, b.data, common) : 0;
+    const int order = common ? CompareBytes(a.data, b.data, common) : 0;
     return order ? order : (a.size > b.size) - (a.size < b.size);
 }
 
@@ -72,15 +82,14 @@ typedef struct Lookup
 } Lookup;
 
 /* Keys are unique. A match already identifies the lower bound. */
-static Lookup Find(const LaiueKv *store, LaiueKvSlice key)
+static Lookup FindRange(const LaiueKv *store, LaiueKvSlice key, uint32_t begin, uint32_t end)
 {
-    uint32_t begin = 0u, end = store->count;
     while (begin < end)
     {
         const uint32_t mid = begin + (end - begin) / 2u;
         const Entry *entry = store->index[mid];
         /* Fixed-width keys need no length tie-breaker. */
-        const int cmp = entry->keySize == key.size ? memcmp(entry + 1, key.data, key.size)
+        const int cmp = entry->keySize == key.size ? CompareBytes(entry + 1, key.data, key.size)
                                                    : Compare(Key(entry), key);
         if (!cmp)
             return (Lookup){mid, entry};
@@ -90,6 +99,11 @@ static Lookup Find(const LaiueKv *store, LaiueKvSlice key)
             end = mid;
     }
     return (Lookup){begin, NULL};
+}
+
+static Lookup Find(const LaiueKv *store, LaiueKvSlice key)
+{
+    return FindRange(store, key, 0u, store->count);
 }
 
 uint64_t LaiueKvSequence(const LaiueKv *store)
@@ -189,7 +203,7 @@ static uint32_t Append(LaiueKv *store, const Pending *items, uint32_t count, uin
 }
 
 /* The prefix is sorted and owns no entries yet. Shift directly for short
- * prefixes or local swaps. For distant inserts use one bulk move. */
+ * prefixes or local swaps. For distant inserts, search before shifting. */
 static bool InsertChange(Pending *items, uint32_t i, const LaiueKvMutation *m)
 {
     uint32_t j = i;
@@ -222,7 +236,8 @@ static bool InsertChange(Pending *items, uint32_t i, const LaiueKvMutation *m)
             else
                 hi = mid;
         }
-        memmove(items + lo + 1u, items + lo, (j - lo) * sizeof(*items));
+        for (uint32_t tail = j; tail > lo; --tail)
+            items[tail].change = items[tail - 1u].change;
         j = lo;
     }
     if (j != i)
@@ -251,10 +266,36 @@ static uint32_t Prepare(LaiueKv *store, Pending *items, uint32_t count, uint32_t
         if (!InsertChange(items, i, &m))
             return LAIUE_JOURNAL_INVALID;
     }
+    /* A sorted batch entirely before or after the live range shares
+     * one insertion point. Still check every version and size below. */
+    uint32_t position = 0u;
+    bool outside = false;
+    if (count > 1u && store->count && items[0].change.operation == LAIUE_KV_INSERT)
+    {
+        if (Compare(items[0].change.key, Key(store->index[store->count - 1u])) > 0)
+        {
+            position = store->count;
+            outside = true;
+        }
+        else
+            outside = Compare(items[count - 1u].change.key, Key(store->index[0])) < 0;
+    }
+    /* For larger batches, walk at most count block boundaries in total.
+     * Each binary search then touches only one block of the sorted index. */
+    const uint32_t step = count > LOCAL_BATCH ? (store->count + count - 1u) / count : store->count;
+    uint32_t begin = 0u, end = step;
     for (uint32_t i = 0u; i < count; ++i)
     {
         const LaiueKvMutation *m = &items[i].change;
-        const Lookup found = Find(store, m->key);
+        while (!outside && end < store->count && Compare(Key(store->index[end - 1u]), m->key) < 0)
+        {
+            begin = end;
+            end += step;
+            if (end > store->count)
+                end = store->count;
+        }
+        const Lookup found =
+            outside ? (Lookup){position, NULL} : FindRange(store, m->key, begin, end);
         items[i].position = found.position;
         items[i].next = NULL; /* Cleanup may visit every slot after a partial allocation. */
         const Entry *old = found.entry;
@@ -288,9 +329,53 @@ static Entry *MakeEntry(const LaiueKvMutation *m, uint64_t version)
     return entry;
 }
 
-/* Insert/delete batches merge sorted changes with existing pointers in
- * one pass. Pure updates only replace the touched slots. Allocation and
- * the durable append must finish before publication can begin. */
+static void FreeIndex(LaiueKv *store)
+{
+    PlatformFree((void *)(store->front ? store->index - store->spare : store->index));
+}
+
+/* Insertions shift untouched spans to the right. Walk backwards so each
+ * source is still intact, including when several keys enter the same gap. */
+static void InsertInPlace(LaiueKv *store, const Pending *items, uint32_t count)
+{
+    uint32_t end = store->count;
+    for (uint32_t i = count; i > 0u; --i)
+    {
+        const uint32_t at = items[i - 1u].position;
+        if (at < end)
+            memmove((void *)(store->index + at + i), (const void *)(store->index + at),
+                    (end - at) * sizeof(*store->index));
+        store->index[at + i - 1u] = items[i - 1u].next;
+        end = at;
+    }
+}
+
+/* A forward pass builds a new index, closes gaps after deletions, or
+ * inserts into leading spare slots. In place, dst never overtakes src. */
+static void MergeIndex(const LaiueKv *store, Entry **index, const Pending *items, uint32_t count)
+{
+    uint32_t src = 0u, dst = 0u;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const uint32_t at = items[i].position;
+        if (at > src)
+        {
+            if (index + dst != store->index + src)
+                memmove((void *)(index + dst), (const void *)(store->index + src),
+                        (at - src) * sizeof(*index));
+            dst += at - src;
+        }
+        src = at + (items[i].change.operation != LAIUE_KV_INSERT);
+        if (items[i].next)
+            index[dst++] = items[i].next;
+    }
+    if (src < store->count && index + dst != store->index + src)
+        memmove((void *)(index + dst), (const void *)(store->index + src),
+                (store->count - src) * sizeof(*index));
+}
+
+/* Reserve all memory before the durable append. A failed transaction
+ * cannot invalidate any borrowed keys or values. */
 static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool replay)
 {
     uint32_t keys = store->count;
@@ -300,12 +385,12 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
     if (result != LAIUE_JOURNAL_OK)
         return result;
 
-    bool rebuild = false;
+    bool resize = false;
     for (uint32_t i = 0u; i < count; ++i)
     {
         const LaiueKvMutation *m = &items[i].change;
         if (m->operation != LAIUE_KV_UPDATE)
-            rebuild = true;
+            resize = true;
         if (m->operation != LAIUE_KV_DELETE)
         {
             items[i].next = MakeEntry(m, store->sequence + 1u);
@@ -316,32 +401,29 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
             }
         }
     }
-    Entry **index = NULL;
-    if (result == LAIUE_JOURNAL_OK && rebuild && keys)
+    Entry **replacement = NULL;
+    uint32_t capacity = store->count + store->spare;
+    const bool insert = keys == store->count + count;
+    const bool remove = keys + count == store->count;
+    const bool reuse = (insert && keys <= capacity) ||
+                       (!store->front && remove && keys && keys >= capacity - capacity / 4u);
+    if (result == LAIUE_JOURNAL_OK && resize && !reuse && keys)
     {
-        index = (Entry **)PlatformAllocate(sizeof(*index) * keys, false);
-        if (!index)
-            result = LAIUE_JOURNAL_OUT_OF_MEMORY;
-    }
-    if (index)
-    {
-        uint32_t src = 0u, dst = 0u;
-        for (uint32_t i = 0u; i < count; ++i)
+        /* Keep indexes that fit a single batch exact on growth. Earlier
+         * reservations slowed subsequent full batches on the Windows heap.
+         * Larger indexes grow by 1/8 and shrink above 1/4 idle slots. */
+        const uint32_t growth = capacity + capacity / 8u;
+        capacity = insert && capacity >= LAIUE_KV_MAX_BATCH && growth > keys ? growth : keys;
+        if (capacity > LAIUE_KV_MAX_KEYS)
+            capacity = LAIUE_KV_MAX_KEYS;
+        replacement = (Entry **)PlatformAllocate(sizeof(*replacement) * capacity, false);
+        if (!replacement && capacity > keys)
         {
-            const uint32_t at = items[i].position;
-            if (at > src)
-            {
-                memcpy((void *)(index + dst), (const void *)(store->index + src),
-                       (at - src) * sizeof(*index));
-                dst += at - src;
-            }
-            src = at + (items[i].change.operation != LAIUE_KV_INSERT);
-            if (items[i].next)
-                index[dst++] = items[i].next;
+            capacity = keys;
+            replacement = (Entry **)PlatformAllocate(sizeof(*replacement) * capacity, false);
         }
-        if (src < store->count)
-            memcpy((void *)(index + dst), (const void *)(store->index + src),
-                   (store->count - src) * sizeof(*index));
+        if (!replacement)
+            result = LAIUE_JOURNAL_OUT_OF_MEMORY;
     }
     if (!replay && result == LAIUE_JOURNAL_OK)
         result = Append(store, items, count, packetSize);
@@ -349,7 +431,7 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
     {
         for (uint32_t i = 0u; i < count; ++i)
             PlatformFree(items[i].next);
-        PlatformFree((void *)index);
+        PlatformFree((void *)replacement);
         return result;
     }
 
@@ -358,13 +440,24 @@ static uint32_t Apply(LaiueKv *store, Pending *items, uint32_t count, bool repla
         const uint32_t at = items[i].position;
         if (items[i].change.operation != LAIUE_KV_INSERT)
             PlatformFree(store->index[at]);
-        if (!rebuild)
+        if (!resize)
             store->index[at] = items[i].next;
     }
-    if (rebuild)
+    if (resize)
     {
-        PlatformFree((void *)store->index);
+        const bool front = reuse ? store->front : insert && items[count - 1u].position == 0u;
+        Entry **index = reuse ? store->index : replacement;
+        if (front)
+            index = reuse ? index - count : index + (capacity - keys);
+        if (reuse && insert && !front)
+            InsertInPlace(store, items, count);
+        else if (keys)
+            MergeIndex(store, index, items, count);
+        if (!reuse)
+            FreeIndex(store);
         store->index = index;
+        store->front = front && capacity > keys;
+        store->spare = keys ? (uint16_t)(capacity - keys) : 0u;
     }
     store->count = keys;
     store->bytes = bytes;
@@ -483,7 +576,7 @@ void LaiueKvClose(LaiueKv *store)
         store->provider->close(store->log);
     for (uint32_t i = 0u; i < store->count; ++i)
         PlatformFree(store->index[i]);
-    PlatformFree((void *)store->index);
+    FreeIndex(store);
     PlatformFree(store);
 }
 

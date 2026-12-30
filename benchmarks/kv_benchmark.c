@@ -1,13 +1,14 @@
 /* Real journal syncs: one per 256 inserts and one per eight-key update.
  * Commit and reopen validation runs outside their timers. Read timings
- * include byte and version checks. All fixtures and permutations are seeded. */
+ * include byte and version checks. All fixtures and permutations are seeded.
+ * LAIUE_KV_INDEX_BENCH=1 isolates KV recovery from file I/O and syncs. */
 #include "kv/kv.h"
 #include "platform/system.h"
 #include "test_runtime.h"
 
 #include <string.h>
 
-#define MAX_KEYS 4096u
+#define MAX_KEYS 8192u
 #define BATCH 256u
 #define UPDATES 8u
 #define GROUPS 16u
@@ -79,7 +80,7 @@ static uint32_t RandomIndex(uint32_t *seed, uint32_t limit)
     return (uint32_t)(((uint64_t)*seed * limit) >> 32u);
 }
 
-static void Prepare(uint32_t count)
+static void Prepare(uint32_t count, uint32_t width, uint32_t layout)
 {
     static const char digits[] = "0123456789abcdef";
     uint8_t random[16];
@@ -115,8 +116,9 @@ static void Prepare(uint32_t count)
     }
     for (uint32_t i = 0u; i < count; ++i)
     {
-        Item *item = &items[order[i]];
-        item->version = i / BATCH + 1u;
+        const uint32_t keys[] = {order[i], i, count - 1u - i};
+        Item *item = &items[keys[layout]];
+        item->version = i / width + 1u;
         inserts[i] = (LaiueKvMutation){
             .operation = LAIUE_KV_INSERT,
             .key = {item->key, sizeof(item->key)},
@@ -236,9 +238,17 @@ static void MeasureConflict(LaiueKv *store, uint32_t count, uint64_t sequence, u
     Row(name, count, rounds, READS, elapsed, VerifyStore(store, count, sequence));
 }
 
+static void MeasureConflicts(LaiueKv *store, uint32_t count, uint32_t commits)
+{
+    MeasureConflict(store, count, commits, 1u, "conflict_1");
+    MeasureConflict(store, count, commits, UPDATES, "conflict_8");
+    MeasureConflict(store, count, commits, 32u, "conflict_32");
+    MeasureConflict(store, count, commits, BATCH, "conflict_256");
+}
+
 static void Measure(uint32_t count)
 {
-    Prepare(count);
+    Prepare(count, BATCH, 0u);
     const LaiueJournalServiceV1 *provider = LaiueJournalGetStaticServiceV1();
     LaiueKv *store = NULL;
     Require(provider && LaiueKvCreate(provider, path, &store) == LAIUE_JOURNAL_OK, "create");
@@ -250,10 +260,7 @@ static void Measure(uint32_t count)
     uint64_t elapsed = PlatformMonotonicNanoseconds() - start;
     Row("insert", count, commits, count, elapsed, VerifyStore(store, count, commits));
 
-    MeasureConflict(store, count, commits, 1u, "conflict_1");
-    MeasureConflict(store, count, commits, UPDATES, "conflict_8");
-    MeasureConflict(store, count, commits, 32u, "conflict_32");
-    MeasureConflict(store, count, commits, BATCH, "conflict_256");
+    MeasureConflicts(store, count, commits);
 
     LaiueKvMutation changes[UPDATES];
     for (uint32_t i = 0u; i < UPDATES; ++i)
@@ -290,11 +297,142 @@ static void Measure(uint32_t count)
     Row("reopen", count, 1u, count, elapsed, recovered);
 }
 
+/* Save the exact marker and packets emitted by KV once. Replay them in the
+ * same order on every open, without duplicating the journal's wire format. */
+typedef struct MemoryLog
+{
+    uint32_t count;
+    uint32_t offsets[MAX_KEYS + 2u];
+    uint8_t bytes[MAX_KEYS * 128u];
+} MemoryLog;
+
+static MemoryLog *history;
+
+static uint32_t MemoryOpen(const char *name, uint32_t limit, uint64_t minimum, LaiueJournal **out)
+{
+    (void)name;
+    (void)limit;
+    if (history->count < minimum)
+        return LAIUE_JOURNAL_CONFLICT;
+    *out = (LaiueJournal *)history;
+    return LAIUE_JOURNAL_OK;
+}
+
+static uint32_t MemoryCreate(const char *name, uint32_t limit, LaiueJournal **out)
+{
+    history->count = 0u;
+    history->offsets[0] = 0u;
+    return MemoryOpen(name, limit, 0u, out);
+}
+
+static void MemoryClose(LaiueJournal *log)
+{
+    (void)log;
+}
+
+static uint64_t MemorySequence(const LaiueJournal *log)
+{
+    return ((const MemoryLog *)log)->count;
+}
+
+static uint32_t MemoryAppend(LaiueJournal *log, uint64_t previous, const void *bytes, uint32_t size)
+{
+    MemoryLog *data = (MemoryLog *)log;
+    if (previous != data->count)
+        return LAIUE_JOURNAL_CONFLICT;
+    const uint32_t offset = data->offsets[data->count];
+    if (data->count >= MAX_KEYS + 1u || size > sizeof(data->bytes) - offset)
+        return LAIUE_JOURNAL_LIMIT;
+    memcpy(data->bytes + offset, bytes, size);
+    data->offsets[++data->count] = offset + size;
+    return LAIUE_JOURNAL_OK;
+}
+
+static uint32_t MemoryReplay(LaiueJournal *log, LaiueJournalVisitor visit, void *context)
+{
+    const MemoryLog *data = (const MemoryLog *)log;
+    for (uint32_t i = 0u; i < data->count; ++i)
+    {
+        const uint32_t offset = data->offsets[i];
+        if (!visit(context, i + 1u, data->bytes + offset, data->offsets[i + 1u] - offset))
+            return LAIUE_JOURNAL_STOPPED;
+    }
+    return LAIUE_JOURNAL_OK;
+}
+
+static void MeasureIndex(uint32_t count)
+{
+    const LaiueJournalServiceV1 provider = {.structSize = LAIUE_JOURNAL_SERVICE_V1_BASE_SIZE,
+                                            .abiVersion = LAIUE_JOURNAL_SERVICE_ABI_VERSION_1,
+                                            .create = MemoryCreate,
+                                            .open = MemoryOpen,
+                                            .close = MemoryClose,
+                                            .sequence = MemorySequence,
+                                            .append = MemoryAppend,
+                                            .replay = MemoryReplay};
+    static const char *const labels[][3] = {
+        {"replay_random_1", "replay_random_8", "replay_random_256"},
+        {"replay_sorted_1", "replay_sorted_8", "replay_sorted_256"},
+        {"replay_reverse_1", "replay_reverse_8", "replay_reverse_256"}};
+    static const uint32_t widths[] = {1u, 8u, BATCH};
+    for (uint32_t layout = 0u; layout < 3u; ++layout)
+        for (uint32_t w = 0u; w < 3u; ++w)
+        {
+            const uint32_t width = widths[w], commits = count / width;
+            Prepare(count, width, layout);
+            LaiueKv *store = NULL;
+            Require(LaiueKvCreate(&provider, path, &store) == LAIUE_JOURNAL_OK, "memory create");
+            for (uint32_t i = 0u; i < commits; ++i)
+                Require(LaiueKvCommit(store, i, inserts + i * width, width) == LAIUE_JOURNAL_OK,
+                        "memory insert");
+            const uint64_t checksum = VerifyStore(store, count, commits);
+            if (layout == 0u && width == BATCH)
+            {
+                MeasureConflicts(store, count, commits);
+                MeasureGet(store, count, true);
+                MeasureGet(store, count, false);
+                MeasurePrefix(store, count);
+            }
+            LaiueKvClose(store);
+
+            /* Small histories can open in a few microseconds. Amortize
+             * timer granularity and warm the allocator before sampling. */
+            const uint32_t repeats = count == BATCH ? 48u : 3u;
+            const uint32_t warmups = count == BATCH ? 8u : 1u;
+            uint64_t elapsed = 0u;
+            for (uint32_t pass = 0u; pass < repeats + warmups; ++pass)
+            {
+                const uint64_t start = PlatformMonotonicNanoseconds();
+                const uint32_t status = LaiueKvOpen(&provider, path, commits, &store);
+                const uint64_t duration = PlatformMonotonicNanoseconds() - start;
+                if (pass >= warmups)
+                    elapsed += duration;
+                Require(status == LAIUE_JOURNAL_OK &&
+                            VerifyStore(store, count, commits) == checksum,
+                        "memory replay");
+                LaiueKvClose(store);
+            }
+            Row(labels[layout][w], count, repeats * commits, repeats * count, elapsed, checksum);
+        }
+}
+
 LAIUE_TEST_ENTRY(KvBenchmarkEntry)
 {
     LaiueTestRuntimeWrite(
         "benchmark,scenario,keys,value_bytes,operations,items,total_ns,checksum\n");
+    char option[2] = {0};
+    if (PlatformGetEnvironmentUtf8("LAIUE_KV_INDEX_BENCH", option, sizeof(option)) == 1u &&
+        option[0] == '1')
+    {
+        history = PlatformAllocate(sizeof(*history), false);
+        Require(history != NULL, "memory log");
+        MeasureIndex(256u);
+        MeasureIndex(4096u);
+        MeasureIndex(MAX_KEYS);
+        PlatformFree(history);
+        LAIUE_TEST_SUCCESS();
+    }
     Measure(256u);
-    Measure(MAX_KEYS);
+    Measure(4096u);
     LAIUE_TEST_SUCCESS();
 }

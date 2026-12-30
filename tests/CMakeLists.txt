@@ -237,6 +237,15 @@ if(TARGET laiue_kv)
         LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.snapshot TIMEOUT 60)
     laiue_add_harness(laiue_kv_test KvTestEntry kv_test.c
         LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.transactions TIMEOUT 60)
+    configure_file("${laiue_src}/kv/kv.c" "${CMAKE_CURRENT_BINARY_DIR}/kv_index_subject.c" COPYONLY)
+    add_library(laiue_kv_index_subject OBJECT "${CMAKE_CURRENT_BINARY_DIR}/kv_index_subject.c")
+    target_link_libraries(laiue_kv_index_subject PRIVATE laiue_common)
+    target_compile_definitions(laiue_kv_index_subject PRIVATE
+        LAIUE_STATIC=1 PlatformAllocate=KvIndexAllocate
+        PlatformFree=KvIndexFree)
+    laiue_add_harness(laiue_kv_index_test KvIndexTestEntry
+        kv_index_test.c $<TARGET_OBJECTS:laiue_kv_index_subject>
+        STATIC TEST laiue.kv.index TIMEOUT 60)
     laiue_add_harness(laiue_kv_recovery_test KvRecoveryTestEntry kv_recovery_test.c
         LIBRARIES laiue::kv laiue::journal laiue::platform_support TEST laiue.kv.recovery TIMEOUT 60)
 endif()
