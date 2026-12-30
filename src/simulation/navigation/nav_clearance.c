@@ -15,10 +15,14 @@ static bool Blocked(const NavWalls *walls, uint32_t index)
     return ((walls->bits[index / 64u] >> (index % 64u)) & 1u) != 0u;
 }
 
-static uint32_t Length(LaiueNavPoint256 from, LaiueNavPoint256 to)
+static uint64_t Squared(LaiueNavPoint256 from, LaiueNavPoint256 to)
 {
     const int64_t dx = (int64_t)to.x - from.x, dy = (int64_t)to.y - from.y;
-    const uint64_t squared = (uint64_t)(dx * dx + dy * dy) << 16;
+    return (uint64_t)(dx * dx + dy * dy) << 16;
+}
+
+static uint32_t Length(uint64_t squared)
+{
     return squared ? (uint32_t)NavIntegerSqrt(squared - 1u) + 1u : 0u;
 }
 
@@ -71,72 +75,126 @@ static bool Visible(const NavWalls *walls, LaiueNavPoint256 a, LaiueNavPoint256 
            ClearRay(walls, (int32_t)a.x - ox, (int32_t)a.y - oy, dx, dy);
 }
 
+/* Read up to 64 cells. The caller masks unused high bits. */
+static uint64_t Row(const NavWalls *walls, uint32_t index, uint32_t size)
+{
+    const uint32_t word = index / 64u, shift = index % 64u;
+    uint64_t bits = walls->bits[word] >> shift;
+    if (size > 64u - shift)
+        bits |= walls->bits[word + 1u] << (64u - shift);
+    return bits;
+}
+
 /* Taut paths turn only at convex corners of the enlarged walls.
- * Exactly one of the four adjacent cells must be blocked there. */
+ * Each pair of adjacent columns needs one empty column and one with
+ * exactly one blocked cell. Overlap the last column of each word so
+ * corners on its boundary appear once, in the original row order. */
 static uint32_t Collect(const NavWalls *walls, uint32_t radius, Corner *nodes, uint32_t capacity)
 {
     uint32_t count = 2u;
     for (uint32_t y = 1u; y < walls->height; ++y)
-        for (uint32_t x = 1u; x < walls->width; ++x)
+        for (uint32_t x = 1u; x < walls->width; x += 63u)
         {
-            const uint32_t i = y * walls->width + x;
-            const bool tl = Blocked(walls, i - walls->width - 1u);
-            const bool tr = Blocked(walls, i - walls->width);
-            const bool bl = Blocked(walls, i - 1u);
-            const bool br = Blocked(walls, i);
-            if (tl + tr + bl + br != 1)
-                continue;
-            if (count < capacity)
-                nodes[count].point =
-                    (LaiueNavPoint256){tl || bl ? x * 256u + radius : x * 256u - radius,
-                                       tl || tr ? y * 256u + radius : y * 256u - radius};
-            ++count;
+            const uint32_t span = walls->width - x < 63u ? walls->width - x : 63u;
+            const uint32_t index = y * walls->width + x - 1u;
+            const uint64_t top = Row(walls, index - walls->width, span + 1u);
+            const uint64_t bottom = Row(walls, index, span + 1u);
+            const uint64_t single = top ^ bottom, empty = ~(top | bottom);
+            uint64_t turns = ((single & (empty >> 1u)) | (empty & (single >> 1u))) &
+                             ((UINT64_C(1) << span) - 1u);
+            for (uint32_t bit = 0u; turns; ++bit, turns >>= 1u)
+            {
+                if (!(turns & 1u))
+                    continue;
+                if (count < capacity)
+                {
+                    const uint32_t cx = (x + bit) * 256u, cy = y * 256u;
+                    nodes[count].point =
+                        (LaiueNavPoint256){(single >> bit) & 1u ? cx + radius : cx - radius,
+                                           (top >> bit) & 3u ? cy + radius : cy - radius};
+                }
+                ++count;
+            }
         }
     return count;
 }
 
+/* At a wall corner, a segment entering the blocked quadrant is
+ * impossible. The low byte is r or 256-r, with 0 < r < 128. */
+static bool EntersWall(LaiueNavPoint256 a, LaiueNavPoint256 b)
+{
+    const int32_t dx = (int32_t)b.x - (int32_t)a.x;
+    const int32_t dy = (int32_t)b.y - (int32_t)a.y;
+    return ((a.x & 128u) ? dx > 0 : dx < 0) && ((a.y & 128u) ? dy > 0 : dy < 0);
+}
+
+static bool Relax(const NavWalls *walls, const Corner *base, Corner *next, uint32_t current,
+                  int32_t radius)
+{
+    if (next->cost != UINT64_MAX)
+    {
+        /* Siblings already have an equal or shorter route through
+         * their shared parent by the triangle inequality. */
+        if (next->cost <= base->cost || next->parent == base->parent)
+            return false;
+        /* A strictly better edge must save at least one Q16 unit.
+         * All edge lengths fit in uint32_t, unlike the path cost. */
+        const uint64_t limit = next->cost - base->cost - 1u;
+        if (limit <= UINT32_MAX && Squared(base->point, next->point) > limit * limit)
+            return false;
+    }
+    if ((current && EntersWall(base->point, next->point)) || EntersWall(next->point, base->point) ||
+        !Visible(walls, base->point, next->point, radius))
+        return false;
+    next->cost = base->cost + Length(Squared(base->point, next->point));
+    next->parent = current;
+    return true;
+}
+
 /* Straight-line distance rounded up satisfies the triangle inequality.
- * A* therefore settles each corner once. No edge list or heap of pairs. */
+ * If the cheapest open estimate has a clear segment to the goal, its
+ * estimate is attainable. No later relaxation can improve it. */
 static void Search(const NavWalls *walls, Corner *nodes, uint32_t count, int32_t radius,
                    LaiueNavPathResult *result)
 {
-    for (uint32_t i = 0u; i < count; ++i)
+    nodes[0].cost = 0u;
+    nodes[0].parent = NAV_NONE;
+    nodes[1].cost = UINT64_MAX;
+    for (uint32_t i = 2u; i < count; ++i)
     {
-        nodes[i].cost = i ? UINT64_MAX : 0u;
-        nodes[i].remaining = Length(nodes[i].point, nodes[1].point);
+        nodes[i].cost = UINT64_MAX;
+        nodes[i].remaining = 0u;
     }
-    for (;;)
+    uint32_t current = 0u;
+    while (current != NAV_NONE)
     {
-        uint64_t best = nodes[1].cost;
-        uint32_t current = NAV_NONE;
-        for (uint32_t i = 0u; i < count; ++i)
-        {
-            const Corner *node = &nodes[i];
-            if (node->remaining != NAV_NONE && node->cost < best &&
-                node->cost + node->remaining < best)
-            {
-                best = node->cost + node->remaining;
-                current = i;
-            }
-        }
-        if (current == NAV_NONE)
-            return;
         ++result->expansions;
         Corner *base = &nodes[current];
+        if (current && Visible(walls, base->point, nodes[1].point, radius))
+        {
+            nodes[1].cost = base->cost + base->remaining;
+            nodes[1].parent = current;
+            return;
+        }
         base->remaining = NAV_NONE;
-        for (uint32_t i = 1u; i < count; ++i)
+        /* Update and select in one pass. Strict comparisons preserve
+         * the first corner in row order when estimates tie. */
+        uint64_t best = UINT64_MAX;
+        uint32_t choice = NAV_NONE;
+        for (uint32_t i = 2u; i < count; ++i)
         {
             Corner *next = &nodes[i];
-            if (next->remaining == NAV_NONE || next->cost <= base->cost)
+            if (next->remaining == NAV_NONE)
                 continue;
-            const uint64_t cost = base->cost + Length(base->point, next->point);
-            if (cost < next->cost && cost + next->remaining < nodes[1].cost &&
-                Visible(walls, base->point, next->point, radius))
+            if (Relax(walls, base, next, current, radius) && !next->remaining)
+                next->remaining = Length(Squared(next->point, nodes[1].point));
+            if (next->cost < best && next->cost + next->remaining < best)
             {
-                next->cost = cost;
-                next->parent = current;
+                best = next->cost + next->remaining;
+                choice = i;
             }
         }
+        current = choice;
     }
 }
 
@@ -151,10 +209,10 @@ void NavSearchCorners(const NavWalls *walls, LaiueNavPoint256 start, LaiueNavPoi
     Corner local[Local];
     Corner *nodes = local;
     const int32_t radius = (int32_t)clearance;
-    if (Visible(walls, start, goal, radius))
+    if (!walls || Visible(walls, start, goal, radius))
     {
         nodes[0].point = start;
-        nodes[1] = (Corner){goal, Length(start, goal), 0u, 0u};
+        nodes[1] = (Corner){goal, Length(Squared(start, goal)), 0u, 0u};
     }
     else
     {

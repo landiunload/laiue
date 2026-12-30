@@ -163,6 +163,20 @@ LAIUE_TEST_ENTRY(NavigationSightEntry)
     Check(nodes[opposite].cost == distance * LAIUE_NAV_SIGHT_SCALE,
           "Straight path through doorway");
     Check(nodes[corner].cost > direct && nodes[corner].cost < UINT32_MAX, "Missing detour");
+    /* Frequent short, blocked rays exercise a different cost profile.
+     * Keep the first row and column connected to the origin. */
+    Check(LaiueNavGridFillRect(route.grid, &large, 1u) == LAIUE_NAV_OK, "Clear divider");
+    uint32_t seed = 42u;
+    for (uint32_t y = 1u; y < large.height; ++y)
+        for (uint32_t x = 1u; x < large.width; ++x)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            if (!(seed >> 30u))
+                Check(LaiueNavGridSetCell(route.grid, x, y, 0u) == LAIUE_NAV_OK, "Scatter walls");
+        }
+    Measure("scatter_64", route.grid, large, (LaiueNavCell){0, 0}, 1u);
+    Check(nodes[large.width - 1u].cost == (large.width - 1u) * LAIUE_NAV_SIGHT_SCALE,
+          "Straight path along open edge");
     RouteClose(&route);
     LAIUE_TEST_SUCCESS();
 }
