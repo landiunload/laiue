@@ -48,8 +48,19 @@ static void Report(const char *label, double seconds, uint64_t bytes)
     LaiueTestRuntimeWrite("\n");
 }
 
+static const char *ioPath;
+static const char *ioSource;
+
+static bool DeleteIoFiles(void)
+{
+    const bool target = !ioPath || PlatformFileDeleteUtf8(ioPath);
+    const bool source = !ioSource || PlatformFileDeleteUtf8(ioSource);
+    return target && source;
+}
+
 static void Fail(const char *message, LaiuePersistStatus status)
 {
+    (void)DeleteIoFiles();
     LaiueTestRuntimeWrite(message);
     LaiueTestRuntimeWrite(": ");
     LaiueTestRuntimeWrite(LaiuePersistStatusName(status));
@@ -123,8 +134,8 @@ static LaiuePersistDocument *BuildDocument(const uint8_t *data, uint32_t count, 
     return document;
 }
 
-static uint64_t VerifyIo(LaiuePersistReader *reader, const uint8_t *data, uint8_t *buffer,
-                         uint32_t count, uint32_t width)
+static uint64_t VerifyIo(LaiuePersistReader *reader, LaiuePersistReader *source,
+                         const uint8_t *data, uint8_t *buffer, uint32_t count, uint32_t width)
 {
     uint64_t checksum = 0u;
     for (uint32_t i = 0u; i < count; ++i)
@@ -140,15 +151,23 @@ static uint64_t VerifyIo(LaiuePersistReader *reader, const uint8_t *data, uint8_
             LaiuePersistReaderRead(reader, index, buffer, size) != LAIUE_PERSIST_OK ||
             memcmp(buffer, data, size) != 0)
             Fail("verify section", LAIUE_PERSIST_CORRUPT);
+        if (source)
+        {
+            LaiuePersistSectionInfo original = {.structSize = sizeof(original)};
+            if (!LaiuePersistReaderGetSection(source, index, &original) ||
+                original.tag != section.tag || original.codec != section.codec ||
+                original.storedSize != section.storedSize)
+                Fail("verify copy", LAIUE_PERSIST_CORRUPT);
+        }
         checksum = checksum * 31u + size + (size ? buffer[size - 1u] : 0u);
         data += size;
     }
     return checksum;
 }
 
-/* LAIUE_PERSIST_IO=1 measures durable replacement and the two open modes.
- * The file cache is warm. Document assembly and payload checks are untimed. */
-static void MeasureIo(const char *path, const char *scenario, uint32_t count, uint32_t width)
+/* LAIUE_PERSIST_IO=1 measures borrowed data, 2 copies stored sections.
+ * The file cache is warm. Source creation, assembly and checks are untimed. */
+static void MeasureIo(const char *scenario, uint32_t count, uint32_t width)
 {
     size_t total = 0u;
     uint32_t largest = 0u;
@@ -168,15 +187,34 @@ static void MeasureIo(const char *path, const char *scenario, uint32_t count, ui
 
     for (uint32_t codec = LAIUE_PERSIST_CODEC_NONE; codec <= LAIUE_PERSIST_CODEC_LZ; ++codec)
     {
-        const LaiuePersistSaveDesc save = {
-            .structSize = sizeof(save), .path = path, .codec = codec};
-        LaiuePersistStatus status = LaiuePersistSave(document, &save);
+        LaiuePersistSaveDesc save = {.structSize = sizeof(save), .path = ioPath, .codec = codec};
+        LaiuePersistDocument *measured = document;
+        LaiuePersistReader *source = NULL;
+        if (ioSource)
+        {
+            const LaiuePersistSaveDesc seed = {
+                .structSize = sizeof(seed), .path = ioSource, .codec = codec};
+            const LaiuePersistOpenDesc open = {.structSize = sizeof(open), .path = ioSource};
+            LaiuePersistStatus status = LaiuePersistSave(document, &seed);
+            if (status == LAIUE_PERSIST_OK)
+                status = LaiuePersistOpen(&open, &source, NULL);
+            if (status != LAIUE_PERSIST_OK)
+                Fail("copy source", status);
+            measured = BuildDocument(data, 0u, width);
+            status = LaiuePersistDocumentCopyRemaining(measured, source);
+            if (status != LAIUE_PERSIST_OK)
+                Fail("copy sections", status);
+            /* The source codec must survive a different destination preference. */
+            save.codec = codec == LAIUE_PERSIST_CODEC_NONE ? LAIUE_PERSIST_CODEC_LZ
+                                                           : LAIUE_PERSIST_CODEC_NONE;
+        }
+        LaiuePersistStatus status = LaiuePersistSave(measured, &save);
         if (status != LAIUE_PERSIST_OK)
             Fail("warm save", status);
         for (uint32_t sample = 0u; sample < 6u; ++sample)
         {
             const uint64_t start = PlatformMonotonicNanoseconds();
-            status = LaiuePersistSave(document, &save);
+            status = LaiuePersistSave(measured, &save);
             const uint64_t saved = PlatformMonotonicNanoseconds() - start;
             if (status != LAIUE_PERSIST_OK)
                 Fail("save", status);
@@ -186,7 +224,7 @@ static void MeasureIo(const char *path, const char *scenario, uint32_t count, ui
             {
                 const uint32_t mode = (sample + pass) % 2u;
                 const LaiuePersistOpenDesc open = {
-                    .structSize = sizeof(open), .path = path, .verify = mode};
+                    .structSize = sizeof(open), .path = ioPath, .verify = mode};
                 const uint64_t begin = PlatformMonotonicNanoseconds();
                 status = LaiuePersistOpen(&open, &reader, NULL);
                 elapsed[mode] = PlatformMonotonicNanoseconds() - begin;
@@ -198,8 +236,10 @@ static void MeasureIo(const char *path, const char *scenario, uint32_t count, ui
             LaiuePersistFileInfo file = {.structSize = sizeof(file)};
             if (!LaiuePersistReaderGetInfo(reader, &file) || file.sectionCount != count)
                 Fail("section count", LAIUE_PERSIST_CORRUPT);
-            const uint64_t checksum = VerifyIo(reader, data, data + total, count, width);
+            const uint64_t checksum = VerifyIo(reader, source, data, data + total, count, width);
             LaiuePersistClose(reader);
+            if (source)
+                LaiueTestRuntimeWrite("copy_");
             LaiueTestRuntimeWrite(scenario);
             BenchmarkColumn(codec);
             BenchmarkColumn(sample);
@@ -211,6 +251,11 @@ static void MeasureIo(const char *path, const char *scenario, uint32_t count, ui
             BenchmarkColumn(elapsed[LAIUE_PERSIST_VERIFY_FULL]);
             BenchmarkColumn(checksum);
             LaiueTestRuntimeWrite("\n");
+        }
+        if (source)
+        {
+            LaiuePersistDocumentDestroy(measured);
+            LaiuePersistClose(source);
         }
     }
     LaiuePersistDocumentDestroy(document);
@@ -229,7 +274,7 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
         ++length;
     char option[2] = {0};
     if (PlatformGetEnvironmentUtf8("LAIUE_PERSIST_IO", option, sizeof(option)) == 1u &&
-        option[0] == '1')
+        (option[0] == '1' || option[0] == '2'))
     {
         uint8_t salt[16];
         if (!PlatformRandomBytes(salt, sizeof(salt)))
@@ -239,12 +284,20 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
         for (uint32_t i = 0u; i < sizeof(salt); ++i)
             path[length++] = "0123456789abcdef"[salt[i] & 15u];
         memcpy(path + length, ".sav", sizeof(".sav"));
+        ioPath = path;
+        if (option[0] == '2')
+        {
+            static char source[sizeof(path)];
+            memcpy(source, path, length);
+            memcpy(source + length, ".src", sizeof(".src"));
+            ioSource = source;
+        }
         LaiueTestRuntimeWrite("scenario,codec,sample,sections,raw_bytes,file_bytes,save_ns,"
                               "structure_ns,full_ns,checksum\n");
-        MeasureIo(path, "small", REGIONS, 64u);
-        MeasureIo(path, "mixed", 256u, 0u);
-        MeasureIo(path, "large", 1u, 1024u * 1024u + 1u);
-        if (!PlatformFileDeleteUtf8(path))
+        MeasureIo("small", REGIONS, 64u);
+        MeasureIo("mixed", 256u, 0u);
+        MeasureIo("large", 1u, 1024u * 1024u + 1u);
+        if (!DeleteIoFiles())
             Fail("delete", LAIUE_PERSIST_IO_ERROR);
         LAIUE_TEST_SUCCESS();
     }

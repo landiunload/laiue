@@ -195,14 +195,9 @@ static LaiuePersistStatus WriteGenerated(SaveState *state, uint32_t position, Pe
     return LAIUE_PERSIST_OK;
 }
 
-static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *section,
-                                      PersistEntry *entry)
+static LaiuePersistStatus CopyLargeSection(SaveState *state, LaiuePersistReader *reader,
+                                           const PersistEntry *source)
 {
-    const PersistEntry *source = PersistReaderEntry(section->source.reader, section->source.index);
-    entry->rawSize = source->rawSize;
-    entry->codec = source->codec;
-    entry->rawCrc = source->rawCrc;
-    entry->storedCrc = source->storedCrc;
     uint32_t crc = 0u;
     for (uint64_t offset = 0u; offset < source->storedSize;)
     {
@@ -211,10 +206,12 @@ static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *se
         uint64_t part = source->storedSize - offset;
         if (part > PERSIST_IO_CHUNK)
             part = PERSIST_IO_CHUNK;
-        LaiuePersistStatus status = PersistReaderReadStored(section->source.reader, source, offset,
-                                                            state->copyBuffer, (uint32_t)part);
+        LaiuePersistStatus status = PersistReaderReadExact(reader, source->offset + offset,
+                                                           state->copyBuffer, (uint32_t)part);
         if (status != LAIUE_PERSIST_OK)
             return status;
+        if (PersistCancelled(state->progress))
+            return LAIUE_PERSIST_CANCELLED;
         crc = LaiuePersistCrc32c(crc, state->copyBuffer, part);
         status = WriteBytes(state, state->copyBuffer, (size_t)part);
         if (status != LAIUE_PERSIST_OK)
@@ -226,10 +223,10 @@ static LaiuePersistStatus WriteCopied(SaveState *state, const PersistSection *se
     return crc == source->storedCrc ? LAIUE_PERSIST_OK : LAIUE_PERSIST_CORRUPT;
 }
 
-static void EncodeEntry(uint8_t *record, const PersistEntry *entry)
+static void EncodeEntry(uint8_t *record, const PersistEntry *entry, uint64_t offset)
 {
     memcpy(record, entry->name, LAIUE_PERSIST_SECTION_NAME_CAPACITY);
-    PersistStoreU64(record + 80u, entry->offset);
+    PersistStoreU64(record + 80u, offset);
     PersistStoreU64(record + 88u, entry->storedSize);
     PersistStoreU64(record + 96u, entry->rawSize);
     PersistStoreU32(record + 104u, entry->schemaVersion);
@@ -238,6 +235,77 @@ static void EncodeEntry(uint8_t *record, const PersistEntry *entry)
     PersistStoreU32(record + 112u, entry->storedCrc);
     PersistStoreU32(record + 116u, entry->rawCrc);
     PersistStoreU64(record + 120u, entry->tag);
+}
+
+/* Until we encode their records, the unused directory slots are scratch.
+ * Only combine consecutive source entries whose payloads also touch on disk. */
+static LaiuePersistStatus WriteCopied(SaveState *state, uint32_t *position)
+{
+    if (PersistCancelled(state->progress))
+        return LAIUE_PERSIST_CANCELLED;
+    const LaiuePersistDocument *document = state->document;
+    const PersistSection *section = &document->sections[state->order[*position]];
+    LaiuePersistReader *reader = section->source.reader;
+    const PersistEntry *first = &reader->entries[section->source.index];
+    uint64_t offset = state->written;
+    uint8_t *record = state->directory + (size_t)*position * PERSIST_ENTRY_SIZE;
+    const uint32_t remaining = document->count - *position;
+    const uint32_t limit = remaining < PERSIST_IO_CHUNK / PERSIST_ENTRY_SIZE
+                               ? remaining
+                               : PERSIST_IO_CHUNK / PERSIST_ENTRY_SIZE;
+    const uint32_t capacity = limit * PERSIST_ENTRY_SIZE;
+    uint32_t count = 1u;
+    if (first->storedSize > capacity)
+    {
+        const LaiuePersistStatus status = CopyLargeSection(state, reader, first);
+        if (status != LAIUE_PERSIST_OK)
+            return status;
+    }
+    else
+    {
+        uint32_t bytes = (uint32_t)first->storedSize;
+        while (count < limit)
+        {
+            const PersistSection *next = &document->sections[state->order[*position + count]];
+            if (next->kind != PERSIST_SECTION_COPIED || next->source.reader != reader ||
+                next->source.index != section->source.index + count ||
+                first[count].offset != first->offset + bytes ||
+                first[count].storedSize > capacity - bytes)
+                break;
+            bytes += (uint32_t)first[count].storedSize;
+            ++count;
+        }
+        if (bytes)
+        {
+            const LaiuePersistStatus status =
+                PersistReaderReadExact(reader, first->offset, record, bytes);
+            if (status != LAIUE_PERSIST_OK)
+                return status;
+        }
+        const uint8_t *payload = record;
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            if (PersistCancelled(state->progress))
+                return LAIUE_PERSIST_CANCELLED;
+            if (LaiuePersistCrc32c(0u, payload, first[i].storedSize) != first[i].storedCrc)
+                return LAIUE_PERSIST_CORRUPT;
+            payload += first[i].storedSize;
+        }
+        const LaiuePersistStatus status = WriteBytes(state, record, bytes);
+        if (status != LAIUE_PERSIST_OK)
+            return status;
+        AddBytesDone(state, bytes);
+    }
+    /* WriteBytes has consumed or buffered the entire span. */
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        EncodeEntry(record + (size_t)i * PERSIST_ENTRY_SIZE, &first[i], offset);
+        offset += first[i].storedSize;
+        if (state->progress)
+            (void)PlatformAtomicIncrementU32(&state->progress->sectionsDone);
+    }
+    *position += count;
+    return LAIUE_PERSIST_OK;
 }
 
 static LaiuePersistStatus WriteDirectoryAndEpilogue(SaveState *state)
@@ -274,21 +342,28 @@ static LaiuePersistStatus WriteFileBody(SaveState *state)
     LaiuePersistStatus status = WriteBytes(state, prologue, sizeof(prologue));
     if (status != LAIUE_PERSIST_OK)
         return status;
-    for (uint32_t position = 0u; position < document->count; ++position)
+    for (uint32_t position = 0u; position < document->count;)
     {
         const PersistSection *section = &document->sections[state->order[position]];
+        if (section->kind == PERSIST_SECTION_COPIED)
+        {
+            status = WriteCopied(state, &position);
+            if (status != LAIUE_PERSIST_OK)
+                return status;
+            continue;
+        }
         PersistEntry entry = {0};
         memcpy(entry.name, section->name, sizeof(entry.name));
         entry.schemaVersion = section->schemaVersion;
         entry.flags = section->flags;
         entry.tag = section->tag;
         entry.offset = state->written;
-        status = section->kind == PERSIST_SECTION_COPIED ? WriteCopied(state, section, &entry)
-                                                         : WriteGenerated(state, position, &entry);
+        status = WriteGenerated(state, position, &entry);
         if (status != LAIUE_PERSIST_OK)
             return status;
         entry.storedSize = state->written - entry.offset;
-        EncodeEntry(state->directory + (size_t)position * PERSIST_ENTRY_SIZE, &entry);
+        EncodeEntry(state->directory + (size_t)position * PERSIST_ENTRY_SIZE, &entry, entry.offset);
+        ++position;
         if (state->progress != NULL)
             (void)PlatformAtomicIncrementU32(&state->progress->sectionsDone);
     }
@@ -426,7 +501,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
         if (section->kind == PERSIST_SECTION_COPIED)
         {
             const uint64_t bytes = SectionInputSize(section);
-            if (bytes > copySize)
+            if (bytes > PERSIST_ENTRY_SIZE && bytes > copySize)
                 copySize = bytes;
         }
         else if (desc->codec == LAIUE_PERSIST_CODEC_LZ)

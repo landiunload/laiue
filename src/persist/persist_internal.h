@@ -202,9 +202,9 @@ void PersistChunksRelease(PersistChunks *chunks);
 bool PersistChunksAppend(PersistChunks *chunks, const void *bytes, uint64_t size);
 void PersistWriterInit(LaiuePersistSectionWriter *writer, PersistChunks *target);
 
-/* Считывает хранимые байты секции в buffer начиная с внутреннего offset. */
-LaiuePersistStatus PersistReaderReadStored(LaiuePersistReader *reader, const PersistEntry *entry,
-                                           uint64_t offset, void *buffer, uint32_t count);
+/* Read an already validated physical span. Short reads mean corruption. */
+LaiuePersistStatus PersistReaderReadExact(LaiuePersistReader *reader, uint64_t offset, void *buffer,
+                                          uint32_t count);
 const PersistEntry *PersistReaderEntry(const LaiuePersistReader *reader, uint32_t index);
 /* Start with NULL and free after the last section. Each concurrent caller
  * owns its own scratch buffer, even when sharing a reader. */
