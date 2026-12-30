@@ -1,130 +1,63 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo-light.svg" width="112" alt="">
-  </picture>
-</p>
-
-<h1 align="center">laiue</h1>
+[![laiue — a modular C17 engine. See the runnable pathfinding example.](docs/images/route.svg)](sdk/route/README.md)
 
 <p align="center">
-  Modular engine in C17 for any application.<br>
-  Take only the modules you need.
+  <strong>Build games and native apps in C17. Keep your own main loop.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/landiunload/laiue/actions/workflows/build.yml"><img src="https://github.com/landiunload/laiue/actions/workflows/build.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/landiunload/laiue/releases/latest"><img src="https://img.shields.io/github/v/release/landiunload/laiue" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/C-17-blue" alt="C17">
+  <a href="https://github.com/landiunload/laiue/releases/latest"><strong>Download SDK</strong></a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://github.com/landiunload/laiue/discussions">Discussions</a> ·
+  <a href="https://github.com/landiunload/laiue/blob/main/CONTRIBUTING.md">Contribute</a>
 </p>
 
-![A streamed low-poly forest from the mesh world example](docs/images/mesh-world.png)
+<p align="center">
+  <a href="https://github.com/landiunload/laiue/actions/workflows/build.yml"><img src="https://github.com/landiunload/laiue/actions/workflows/build.yml/badge.svg?branch=main" alt="Build and tests"></a>
+  <a href="https://github.com/landiunload/laiue/releases/latest"><img src="https://img.shields.io/github/v/release/landiunload/laiue" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 
-laiue is a set of libraries your application links, not a framework that runs
-it. Each technology is a separate module behind a C ABI: remove one, and the
-rest keep working. Application logic, world generation and the network
-protocol stay in your code.
+**laiue** gives each module a versioned C interface. A command-line tool can
+ship with just decimal arithmetic. A game can add streaming worlds, navigation,
+audio and a D3D12 or Vulkan renderer. You choose which modules to load and how
+to handle a missing service.
 
-## Features
+## Run the map above
 
-- **Worlds** — infinite coordinates with origin rebasing; sparse voxel and mesh
-  worlds with streaming, meshing and raycasts.
-- **Physics** — deterministic character collision and rigid bodies.
-- **Graphics** — D3D12 and Vulkan, in a window or offscreen, with an
-  immediate-mode UI.
-- **Animation and audio** — skinning, a mixer, WAV and MP3 streaming.
-- **Content** — model, texture, sound and shader packs with built-in decoders.
-- **Navigation** — deterministic A* on road graphs and free-movement grids,
-  time-sliced and parallel queries, flow fields for crowds.
-- **Saves** — versioned sections, checksums, atomic replacement with
-  backups, background save and load.
-- **Networking** — encrypted connections over UDP with reliable and
-  unreliable channels, congestion control and a deterministic network
-  simulator for tests.
-- **Mods** — native extensions through a versioned C ABI.
-- **Lean** — no CRT on Windows, portable core on x86_64 and ARM64.
-
-## Getting started
-
-Prebuilt SDKs for Windows, Linux and macOS are on the
-[releases page](https://github.com/landiunload/laiue/releases/latest).
-
-To build from source you need CMake 4.2+ and Ninja. On Windows, use a Visual
-Studio Developer PowerShell:
-
-```powershell
-cmake --preset windows-msvc
-cmake --build --preset windows-msvc-release --parallel
-ctest --preset windows-msvc-release --parallel
-```
-
-On Linux:
+[Download the SDK](https://github.com/landiunload/laiue/releases/latest) for Windows,
+Linux or macOS and unpack it. Open the root of the unpacked
+[source tree](https://github.com/landiunload/laiue/archive/refs/heads/main.zip).
+Use a C17 compiler, CMake 4.2+ and Ninja. On Windows, open Developer PowerShell.
+Replace `/path/to/sdk` with the directory containing `include` and `lib`.
 
 ```sh
-cmake --preset linux-gcc
-cmake --build --preset linux-gcc-release --parallel
-ctest --preset linux-gcc-release --parallel
+cmake -S sdk/route -B build/route -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/sdk"
+cmake --build build/route
+./build/route/find_route
 ```
 
-Add `-DLAIUE_BUILD_EXAMPLES=ON` to build the examples:
-[walk](examples/walk/README.md) on a voxel world,
-[mesh_world](examples/mesh_world/README.md),
-[animation](examples/animation/README.md) and the
-[image viewer](examples/viewer/README.md), a program that runs unchanged on
-Windows, Linux and Android.
+The [console demo](sdk/route/main.c) finds a path through **35 cells** and
+smooths it to **10 waypoints**. The blue dashes and gold line above show
+both results. Move a wall in the map and rebuild to change the route.
 
-## Usage
+## Pick a starting point
+
+| Project | What to try |
+| --- | --- |
+| [Receipt](sdk/receipt/README.md) | Add decimal prices exactly and reject overflow with just `numeric`. |
+| [Mesh world](https://github.com/landiunload/laiue/tree/main/examples/mesh_world) | Walk through a streamed forest or run it headless. |
+| [Image viewer](https://github.com/landiunload/laiue/tree/main/examples/viewer) | Share one viewer across Windows, Linux and Android. |
+| [Live code](sdk/live_module/README.md) | Rebuild native logic between ticks with a development build of the SDK. |
+
+To add the [receipt example](sdk/receipt/main.c) to a CMake project, select
+just one module. The SDK puts its shared library beside the executable.
 
 ```cmake
 find_package(laiue CONFIG REQUIRED)
-target_link_libraries(game PRIVATE laiue::engine)
+add_executable(receipt main.c)
+laiue_use_modules(receipt numeric)
 ```
 
-```c
-#include "numeric/numeric_service.h"
-#include "world/numeric_provider.h"
-#include "world/world.h"
-
-int main(void)
-{
-    WorldSetNumericService(LaiueNumericGetStaticServiceV1());
-
-    World* world = WorldCreate(NULL); // empty world: air everywhere
-    WorldTrySetBlock(world, 0, 0, 0, 1); // block types 1-255 are yours
-    BlockType block = WorldGetBlock(world, 0, 0, 0);
-    WorldDestroy(world);
-
-    return block == 1 ? 0 : 1;
-}
-```
-
-## Platforms
-
-| Platform | Architectures | Graphics |
-|---|---|---|
-| Windows | x86_64, ARM64 | D3D12, Vulkan |
-| Linux | x86_64, ARM64 | Vulkan on x86_64 |
-| macOS | arm64, x86_64 | — |
-| Android | arm64, x86_64 | Vulkan: window, touch input, UI |
-| iOS | arm64 | — |
-
-Every platform builds the core: world, physics, content and mods.
-Details are in [portability](docs/portability.md).
-
-## Documentation
-
-[Architecture](docs/architecture.md) ·
-[Physics](docs/physics.md) ·
-[Saves](docs/persist.md) ·
-[Navigation](docs/navigation.md) ·
-[Networking](docs/net.md) ·
-[Content formats](docs/content_formats.md) ·
-[Modding](docs/modding.md) ·
-[Development](docs/development.md)
-
-The documentation is written in Russian.
-
-## License
-
-[MIT](LICENSE)
+[Build from source](https://github.com/landiunload/laiue/blob/main/CONTRIBUTING.md) ·
+[Platform support](docs/portability.md) · [Module dependencies](docs/module_architecture.md) ·
+[MIT license](LICENSE)

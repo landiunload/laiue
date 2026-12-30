@@ -16,8 +16,8 @@ body:
       required: true
   - type: input
     attributes:
-      label: Commit
-      placeholder: 1a2b3c4
+      label: SDK version or commit
+      placeholder: v0.3.0 or 1a2b3c4
     validations:
       required: true
   - type: input
@@ -29,4 +29,5 @@ body:
   - type: textarea
     attributes:
       label: Logs
+      description: Remove secrets, tokens and personal data before posting.
       render: text

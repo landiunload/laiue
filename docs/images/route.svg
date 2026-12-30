@@ -1,0 +1,311 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1240" height="414" viewBox="0 0 1240 414">
+<title>laiue · Grid navigation</title>
+<desc>Grid from the route sample. A* visits a path of 35 cells. The gold polyline joins the 10 waypoints left after smoothing.</desc>
+<defs>
+<radialGradient id="sky" cx="70%" cy="35%" r="80%"><stop stop-color="#183960"/><stop offset="1" stop-color="#0a1125"/></radialGradient>
+<linearGradient id="ground" x2="0.45" y2="1"><stop stop-color="#266375"/><stop offset="1" stop-color="#1b364f"/></linearGradient>
+<linearGradient id="edge" x2="0" y2="1"><stop stop-color="#203d64"/><stop offset="1" stop-color="#121e37"/></linearGradient>
+<pattern id="grid" width="1" height="1" patternUnits="userSpaceOnUse" patternTransform="matrix(21 2 -11 17 481 73.5)"><path d="M1 0H0V1" fill="none" stroke="#92efff" stroke-opacity=".28" stroke-width=".08"/></pattern>
+<g id="tree"><path d="M-9 1L0 -3 15 0 4 4Z" fill="#051c2f" opacity=".58"/>
+<path d="M-2 0v-8h4V1Z" fill="#103348"/><path d="M0 -34l11 26L0 -4 -11 -9Z" fill="#138491"/><path d="M0 -34L-11 -9 0 -4Z" fill="#52cbb5"/><path d="M-8 -16L0 -12 8 -16 0 -38Z" fill="#26aa9c"/><path d="M-8 -16L0 -12V-38Z" fill="#93ebc4"/></g>
+<g id="rock"><path d="M-12 1L0 -3 15 1 4 5Z" fill="#081d32" opacity=".55"/><path fill="#376485" d="M-11 -4L-6 -15L3 -19L11 -5L3 1Z"/><path fill="#89adbd" d="M-11 -4L-6 -15L3 -19L-2 -7Z"/><path fill="#54879d" d="M3 -19L3 1L-2 -7Z"/></g>
+<path id="star" d="M0 -5L1 -1L5 0L1 1L0 5L-1 1L-5 0L-1 -1Z"/>
+</defs>
+<rect width="1240" height="414" rx="22" fill="url(#sky)"/>
+<use xlink:href="#star" fill="#7fdaff" x="932" y="351"/>
+<circle cx="824" cy="388" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="47" cy="331" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="1179" cy="178" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="628" cy="173" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="617" cy="123" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="942" cy="343" r="1" fill="#6fa6c3" opacity=".3"/>
+<use xlink:href="#star" fill="#7fdaff" x="1064" y="77"/>
+<circle cx="996" cy="265" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="1085" cy="27" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="639" cy="220" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="487" cy="168" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="338" cy="92" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="1021" cy="176" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="954" cy="398" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="1161" cy="267" r="1" fill="#6fa6c3" opacity=".6"/>
+<use xlink:href="#star" fill="#7fdaff" x="959" y="156"/>
+<circle cx="744" cy="398" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="892" cy="255" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="429" cy="325" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="56" cy="335" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="54" cy="334" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="833" cy="62" r="1" fill="#6fa6c3" opacity=".6"/>
+<use xlink:href="#star" fill="#7fdaff" x="1046" y="51"/>
+<circle cx="779" cy="217" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="717" cy="380" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="519" cy="123" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="944" cy="32" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="668" cy="137" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="1144" cy="151" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="431" cy="169" r="1" fill="#6fa6c3" opacity=".5"/>
+<use xlink:href="#star" fill="#7fdaff" x="137" y="47"/>
+<circle cx="699" cy="102" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="625" cy="313" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="1170" cy="194" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="554" cy="333" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="586" cy="149" r="1" fill="#6fa6c3" opacity=".2"/>
+<use xlink:href="#star" fill="#7fdaff" x="323" y="39"/>
+<circle cx="1073" cy="227" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="979" cy="143" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="935" cy="32" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="123" cy="72" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="1138" cy="282" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="718" cy="42" r="1" fill="#6fa6c3" opacity=".3"/>
+<use xlink:href="#star" fill="#7fdaff" x="1101" y="126"/>
+<circle cx="767" cy="276" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="320" cy="352" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="535" cy="33" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="616" cy="333" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="896" cy="333" r="1" fill="#6fa6c3" opacity=".4"/>
+<use xlink:href="#star" fill="#7fdaff" x="500" y="86"/>
+<circle cx="1008" cy="332" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="1030" cy="97" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="321" cy="42" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="583" cy="136" r="1" fill="#6fa6c3" opacity=".6"/>
+<circle cx="663" cy="347" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="662" cy="139" r="1" fill="#6fa6c3" opacity=".2"/>
+<use xlink:href="#star" fill="#7fdaff" x="1148" y="190"/>
+<circle cx="539" cy="189" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="1121" cy="86" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="363" cy="73" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="1088" cy="218" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="729" cy="182" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="318" cy="23" r="1" fill="#6fa6c3" opacity=".3"/>
+<use xlink:href="#star" fill="#7fdaff" x="722" y="124"/>
+<circle cx="381" cy="133" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="519" cy="379" r="1" fill="#6fa6c3" opacity=".2"/>
+<circle cx="703" cy="69" r="1" fill="#6fa6c3" opacity=".3"/>
+<circle cx="621" cy="390" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="436" cy="52" r="1" fill="#6fa6c3" opacity=".4"/>
+<circle cx="1199" cy="242" r="1" fill="#6fa6c3" opacity=".3"/>
+<use xlink:href="#star" fill="#7fdaff" x="890" y="172"/>
+<circle cx="883" cy="66" r="1" fill="#6fa6c3" opacity=".5"/>
+<circle cx="326" cy="47" r="1" fill="#6fa6c3" opacity=".3"/>
+<path fill="url(#edge)" d="M338,294.5l735 70 143 -221v26l-143 221 -735 -70Z"/>
+<path fill="#102037" d="M1073,364.5l143 -221v26l-143 221Z"/>
+<path fill="url(#ground)" d="M481,73.5l735 70 -143 221 -735 -70Z"/><path fill="url(#grid)" stroke="#508ba6" d="M481,73.5l735 70 -143 221 -735 -70Z"/>
+<path fill="#5fddd1" opacity=".11" d="M607,85.5l21 2 -11 17 -21 -2ZM596,102.5l21 2 -11 17 -21 -2ZM722,114.5l21 2 -11 17 -21 -2ZM911,132.5l21 2 -11 17 -21 -2ZM932,134.5l21 2 -11 17 -21 -2ZM1016,142.5l21 2 -11 17 -21 -2ZM606,121.5l21 2 -11 17 -21 -2ZM627,123.5l21 2 -11 17 -21 -2ZM648,125.5l21 2 -11 17 -21 -2ZM690,129.5l21 2 -11 17 -21 -2ZM1110,169.5l21 2 -11 17 -21 -2ZM931,170.5l21 2 -11 17 -21 -2ZM1120,188.5l21 2 -11 17 -21 -2ZM500,147.5l21 2 -11 17 -21 -2ZM563,153.5l21 2 -11 17 -21 -2ZM605,157.5l21 2 -11 17 -21 -2ZM962,191.5l21 2 -11 17 -21 -2ZM1109,205.5l21 2 -11 17 -21 -2ZM657,180.5l21 2 -11 17 -21 -2ZM678,182.5l21 2 -11 17 -21 -2ZM478,181.5l21 2 -11 17 -21 -2ZM499,183.5l21 2 -11 17 -21 -2ZM1108,241.5l21 2 -11 17 -21 -2ZM656,216.5l21 2 -11 17 -21 -2ZM929,242.5l21 2 -11 17 -21 -2ZM1034,252.5l21 2 -11 17 -21 -2ZM1055,254.5l21 2 -11 17 -21 -2ZM414,211.5l21 2 -11 17 -21 -2ZM456,215.5l21 2 -11 17 -21 -2ZM603,229.5l21 2 -11 17 -21 -2ZM645,233.5l21 2 -11 17 -21 -2ZM666,235.5l21 2 -11 17 -21 -2ZM687,237.5l21 2 -11 17 -21 -2ZM750,243.5l21 2 -11 17 -21 -2ZM792,247.5l21 2 -11 17 -21 -2ZM1002,267.5l21 2 -11 17 -21 -2ZM1044,271.5l21 2 -11 17 -21 -2ZM676,254.5l21 2 -11 17 -21 -2ZM697,256.5l21 2 -11 17 -21 -2ZM718,258.5l21 2 -11 17 -21 -2ZM739,260.5l21 2 -11 17 -21 -2ZM802,266.5l21 2 -11 17 -21 -2ZM1001,303.5l21 2 -11 17 -21 -2ZM738,296.5l21 2 -11 17 -21 -2ZM927,314.5l21 2 -11 17 -21 -2ZM990,320.5l21 2 -11 17 -21 -2ZM433,285.5l21 2 -11 17 -21 -2ZM601,301.5l21 2 -11 17 -21 -2ZM622,303.5l21 2 -11 17 -21 -2ZM643,305.5l21 2 -11 17 -21 -2ZM706,311.5l21 2 -11 17 -21 -2ZM937,333.5l21 2 -11 17 -21 -2Z"/>
+<path fill="#1e5c60" stroke="#1e5c60" d="M481,73.5l21 2 -11 17 -21 -2ZM502,75.5l21 2 -11 17 -21 -2ZM523,77.5l21 2 -11 17 -21 -2ZM544,79.5l21 2 -11 17 -21 -2ZM565,81.5l21 2 -11 17 -21 -2ZM586,83.5l21 2 -11 17 -21 -2ZM670,91.5l21 2 -11 17 -21 -2ZM691,93.5l21 2 -11 17 -21 -2ZM712,95.5l21 2 -11 17 -21 -2ZM754,99.5l21 2 -11 17 -21 -2ZM775,101.5l21 2 -11 17 -21 -2ZM796,103.5l21 2 -11 17 -21 -2ZM817,105.5l21 2 -11 17 -21 -2ZM838,107.5l21 2 -11 17 -21 -2ZM859,109.5l21 2 -11 17 -21 -2ZM880,111.5l21 2 -11 17 -21 -2ZM943,117.5l21 2 -11 17 -21 -2ZM964,119.5l21 2 -11 17 -21 -2ZM1048,127.5l21 2 -11 17 -21 -2ZM1069,129.5l21 2 -11 17 -21 -2ZM1090,131.5l21 2 -11 17 -21 -2ZM1111,133.5l21 2 -11 17 -21 -2ZM470,90.5l21 2 -11 17 -21 -2ZM491,92.5l21 2 -11 17 -21 -2ZM512,94.5l21 2 -11 17 -21 -2ZM533,96.5l21 2 -11 17 -21 -2ZM554,98.5l21 2 -11 17 -21 -2ZM575,100.5l21 2 -11 17 -21 -2ZM659,108.5l21 2 -11 17 -21 -2ZM680,110.5l21 2 -11 17 -21 -2ZM701,112.5l21 2 -11 17 -21 -2ZM743,116.5l21 2 -11 17 -21 -2ZM764,118.5l21 2 -11 17 -21 -2ZM785,120.5l21 2 -11 17 -21 -2ZM806,122.5l21 2 -11 17 -21 -2ZM827,124.5l21 2 -11 17 -21 -2ZM848,126.5l21 2 -11 17 -21 -2ZM869,128.5l21 2 -11 17 -21 -2ZM1037,144.5l21 2 -11 17 -21 -2ZM1058,146.5l21 2 -11 17 -21 -2ZM1079,148.5l21 2 -11 17 -21 -2ZM1100,150.5l21 2 -11 17 -21 -2ZM459,107.5l21 2 -11 17 -21 -2ZM480,109.5l21 2 -11 17 -21 -2ZM501,111.5l21 2 -11 17 -21 -2ZM522,113.5l21 2 -11 17 -21 -2ZM669,127.5l21 2 -11 17 -21 -2ZM732,133.5l21 2 -11 17 -21 -2ZM753,135.5l21 2 -11 17 -21 -2ZM774,137.5l21 2 -11 17 -21 -2ZM795,139.5l21 2 -11 17 -21 -2ZM816,141.5l21 2 -11 17 -21 -2ZM837,143.5l21 2 -11 17 -21 -2ZM858,145.5l21 2 -11 17 -21 -2ZM1047,163.5l21 2 -11 17 -21 -2ZM1068,165.5l21 2 -11 17 -21 -2ZM1089,167.5l21 2 -11 17 -21 -2ZM448,124.5l21 2 -11 17 -21 -2ZM469,126.5l21 2 -11 17 -21 -2ZM490,128.5l21 2 -11 17 -21 -2ZM511,130.5l21 2 -11 17 -21 -2ZM721,150.5l21 2 -11 17 -21 -2ZM742,152.5l21 2 -11 17 -21 -2ZM763,154.5l21 2 -11 17 -21 -2ZM784,156.5l21 2 -11 17 -21 -2ZM805,158.5l21 2 -11 17 -21 -2ZM826,160.5l21 2 -11 17 -21 -2ZM847,162.5l21 2 -11 17 -21 -2ZM1036,180.5l21 2 -11 17 -21 -2ZM1057,182.5l21 2 -11 17 -21 -2ZM1078,184.5l21 2 -11 17 -21 -2ZM437,141.5l21 2 -11 17 -21 -2ZM458,143.5l21 2 -11 17 -21 -2ZM710,167.5l21 2 -11 17 -21 -2ZM731,169.5l21 2 -11 17 -21 -2ZM752,171.5l21 2 -11 17 -21 -2ZM773,173.5l21 2 -11 17 -21 -2ZM794,175.5l21 2 -11 17 -21 -2ZM815,177.5l21 2 -11 17 -21 -2ZM836,179.5l21 2 -11 17 -21 -2ZM920,187.5l21 2 -11 17 -21 -2ZM941,189.5l21 2 -11 17 -21 -2ZM1025,197.5l21 2 -11 17 -21 -2ZM1046,199.5l21 2 -11 17 -21 -2ZM1067,201.5l21 2 -11 17 -21 -2ZM720,186.5l21 2 -11 17 -21 -2ZM741,188.5l21 2 -11 17 -21 -2ZM762,190.5l21 2 -11 17 -21 -2ZM888,202.5l21 2 -11 17 -21 -2ZM909,204.5l21 2 -11 17 -21 -2ZM1035,216.5l21 2 -11 17 -21 -2ZM1056,218.5l21 2 -11 17 -21 -2ZM541,187.5l21 2 -11 17 -21 -2ZM562,189.5l21 2 -11 17 -21 -2ZM709,203.5l21 2 -11 17 -21 -2ZM730,205.5l21 2 -11 17 -21 -2ZM751,207.5l21 2 -11 17 -21 -2ZM877,219.5l21 2 -11 17 -21 -2ZM898,221.5l21 2 -11 17 -21 -2ZM509,202.5l21 2 -11 17 -21 -2ZM530,204.5l21 2 -11 17 -21 -2ZM551,206.5l21 2 -11 17 -21 -2ZM572,208.5l21 2 -11 17 -21 -2ZM698,220.5l21 2 -11 17 -21 -2ZM719,222.5l21 2 -11 17 -21 -2ZM740,224.5l21 2 -11 17 -21 -2ZM845,234.5l21 2 -11 17 -21 -2ZM866,236.5l21 2 -11 17 -21 -2ZM887,238.5l21 2 -11 17 -21 -2ZM1097,258.5l21 2 -11 17 -21 -2ZM1118,260.5l21 2 -11 17 -21 -2ZM498,219.5l21 2 -11 17 -21 -2ZM519,221.5l21 2 -11 17 -21 -2ZM540,223.5l21 2 -11 17 -21 -2ZM561,225.5l21 2 -11 17 -21 -2ZM708,239.5l21 2 -11 17 -21 -2ZM729,241.5l21 2 -11 17 -21 -2ZM834,251.5l21 2 -11 17 -21 -2ZM855,253.5l21 2 -11 17 -21 -2ZM876,255.5l21 2 -11 17 -21 -2ZM897,257.5l21 2 -11 17 -21 -2ZM918,259.5l21 2 -11 17 -21 -2ZM939,261.5l21 2 -11 17 -21 -2ZM1086,275.5l21 2 -11 17 -21 -2ZM1107,277.5l21 2 -11 17 -21 -2ZM487,236.5l21 2 -11 17 -21 -2ZM508,238.5l21 2 -11 17 -21 -2ZM529,240.5l21 2 -11 17 -21 -2ZM550,242.5l21 2 -11 17 -21 -2ZM571,244.5l21 2 -11 17 -21 -2ZM592,246.5l21 2 -11 17 -21 -2ZM823,268.5l21 2 -11 17 -21 -2ZM844,270.5l21 2 -11 17 -21 -2ZM865,272.5l21 2 -11 17 -21 -2ZM886,274.5l21 2 -11 17 -21 -2ZM907,276.5l21 2 -11 17 -21 -2ZM928,278.5l21 2 -11 17 -21 -2ZM1054,290.5l21 2 -11 17 -21 -2ZM1075,292.5l21 2 -11 17 -21 -2ZM1096,294.5l21 2 -11 17 -21 -2ZM476,253.5l21 2 -11 17 -21 -2ZM497,255.5l21 2 -11 17 -21 -2ZM518,257.5l21 2 -11 17 -21 -2ZM539,259.5l21 2 -11 17 -21 -2ZM560,261.5l21 2 -11 17 -21 -2ZM581,263.5l21 2 -11 17 -21 -2ZM770,281.5l21 2 -11 17 -21 -2ZM791,283.5l21 2 -11 17 -21 -2ZM812,285.5l21 2 -11 17 -21 -2ZM833,287.5l21 2 -11 17 -21 -2ZM854,289.5l21 2 -11 17 -21 -2ZM875,291.5l21 2 -11 17 -21 -2ZM896,293.5l21 2 -11 17 -21 -2ZM917,295.5l21 2 -11 17 -21 -2ZM1043,307.5l21 2 -11 17 -21 -2ZM1064,309.5l21 2 -11 17 -21 -2ZM1085,311.5l21 2 -11 17 -21 -2ZM360,260.5l21 2 -11 17 -21 -2ZM381,262.5l21 2 -11 17 -21 -2ZM402,264.5l21 2 -11 17 -21 -2ZM423,266.5l21 2 -11 17 -21 -2ZM465,270.5l21 2 -11 17 -21 -2ZM486,272.5l21 2 -11 17 -21 -2ZM507,274.5l21 2 -11 17 -21 -2ZM528,276.5l21 2 -11 17 -21 -2ZM549,278.5l21 2 -11 17 -21 -2ZM570,280.5l21 2 -11 17 -21 -2ZM759,298.5l21 2 -11 17 -21 -2ZM780,300.5l21 2 -11 17 -21 -2ZM801,302.5l21 2 -11 17 -21 -2ZM822,304.5l21 2 -11 17 -21 -2ZM843,306.5l21 2 -11 17 -21 -2ZM864,308.5l21 2 -11 17 -21 -2ZM885,310.5l21 2 -11 17 -21 -2ZM906,312.5l21 2 -11 17 -21 -2ZM1032,324.5l21 2 -11 17 -21 -2ZM1053,326.5l21 2 -11 17 -21 -2ZM1074,328.5l21 2 -11 17 -21 -2ZM349,277.5l21 2 -11 17 -21 -2ZM370,279.5l21 2 -11 17 -21 -2ZM391,281.5l21 2 -11 17 -21 -2ZM412,283.5l21 2 -11 17 -21 -2ZM454,287.5l21 2 -11 17 -21 -2ZM475,289.5l21 2 -11 17 -21 -2ZM496,291.5l21 2 -11 17 -21 -2ZM517,293.5l21 2 -11 17 -21 -2ZM538,295.5l21 2 -11 17 -21 -2ZM559,297.5l21 2 -11 17 -21 -2ZM748,315.5l21 2 -11 17 -21 -2ZM769,317.5l21 2 -11 17 -21 -2ZM790,319.5l21 2 -11 17 -21 -2ZM811,321.5l21 2 -11 17 -21 -2ZM832,323.5l21 2 -11 17 -21 -2ZM853,325.5l21 2 -11 17 -21 -2ZM874,327.5l21 2 -11 17 -21 -2ZM895,329.5l21 2 -11 17 -21 -2ZM1021,341.5l21 2 -11 17 -21 -2ZM1042,343.5l21 2 -11 17 -21 -2ZM1063,345.5l21 2 -11 17 -21 -2Z"/>
+<use xlink:href="#tree" transform="translate(486 84) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(507 86) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(528 88) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(549 90) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(570 92) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(591 94) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(675 102) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(696 104) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(717 106) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(759 110) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(780 112) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(801 114) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(822 116) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(843 118) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(864 120) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(885 122) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(948 128) scale(1)"/>
+<use xlink:href="#tree" transform="translate(969 130) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(1053 138) scale(1)"/>
+<use xlink:href="#rock" transform="translate(1074 140) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1095 142) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(1116 144) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(475 101) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(496 103) scale(1)"/>
+<use xlink:href="#rock" transform="translate(517 105) scale(1)"/>
+<use xlink:href="#rock" transform="translate(538 107) scale(1)"/>
+<use xlink:href="#rock" transform="translate(559 109) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(580 111) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(664 119) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(685 121) scale(1)"/>
+<use xlink:href="#rock" transform="translate(706 123) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(748 127) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(769 129) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(790 131) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(811 133) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(832 135) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(853 137) scale(1)"/>
+<use xlink:href="#tree" transform="translate(874 139) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1042 155) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(1063 157) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(1084 159) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(1105 161) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(464 118) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(485 120) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(506 122) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(527 124) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(674 138) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(737 144) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(758 146) scale(1)"/>
+<use xlink:href="#tree" transform="translate(779 148) scale(1)"/>
+<use xlink:href="#rock" transform="translate(800 150) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(821 152) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(842 154) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(863 156) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1052 174) scale(1)"/>
+<use xlink:href="#rock" transform="translate(1073 176) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1094 178) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(453 135) scale(1)"/>
+<use xlink:href="#tree" transform="translate(474 137) scale(1)"/>
+<use xlink:href="#tree" transform="translate(495 139) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(516 141) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(726 161) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(747 163) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(768 165) scale(1)"/>
+<use xlink:href="#rock" transform="translate(789 167) scale(1)"/>
+<use xlink:href="#rock" transform="translate(810 169) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(831 171) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(852 173) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(1041 191) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1062 193) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(1083 195) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(442 152) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(463 154) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(715 178) scale(1)"/>
+<use xlink:href="#tree" transform="translate(736 180) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(757 182) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(778 184) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(799 186) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(820 188) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(841 190) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(925 198) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(946 200) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(1030 208) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(1051 210) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(1072 212) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(725 197) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(746 199) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(767 201) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(893 213) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(914 215) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(1040 227) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(1061 229) scale(1)"/>
+<use xlink:href="#tree" transform="translate(546 198) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(567 200) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(714 214) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(735 216) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(756 218) scale(1)"/>
+<use xlink:href="#rock" transform="translate(882 230) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(903 232) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(514 213) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(535 215) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(556 217) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(577 219) scale(1)"/>
+<use xlink:href="#rock" transform="translate(703 231) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(724 233) scale(1)"/>
+<use xlink:href="#rock" transform="translate(745 235) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(850 245) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(871 247) scale(1)"/>
+<use xlink:href="#tree" transform="translate(892 249) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1102 269) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(1123 271) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(503 230) scale(1)"/>
+<use xlink:href="#tree" transform="translate(524 232) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(545 234) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(566 236) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(713 250) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(734 252) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(839 262) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(860 264) scale(1)"/>
+<use xlink:href="#rock" transform="translate(881 266) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(902 268) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(923 270) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(944 272) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(1091 286) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(1112 288) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(492 247) scale(0.7)"/>
+<use xlink:href="#rock" transform="translate(513 249) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(534 251) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(555 253) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(576 255) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(597 257) scale(1)"/>
+<use xlink:href="#rock" transform="translate(828 279) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(849 281) scale(1)"/>
+<use xlink:href="#tree" transform="translate(870 283) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(891 285) scale(1)"/>
+<use xlink:href="#tree" transform="translate(912 287) scale(1)"/>
+<use xlink:href="#rock" transform="translate(933 289) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(1059 301) scale(1)"/>
+<use xlink:href="#tree" transform="translate(1080 303) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(1101 305) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(481 264) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(502 266) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(523 268) scale(1)"/>
+<use xlink:href="#rock" transform="translate(544 270) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(565 272) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(586 274) scale(1)"/>
+<use xlink:href="#tree" transform="translate(775 292) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(796 294) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(817 296) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(838 298) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(859 300) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(880 302) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(901 304) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(922 306) scale(1)"/>
+<use xlink:href="#rock" transform="translate(1048 318) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(1069 320) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(1090 322) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(365 271) scale(1)"/>
+<use xlink:href="#tree" transform="translate(386 273) scale(1)"/>
+<use xlink:href="#tree" transform="translate(407 275) scale(1)"/>
+<use xlink:href="#tree" transform="translate(428 277) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(470 281) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(491 283) scale(1)"/>
+<use xlink:href="#tree" transform="translate(512 285) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(533 287) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(554 289) scale(0.6)"/>
+<use xlink:href="#rock" transform="translate(575 291) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(764 309) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(785 311) scale(1)"/>
+<use xlink:href="#rock" transform="translate(806 313) scale(1)"/>
+<use xlink:href="#rock" transform="translate(827 315) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(848 317) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(869 319) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(890 321) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(911 323) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(1037 335) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(1058 337) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(1079 339) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(354 288) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(375 290) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(396 292) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(417 294) scale(1)"/>
+<use xlink:href="#rock" transform="translate(459 298) scale(1)"/>
+<use xlink:href="#rock" transform="translate(480 300) scale(1)"/>
+<use xlink:href="#tree" transform="translate(501 302) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(522 304) scale(1)"/>
+<use xlink:href="#tree" transform="translate(543 306) scale(0.9)"/>
+<use xlink:href="#rock" transform="translate(564 308) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(753 326) scale(1)"/>
+<use xlink:href="#tree" transform="translate(774 328) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(795 330) scale(0.8)"/>
+<use xlink:href="#rock" transform="translate(816 332) scale(0.8)"/>
+<use xlink:href="#tree" transform="translate(837 334) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(858 336) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(879 338) scale(0.7)"/>
+<use xlink:href="#tree" transform="translate(900 340) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(1026 352) scale(0.6)"/>
+<use xlink:href="#tree" transform="translate(1047 354) scale(0.9)"/>
+<use xlink:href="#tree" transform="translate(1068 356) scale(0.7)"/>
+<g stroke-linejoin="round" fill="none"><polyline points="419,221 451,206 483,191 515,176 536,178 557,180 578,182 599,184 620,186 641,188 651,207 661,226 671,245 681,264 702,266 723,268 744,270 776,255 808,240 840,225 872,210 883,193 915,178 936,180 957,182 978,184 988,203 998,222 1008,241 1029,243 1050,245 1071,247 1103,232 1135,217 1146,200" stroke="#8feaff" stroke-width="2.5" stroke-dasharray="4 5"/>
+<polyline points="419,221 557,180 651,207 702,266 744,270 915,178 978,184 1029,243 1071,247 1146,200" stroke="#0a2840" stroke-width="10" opacity=".65"/>
+<polyline points="419,221 557,180 651,207 702,266 744,270 915,178 978,184 1029,243 1071,247 1146,200" stroke="#ffda77" stroke-width="4"/></g>
+<circle cx="419" cy="221" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="557" cy="180" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="651" cy="207" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="702" cy="266" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="744" cy="270" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="915" cy="178" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="978" cy="184" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="1029" cy="243" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="1071" cy="247" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<circle cx="1146" cy="200" r="4.5" fill="#173955" stroke="#fff1b1" stroke-width="3"/>
+<g transform="translate(419 221)"><circle r="15" fill="#ffc756" opacity=".22"/><circle r="9" fill="#fff3ba" stroke="#ffb747" stroke-width="3"/><circle r="4" fill="#b96627"/></g>
+<g transform="translate(1146 200)"><circle r="15" fill="#ffc756" opacity=".22"/><circle r="9" fill="#fff3ba" stroke="#ffb747" stroke-width="3"/><circle r="4" fill="#b96627"/><path d="M0 -6V-48" stroke="#fff2b0" stroke-width="3"/><path fill="#ffbf52" d="M1 -48l28 8 -28 9Z"/></g>
+<g transform="translate(57 147) scale(1.09)" fill="#7FAFFF"><path d="m0 32 26-6 6-26 6 26 26 6-26 6-6 26-6-26z"/><path fill="#fff" d="m0 0 32 24L64 0 40 32l24 32-32-24L0 64l24-32z"/><circle cx="32" cy="32" r="14"/><circle cx="32" cy="32" r="12" fill="#fff"/><circle cx="32" cy="32" r="8"/></g>
+<text fill="#f2f7ff" font-family="Segoe UI, sans-serif" font-weight="700" font-size="94" x="143" y="214" letter-spacing="-5">laiue</text>
+<text fill="#89c5ee" font-family="Consolas, monospace" font-size="19" x="62" y="260" letter-spacing="3.5">MODULAR C17 ENGINE</text>
+</svg>
