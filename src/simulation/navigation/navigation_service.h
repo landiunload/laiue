@@ -7,6 +7,7 @@
 #include "mod/module_api.h"
 #include "navigation/navigation.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define LAIUE_NAVIGATION_SERVICE_NAME "laiue.navigation"
@@ -69,7 +70,14 @@ typedef struct LaiueNavigationServiceV1
     uint8_t (*flowFieldDirection)(const LaiueNavFlowField *field, int64_t x, int64_t y);
     uint32_t (*flowFieldCost)(const LaiueNavFlowField *field, int64_t x, int64_t y);
     uintptr_t reserved[8];
+    /* Optional extension. Check structSize before accessing. */
+    LaiueNavStatus (*gridBuildSightTree)(const LaiueNavGrid *grid, const LaiueNavRect *bounds,
+                                         LaiueNavCell origin, LaiueNavSightNode *nodes,
+                                         uint32_t capacity);
 } LaiueNavigationServiceV1;
+
+#define LAIUE_NAVIGATION_SERVICE_V1_BASE_SIZE                                                      \
+    ((uint32_t)offsetof(LaiueNavigationServiceV1, gridBuildSightTree))
 
 LAIUE_NAVIGATION_API const LaiueNavigationServiceV1 *LaiueNavigationGetStaticServiceV1(void);
 LAIUE_NAVIGATION_API const LaiueModuleApiV1 *LaiueNavigationGetStaticModuleApiV1(void);
