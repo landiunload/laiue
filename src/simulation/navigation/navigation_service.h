@@ -74,6 +74,10 @@ typedef struct LaiueNavigationServiceV1
     LaiueNavStatus (*gridBuildSightTree)(const LaiueNavGrid *grid, const LaiueNavRect *bounds,
                                          LaiueNavCell origin, LaiueNavSightNode *nodes,
                                          uint32_t capacity);
+    void (*gridClearancePath)(const LaiueNavGrid *grid, const LaiueNavRect *bounds,
+                              LaiueNavCell start, LaiueNavCell goal, uint32_t clearance,
+                              LaiueNavPoint256 *points, uint32_t capacity,
+                              LaiueNavPathResult *result);
 } LaiueNavigationServiceV1;
 
 #define LAIUE_NAVIGATION_SERVICE_V1_BASE_SIZE                                                      \

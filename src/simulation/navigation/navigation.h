@@ -319,3 +319,22 @@ LAIUE_NAVIGATION_API LaiueNavStatus LaiueNavGridBuildSightTree(const LaiueNavGri
                                                                LaiueNavCell origin,
                                                                LaiueNavSightNode *nodes,
                                                                uint32_t capacity);
+
+/* Координаты отсчитываются от границы окна bounds. Центр первой клетки
+ * равен (128,128). Зазор в тех же единицах, от 1 до 127 включительно. */
+#define LAIUE_NAV_CLEARANCE_SCALE UINT32_C(256)
+typedef struct LaiueNavPoint256
+{
+    uint32_t x, y;
+} LaiueNavPoint256;
+
+/* Путь центра квадрата с полустороной clearance между центрами клеток.
+ * Стороны параллельны сетке. Касание границы разрешено. Препятствиями
+ * считаются только нулевые клетки. Площадь до LAIUE_NAV_SIGHT_MAXIMUM_AREA.
+ * Результат включает обе конечные точки, cost в единицах LAIUE_NAV_SIGHT_SCALE.
+ * Если буфер мал, count содержит требуемый размер, точки не записываются. */
+LAIUE_NAVIGATION_API void LaiueNavGridClearancePath(const LaiueNavGrid *grid,
+                                                    const LaiueNavRect *bounds, LaiueNavCell start,
+                                                    LaiueNavCell goal, uint32_t clearance,
+                                                    LaiueNavPoint256 *points, uint32_t capacity,
+                                                    LaiueNavPathResult *result);

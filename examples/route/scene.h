@@ -32,6 +32,15 @@ static Point Center(LaiueNavCell cell)
     return Grid((float)cell.x + 0.5f, (float)cell.y + 0.5f);
 }
 
+static Point Waypoint(const Route *route, uint32_t i)
+{
+    if (!route->corners)
+        return Center(route->smooth[i]);
+    const LaiueNavPoint256 point = route->turns[i];
+    return Grid((float)point.x / LAIUE_NAV_CLEARANCE_SCALE,
+                (float)point.y / LAIUE_NAV_CLEARANCE_SCALE);
+}
+
 static bool Pick(Route *route, View view, int32_t sx, int32_t sy)
 {
     const float dx = ((float)sx - view.left) / view.scale - 143.0f;
@@ -51,6 +60,7 @@ typedef struct Mesh
     LaiueGraphicsVertexV2 vertices[MaxVertices];
     uint32_t count, scenery, marker;
     bool full;
+    Point circle[20];
 } Mesh;
 
 /* Generic vertices hold linear RGB. Approximate the sRGB transfer curve
@@ -61,14 +71,17 @@ static uint32_t Linear(uint32_t channel)
     return (uint32_t)(0.5f + 255.0f * v * (0.012523f + v * (0.682171f + 0.305306f * v)));
 }
 
-static LaiueGraphicsVertexV2 Vertex(Point p, float z, uint32_t rgb)
+static uint32_t LinearColour(uint32_t rgb)
 {
-    return (LaiueGraphicsVertexV2){.position = {p.x, p.y, z},
-                                   .colorRGBA = 0xff000000u | Linear(rgb >> 16) |
-                                                (Linear(rgb >> 8) << 8) | (Linear(rgb) << 16)};
+    return 0xff000000u | Linear(rgb >> 16) | (Linear(rgb >> 8) << 8) | (Linear(rgb) << 16);
 }
 
-static void Shade(Mesh *m, Point a, Point b, Point c, uint32_t ca, uint32_t cb, uint32_t cc)
+static LaiueGraphicsVertexV2 Vertex(Point p, float z, uint32_t colour)
+{
+    return (LaiueGraphicsVertexV2){.position = {p.x, p.y, z}, .colorRGBA = colour};
+}
+
+static void Triangle(Mesh *m, Point a, Point b, Point c, uint32_t ca, uint32_t cb, uint32_t cc)
 {
     if (m->count > MaxVertices - 3u)
     {
@@ -82,9 +95,15 @@ static void Shade(Mesh *m, Point a, Point b, Point c, uint32_t ca, uint32_t cb, 
     m->vertices[m->count++] = Vertex(c, z, cc);
 }
 
+static void Shade(Mesh *m, Point a, Point b, Point c, uint32_t ca, uint32_t cb, uint32_t cc)
+{
+    Triangle(m, a, b, c, LinearColour(ca), LinearColour(cb), LinearColour(cc));
+}
+
 static void Face(Mesh *m, Point a, Point b, Point c, uint32_t colour)
 {
-    Shade(m, a, b, c, colour, colour, colour);
+    const uint32_t linear = LinearColour(colour);
+    Triangle(m, a, b, c, linear, linear, linear);
 }
 
 static Point Shift(Point a, float dx, float dy)
@@ -117,10 +136,9 @@ static void Line(Mesh *m, Point a, Point b, float width, uint32_t colour)
 static void Disc(Mesh *m, Point p, float radius, uint32_t colour)
 {
     Point a = Shift(p, radius, 0);
-    for (int i = 1; i <= 20; ++i)
+    for (unsigned i = 0u; i < 20u; ++i)
     {
-        const float angle = (float)i * 0.31415927f;
-        const Point b = Shift(p, radius * ScalarCos(angle), radius * ScalarSin(angle));
+        const Point b = Shift(p, radius * m->circle[i].x, radius * m->circle[i].y);
         Face(m, p, a, b, colour);
         a = b;
     }
@@ -207,17 +225,17 @@ static void Path(Mesh *m, const Route *route)
     {
         const Point a = Center(route->path[i - 1]), b = Center(route->path[i]);
         const float length = Distance(a, b);
-        for (float t = 0; t < length; t += 8.0f)
-            Line(m, Between(a, b, t / length),
-                 Between(a, b, ScalarClamp((t + 4.0f) / length, 0, 1)), 2.5f, 0x8feaff);
+        for (uint32_t t = 0u; (float)t < length; t += 8u)
+            Line(m, Between(a, b, (float)t / length),
+                 Between(a, b, ScalarClamp((float)(t + 4u) / length, 0, 1)), 2.5f, 0x8feaff);
     }
     for (unsigned pass = 0; pass < 2; pass++)
         for (uint32_t i = 1; i < route->smoothCount; i++)
-            Line(m, Center(route->smooth[i - 1]), Center(route->smooth[i]), pass ? 4.0f : 9.0f,
+            Line(m, Waypoint(route, i - 1), Waypoint(route, i), pass ? 4.0f : 9.0f,
                  pass ? 0xffda77 : 0x12354b);
     for (uint32_t i = 1; i + 1 < route->smoothCount; i++)
     {
-        const Point p = Center(route->smooth[i]);
+        const Point p = Waypoint(route, i);
         Disc(m, p, 6, 0xffefb4);
         Disc(m, p, 3, 0x173955);
     }
@@ -236,6 +254,11 @@ static void Path(Mesh *m, const Route *route)
 
 static void Scenery(Mesh *m)
 {
+    for (unsigned i = 0u; i < 20u; ++i)
+    {
+        const float angle = (float)(i + 1u) * 0.31415927f;
+        m->circle[i] = (Point){ScalarCos(angle), ScalarSin(angle)};
+    }
     Sky(m);
     Island(m);
     for (int y = 0; y < RouteHeight; y++)
@@ -268,9 +291,10 @@ static bool Compose(Mesh *m, const Route *route)
 
 static Point Traveller(const Route *route, float distance, bool *moving)
 {
+    Point a = Waypoint(route, 0u);
     for (uint32_t i = 1; i < route->smoothCount; i++)
     {
-        const Point a = Center(route->smooth[i - 1]), b = Center(route->smooth[i]);
+        const Point b = Waypoint(route, i);
         const float length = Distance(a, b);
         if (distance < length)
         {
@@ -278,6 +302,7 @@ static Point Traveller(const Route *route, float distance, bool *moving)
             return Between(a, b, distance / length);
         }
         distance -= length;
+        a = b;
     }
     *moving = false;
     return Center(route->goal);

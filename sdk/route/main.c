@@ -27,6 +27,11 @@ static void PrintRoute(const Route *route)
 static int PrintShortest(Route *route)
 {
 #if defined(LAIUE_NAV_SIGHT_SCALE)
+    if (!RouteSupportsSight(route))
+    {
+        fputs("This navigation module lacks sight trees.\n", stderr);
+        return 125;
+    }
     LaiueNavSightNode nodes[RouteCells];
     if (!RouteBuildSight(route, nodes) || !RouteShortest(route, nodes))
     {
@@ -46,12 +51,41 @@ static int PrintShortest(Route *route)
 #endif
 }
 
+static int PrintCorners(Route *route)
+{
+#if defined(LAIUE_NAV_CLEARANCE_SCALE)
+    if (!RouteSupportsCorners(route))
+    {
+        fputs("This navigation module lacks clearance paths.\n", stderr);
+        return 125;
+    }
+    if (!RouteCorners(route))
+    {
+        fputs("Could not find a route with this clearance.\n", stderr);
+        return 1;
+    }
+    const double scale = LAIUE_NAV_CLEARANCE_SCALE;
+    printf("Corners  %.2f cells  ->  %" PRIu32 " waypoints\n",
+           (double)route->cornerCost / LAIUE_NAV_SIGHT_SCALE, route->smoothCount);
+    /* Match --shortest, where (0,0) is the centre of the first cell. */
+    for (uint32_t i = 0; i < route->smoothCount; ++i)
+        printf("(%.10g,%.10g)%c", route->turns[i].x / scale - 0.5, route->turns[i].y / scale - 0.5,
+               i + 1u == route->smoothCount ? '\n' : ' ');
+    return 0;
+#else
+    (void)route;
+    fputs("This SDK lacks clearance paths.\n", stderr);
+    return 125;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     const bool shortest = argc == 2 && strcmp(argv[1], "--shortest") == 0;
-    if (argc != 1 && !shortest)
+    const bool corners = argc == 2 && strcmp(argv[1], "--corners") == 0;
+    if (argc != 1 && !shortest && !corners)
     {
-        fputs("Usage: find_route [--shortest]\n", stderr);
+        fputs("Usage: find_route [--shortest | --corners]\n", stderr);
         return 1;
     }
     LaiueModuleHost *host = NULL;
@@ -75,6 +109,8 @@ int main(int argc, char **argv)
     }
     else if (shortest)
         result = PrintShortest(&route);
+    else if (corners)
+        result = PrintCorners(&route);
     else
         PrintRoute(&route);
     RouteClose(&route);

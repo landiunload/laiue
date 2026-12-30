@@ -235,10 +235,37 @@ static void CheckSightAllocation(void)
     Expect(liveAllocations == 0u, "sight workspace leaked");
 }
 
+static void CheckCornerAllocation(void)
+{
+    const LaiueNavRect window = {0, 0, 20u, 20u};
+    const LaiueNavGridDesc desc = {sizeof(desc), 1u};
+    LaiueNavGrid *grid = NULL;
+    const LaiueNavCell from = {0, 0}, to = {19, 19};
+    LaiueNavPoint256 points[64] = {{13u, 19u}};
+    LaiueNavPathResult result = {.structSize = sizeof(result)};
+    Expect(LaiueNavGridCreate(&desc, &grid) == LAIUE_NAV_OK, "create clearance grid");
+    for (int32_t y = 1; y < 19; y += 3)
+        for (int32_t x = 1; x < 19; x += 3)
+            Expect(LaiueNavGridSetCell(grid, x, y, 0u) == LAIUE_NAV_OK, "isolated walls");
+    failAllocateCall = allocateCalls + 1u;
+    LaiueNavGridClearancePath(grid, &window, from, to, 32u, points, 64u, &result);
+    Expect(result.status == LAIUE_NAV_OUT_OF_MEMORY && result.pathStatus == LAIUE_NAV_PATH_ERROR &&
+               result.count == 0u && points[0].x == 13u && points[0].y == 19u,
+           "failed clearance path published output");
+    failAllocateCall = 0u;
+    LaiueNavGridClearancePath(grid, &window, from, to, 32u, points, 64u, &result);
+    Expect(result.status == LAIUE_NAV_OK && result.pathStatus == LAIUE_NAV_PATH_FOUND &&
+               result.count > 2u,
+           "retry clearance search");
+    LaiueNavGridDestroy(grid);
+    Expect(liveAllocations == 0u, "clearance workspace leaked");
+}
+
 LAIUE_TEST_ENTRY(NavigationFailureTestEntryPoint)
 {
     CheckGraphAllocation();
     CheckSightAllocation();
+    CheckCornerAllocation();
     /* Частичные чанки со всех сторон, целые (1, 1) и (2, 1) внутри. */
     const LaiueNavRect fill = {10, 10, 192u, 128u};
     const uint8_t cost = 9u;

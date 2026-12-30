@@ -12,3 +12,7 @@ set_tests_properties(route.map PROPERTIES PASS_REGULAR_EXPRESSION "35 cells  -> 
 add_test(NAME route.shortest COMMAND find_route --shortest)
 set_tests_properties(route.shortest PROPERTIES SKIP_RETURN_CODE 125
     PASS_REGULAR_EXPRESSION "Shortest  38[.]30 cells  ->  11 waypoints")
+
+add_test(NAME route.corners COMMAND find_route --corners)
+set_tests_properties(route.corners PROPERTIES SKIP_RETURN_CODE 125
+    PASS_REGULAR_EXPRESSION "Corners  38[.]08 cells  ->  10 waypoints")
