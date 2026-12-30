@@ -618,20 +618,24 @@ static bool ReadCellInstances(LaiueMeshWorldRendererV1 *renderer, const LaiueMes
 {
     const LaiueMeshWorldServiceV1 *world = renderer->worldService;
     uint32_t count = 0u;
-    if (world->cellInstances(renderer->world, coord, NULL, 0u, &count) == 0u || count == UINT32_MAX)
+    /* A short listing reports the full count. Only repeat the query when
+     * the existing scratch storage could not hold every instance. */
+    if (world->cellInstances(renderer->world, coord, renderer->instances,
+                             renderer->instanceCapacity, &count) == 0u ||
+        count == UINT32_MAX)
         return false;
+    if (count <= renderer->instanceCapacity)
+    {
+        *outCount = count;
+        return true;
+    }
     LaiueMeshInstanceInfoV1 *instances = (LaiueMeshInstanceInfoV1 *)GrowArray(
         renderer->instances, &renderer->instanceCapacity, count, sizeof(*instances));
-    if (count != 0u && instances == NULL)
+    if (instances == NULL)
         return false;
     renderer->instances = instances;
-    uint32_t listed = 0u;
-    if (count != 0u &&
-        (world->cellInstances(renderer->world, coord, instances, count, &listed) == 0u ||
-         listed > count))
-        return false;
-    *outCount = listed;
-    return true;
+    return world->cellInstances(renderer->world, coord, instances, count, outCount) != 0u &&
+           *outCount <= count;
 }
 
 /* One ordinary item per material already describes this cell. Sharing several
@@ -669,10 +673,18 @@ static bool SharedCellInstance(const LaiueMeshWorldRendererV1 *renderer, uint32_
     return true;
 }
 
-static bool ProbeCell(LaiueMeshWorldRendererV1 *renderer, RenderCell *cell, bool *outChanged)
+static uint64_t QueryRevision(const LaiueMeshWorldRendererV1 *renderer, const RenderCell *cell,
+                              uint64_t observed)
+{
+    return observed != 0u ? observed
+                          : renderer->worldService->cellRevision(renderer->world, &cell->coord);
+}
+
+static bool ProbeCell(LaiueMeshWorldRendererV1 *renderer, RenderCell *cell, uint64_t observed,
+                      bool *outChanged)
 {
     const LaiueMeshWorldServiceV1 *world = renderer->worldService;
-    const uint64_t revision = world->cellRevision(renderer->world, &cell->coord);
+    const uint64_t revision = QueryRevision(renderer, cell, observed);
     if (cell->censusGeneration == renderer->generation && cell->censusRevision == revision)
         return true;
     uint32_t count = 0u;
@@ -683,11 +695,15 @@ static bool ProbeCell(LaiueMeshWorldRendererV1 *renderer, RenderCell *cell, bool
     const bool eligible = SharedCellInstance(renderer, count, &instance, &model);
     if (world->cellRevision(renderer->world, &cell->coord) != revision)
         return false;
+    /* A transform change can require a rebuild without changing which
+     * models qualify for sharing across the entire query. */
+    const uint32_t modelId = eligible ? renderer->models[model].model : 0u;
+    if (cell->censusEligible != eligible || cell->censusModel != modelId)
+        *outChanged = true;
     cell->censusRevision = revision;
     cell->censusGeneration = renderer->generation;
     cell->censusEligible = eligible;
-    cell->censusModel = eligible ? renderer->models[model].model : 0u;
-    *outChanged = true;
+    cell->censusModel = modelId;
     return true;
 }
 
@@ -1256,6 +1272,7 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
      * only when rebuilding or evicting cells, so a fully resident set can
      * keep its storage until a coordinate, revision or generation changes. */
     uint32_t clean = 0u;
+    uint64_t changedRevision = 0u;
     if (count == renderer->cellCount && renderer->stats.pending == 0u &&
         renderer->stats.overBudget == 0u)
     {
@@ -1266,9 +1283,16 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
                 cell->builtShared != cell->sharedDesired ||
                 !CellEqual(&cell->coord, &renderer->query[clean]) ||
                 (renderer->sharedGeometry && (cell->censusGeneration != cell->generation ||
-                                              cell->censusRevision != cell->revision)) ||
-                cell->revision != world->cellRevision(renderer->world, &cell->coord))
+                                              cell->censusRevision != cell->revision)))
                 break;
+            const uint64_t revision = world->cellRevision(renderer->world, &cell->coord);
+            if (cell->revision != revision)
+            {
+                /* Reuse this lookup for planning. Probes and builds still
+                 * validate the world independently when reading instances. */
+                changedRevision = revision;
+                break;
+            }
         }
         if (clean == count)
         {
@@ -1321,7 +1345,8 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
             next[i].coord = renderer->query[i];
             cellsChanged = replan = true;
         }
-        if (renderer->sharedGeometry && !ProbeCell(renderer, &next[i], &replan))
+        if (renderer->sharedGeometry &&
+            !ProbeCell(renderer, &next[i], i == clean ? changedRevision : 0u, &replan))
         {
             PlatformFree(next);
             return 0u;
@@ -1386,9 +1411,10 @@ static uint32_t RendererUpdate(LaiueMeshWorldRendererV1 *renderer,
         if (cell->built != 0u && cell->generation == renderer->generation &&
             cell->builtShared == cell->sharedDesired &&
             (i < clean ||
-             cell->revision == (renderer->sharedGeometry
-                                    ? cell->censusRevision
-                                    : world->cellRevision(renderer->world, &cell->coord))))
+             cell->revision ==
+                 (renderer->sharedGeometry
+                      ? cell->censusRevision
+                      : QueryRevision(renderer, cell, i == clean ? changedRevision : 0u))))
             continue;
         candidates[candidateCount].cell = i;
         candidates[candidateCount].distanceSquared = distanceSquared;

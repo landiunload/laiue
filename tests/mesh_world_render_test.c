@@ -337,10 +337,16 @@ static void TestGeometryAndLifecycle(void)
     Draws(renderer, &camera, NULL, items, 4u);
     const LaiueGraphicsHandle old = items[0].vertexBuffer;
     const uint32_t live = device.live;
+    const uint32_t beforeEdit = cellRevisionQueries;
+    const uint32_t beforeListing = cellInstanceQueries;
     device.failUpload = 1u;
     Expect(renderApi->update(renderer, &camera, 40.0f, 0u, &pending) == 0u && pending != 0u &&
                device.live == live,
            "failed upload cleans temporary buffers");
+    Expect(cellRevisionQueries == beforeEdit + 3u,
+           "one revision per cell plus the rebuild validation for the changed cell");
+    Expect(cellInstanceQueries == beforeListing + 1u,
+           "a changed cell fitting existing storage needs one instance listing");
     Expect(Draws(renderer, &camera, NULL, items, 4u) == 2u && items[0].vertexBuffer == old,
            "failed rebuild preserves old geometry");
     device.failUpload = 0u;
