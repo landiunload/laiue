@@ -838,6 +838,87 @@ static void TestFrameStateAndScale(UiContext* ui)
           "released frame clears capture");
 }
 
+static void TestSegmentedSelectionOrder(UiContext* ui)
+{
+    const wchar_t* labels[] = {L"", L""};
+    const uint32_t id = 100u;
+    ui->scale = 1.0f;
+    ui->activeId = 0u;
+    ui->animationCount = 0u;
+    ui->clipEnabled = false;
+    ui->deltaSeconds = 1.0f;
+    int32_t selected = 0;
+    ui->mouseX = -1.0f;
+    ui->mouseY = 10.0f;
+    ui->mousePressed = false;
+    ui->quadCount = 0u;
+    CHECK(!UiSegmented(ui, id, 0, 0, 100, 30, labels, 2, &selected) &&
+          selected == 0 && ui->quadCount == 2u,
+          "initial segmented selection is drawn once");
+
+    for (int32_t target = 1; target >= 0; --target)
+    {
+        ui->mouseX = target == 0 ? 25.0f : 75.0f;
+        ui->mousePressed = true;
+        ui->quadCount = 0u;
+        CHECK(UiSegmented(ui, id, 0, 0, 100, 30, labels, 2, &selected) &&
+              selected == target && ui->quadCount == 2u,
+              "both directions resolve selection before drawing");
+        for (uint32_t i = 0; i < ui->animationCount; ++i)
+        {
+            if (ui->animations[i].id == id ||
+                ui->animations[i].id == id + 1u)
+                CHECK(ui->animations[i].value ==
+                          (ui->animations[i].id == id + (uint32_t)target ? 1.0f : 0.0f),
+                      "old and new selection advance in the same frame");
+        }
+    }
+}
+
+static void TestSegmentedSeam(UiContext* ui)
+{
+    const wchar_t* labels[] = {L"", L"", L"", L"", L"", L""};
+    const uint32_t id = 200u;
+    ui->scale = 1.0f;
+    ui->activeId = 0u;
+    ui->clipEnabled = false;
+    ui->deltaSeconds = 1.0f;
+    ui->mouseY = 10.0f;
+    for (int32_t previous = 2; previous <= 3; ++previous)
+    {
+        int32_t selected = previous;
+        ui->animationCount = 0u;
+        ui->mouseX = -1.0f;
+        ui->mousePressed = false;
+        ui->quadCount = 0u;
+        CHECK(!UiSegmented(ui, id, 0, 0, 100, 30, labels, 6, &selected) &&
+              selected == previous, "initial six-tab selection is preserved");
+
+        // For six segments the adjacent binary32 bounds may overlap at x=50.
+        // The last matching segment keeps priority, but a transient earlier
+        // match must not report a change when the final selection is unchanged.
+        ui->mouseX = 50.0f;
+        ui->mousePressed = true;
+        ui->quadCount = 0u;
+        CHECK(UiSegmented(ui, id, 0, 0, 100, 30, labels, 6, &selected) ==
+                  (previous != 3) && selected == 3,
+              "seam click reports only the final selection change");
+
+        ui->mouseX = 10.0f;
+        ui->activeId = 1u;
+        ui->quadCount = 0u;
+        CHECK(!UiSegmented(ui, id, 0, 0, 100, 30, labels, 6, &selected) &&
+              selected == 3, "another active widget blocks segment selection");
+        ui->activeId = 0u;
+        UiSetClip(ui, 0, 0, 5, 5);
+        ui->quadCount = 0u;
+        CHECK(!UiSegmented(ui, id, 0, 0, 100, 30, labels, 6, &selected) &&
+              selected == 3, "clip blocks segment selection at an excluded point");
+        UiClearClip(ui);
+    }
+    ui->mousePressed = false;
+}
+
 LAIUE_TEST_ENTRY(UiTestEntryPoint)
 {
     UiContext* ui = (UiContext*)PlatformAllocate(sizeof(UiContext), true);
@@ -866,6 +947,8 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestClippedImagesAndInteraction(ui);
     TestSliderFullRange(ui);
     TestFrameStateAndScale(ui);
+    TestSegmentedSelectionOrder(ui);
+    TestSegmentedSeam(ui);
 
     WriteText("checks=");
     WriteUnsigned(gChecks);
