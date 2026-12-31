@@ -1,6 +1,7 @@
 #include "scene/math.h"
 #include "math/scalar.h"
 
+#include <float.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -98,13 +99,6 @@ static float Dot3(const float a[3], const float b[3])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-static void Cross3(const float a[3], const float b[3], float out[3])
-{
-    out[0] = a[1] * b[2] - a[2] * b[1];
-    out[1] = a[2] * b[0] - a[0] * b[2];
-    out[2] = a[0] * b[1] - a[1] * b[0];
-}
-
 static bool Normalize3(float vector[3])
 {
     const float length = ScalarSqrt(Dot3(vector, vector));
@@ -121,32 +115,86 @@ static bool Normalize3(float vector[3])
 bool Matrix4LookAt(const float eye[3], const float target[3], const float up[3], float out[16])
 {
     Matrix4Identity(out);
-    float forward[3] = {target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]};
-    float right[3];
-    float trueUp[3];
-    if (!Normalize3(forward))
-    {
+    if (eye[0] == target[0] && eye[1] == target[1] && eye[2] == target[2])
         return false;
-    }
-    // Тот же базис, что у CameraGetViewMatrix: right = forward x up,
-    // верх кадра = right x forward.
-    Cross3(forward, up, right);
-    if (!Normalize3(right))
+    /* Common local Z-up camera: an axis-aligned cross product needs no
+     * subtractive cancellation. Keep the general widened path for extreme
+     * coordinates, near-parallel directions and non-unit up vectors. */
+    if (up[0] == 0.0f && up[1] == 0.0f && up[2] == 1.0f)
     {
-        return false;
+        const double ex = eye[0], ey = eye[1], ez = eye[2];
+        const double dx = (double)target[0] - ex;
+        const double dy = (double)target[1] - ey;
+        const double dz = (double)target[2] - ez;
+        const double horizontalSquared = dx * dx + dy * dy;
+        const double lengthSquared = horizontalSquared + dz * dz;
+        const double eyeSquared = ex * ex + ey * ey + ez * ez;
+        if (eyeSquared <= 0x1p40 && lengthSquared <= 0x1p40 &&
+            lengthSquared >= 1e-12 && horizontalSquared > lengthSquared * 1e-8)
+        {
+            const double invLength = 1.0 / ScalarSqrtDouble(lengthSquared);
+            const double invHorizontal = 1.0 / ScalarSqrtDouble(horizontalSquared);
+            const double rx = dy * invHorizontal, ry = -dx * invHorizontal;
+            const double fx = dx * invLength, fy = dy * invLength, fz = dz * invLength;
+            const double ux = ry * fz, uy = -rx * fz, uz = rx * fy - ry * fx;
+            out[0] = (float)rx; out[1] = (float)ux; out[2] = (float)fx;
+            out[4] = (float)ry; out[5] = (float)uy; out[6] = (float)fy;
+            out[8] = 0.0f; out[9] = (float)uz; out[10] = (float)fz;
+            out[12] = (float)-(rx * ex + ry * ey);
+            out[13] = (float)-(ux * ex + uy * ey + uz * ez);
+            out[14] = (float)-(fx * ex + fy * ey + fz * ez);
+            return true;
+        }
     }
-    Cross3(right, forward, trueUp);
+    /* Form the cross product before normalization. Widening avoids squared
+     * length overflow and cancellation from independently rounded axes. */
+    double forward[3];
     for (int32_t axis = 0; axis < 3; ++axis)
     {
-        out[axis * 4 + 0] = right[axis];
-        out[axis * 4 + 1] = trueUp[axis];
-        out[axis * 4 + 2] = forward[axis];
-        out[axis * 4 + 3] = 0.0f;
+        if (!(eye[axis] >= -FLT_MAX && eye[axis] <= FLT_MAX &&
+              target[axis] >= -FLT_MAX && target[axis] <= FLT_MAX &&
+              up[axis] >= -FLT_MAX && up[axis] <= FLT_MAX))
+            return false;
+        forward[axis] = (double)target[axis] - (double)eye[axis];
     }
-    out[12] = -Dot3(right, eye);
-    out[13] = -Dot3(trueUp, eye);
-    out[14] = -Dot3(forward, eye);
-    out[15] = 1.0f;
+    const double forwardLength = ScalarSqrtDouble(forward[0] * forward[0] +
+        forward[1] * forward[1] + forward[2] * forward[2]);
+    if (!(forwardLength > (double)1e-20f))
+        return false;
+    double right[3] = {
+        forward[1] * up[2] - forward[2] * up[1],
+        forward[2] * up[0] - forward[0] * up[2],
+        forward[0] * up[1] - forward[1] * up[0]
+    };
+    const double rightLength = ScalarSqrtDouble(right[0] * right[0] +
+        right[1] * right[1] + right[2] * right[2]);
+    if (!(rightLength > (double)1e-20f * forwardLength))
+        return false;
+    for (int32_t axis = 0; axis < 3; ++axis)
+    {
+        forward[axis] /= forwardLength;
+        right[axis] /= rightLength;
+    }
+    const double trueUp[3] = {
+        right[1] * forward[2] - right[2] * forward[1],
+        right[2] * forward[0] - right[0] * forward[2],
+        right[0] * forward[1] - right[1] * forward[0]
+    };
+    const double offset[3] = {
+        -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]),
+        -(trueUp[0] * eye[0] + trueUp[1] * eye[1] + trueUp[2] * eye[2]),
+        -(forward[0] * eye[0] + forward[1] * eye[1] + forward[2] * eye[2])
+    };
+    for (int32_t axis = 0; axis < 3; ++axis)
+        if (!(offset[axis] >= -FLT_MAX && offset[axis] <= FLT_MAX))
+            return false;
+    for (int32_t axis = 0; axis < 3; ++axis)
+    {
+        out[axis * 4 + 0] = (float)right[axis];
+        out[axis * 4 + 1] = (float)trueUp[axis];
+        out[axis * 4 + 2] = (float)forward[axis];
+        out[12 + axis] = (float)offset[axis];
+    }
     return true;
 }
 
