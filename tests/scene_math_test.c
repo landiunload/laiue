@@ -386,6 +386,26 @@ static void TestViewRay(void)
         }
 }
 
+static void TestViewRayLargeDirection(void)
+{
+    const float inverse[16] = {1,0,0,0, 0,1,0,0, 0,0,0x1p80f,0, 0,0,0,1};
+    float origin[3], direction[3];
+    Expect(ViewRayFromInverse(inverse, 0, 0, origin, direction),
+           "large finite inverse ray builds");
+    Expect(Near(origin[0], 0) && Near(origin[1], 0) && Near(origin[2], 0) &&
+           Near(direction[0], 0) && Near(direction[1], 0) && Near(direction[2], 1),
+           "large finite inverse ray has unit direction");
+
+    const float diagonal[16] = {
+        1,0,0,0, 0,1,0,0, 0x1p125f,-0x1p125f,0x1p125f,0, 0,0,0,1};
+    Expect(ViewRayFromInverse(diagonal, 0, 0, origin, direction),
+           "large diagonal finite inverse ray builds");
+    Expect(Near(direction[0], 0.577350269f) &&
+           Near(direction[1], -0.577350269f) &&
+           Near(direction[2], 0.577350269f),
+           "large diagonal inverse ray has normalized direction");
+}
+
 /* Independent homogeneous clip outcodes: a conservative AABB rejection is
  * valid only if all eight corners lie outside the same clip plane. */
 static bool FrustumCornerOracle(const float matrix[16], const float minimum[3],
@@ -508,6 +528,7 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
     TestInvert();
     TestInvertRowPermutations();
     TestViewRay();
+    TestViewRayLargeDirection();
     TestFrustumCornerOracle();
     TestOrthographicRayOracle();
     LAIUE_TEST_SUCCESS();

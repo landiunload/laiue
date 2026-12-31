@@ -133,7 +133,22 @@ static float Dot3(const float a[3], const float b[3])
 
 static bool Normalize3(float vector[3])
 {
-    const float length = ScalarSqrt(Dot3(vector, vector));
+    const float lengthSquared = Dot3(vector, vector);
+    /* A finite binary32 direction can have an overflowing squared
+     * length. Keep ordinary directions on the existing path and widen
+     * large magnitudes before taking their norm. */
+    if (lengthSquared > 0x1p120f)
+    {
+        const double x = vector[0], y = vector[1], z = vector[2];
+        const double length = ScalarSqrtDouble(x * x + y * y + z * z);
+        if (!(length > 1e-20 && length <= 0x1p130))
+            return false;
+        vector[0] = (float)(x / length);
+        vector[1] = (float)(y / length);
+        vector[2] = (float)(z / length);
+        return true;
+    }
+    const float length = ScalarSqrt(lengthSquared);
     if (!(length > 1e-20f))
     {
         return false;
