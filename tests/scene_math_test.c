@@ -60,6 +60,31 @@ static void TestPerspective(void)
            "degenerate planes and aspect are rejected");
 }
 
+static void TestWidePerspective(void)
+{
+    /* Adjacent binary32 FOV values just below the accepted upper limit.
+     * Independent cotangent reference values, rounded to binary32. */
+    const uint32_t bits[] = {
+        0x40490fcfu, 0x40490fceu, 0x40490fcdu, 0x40490fccu, 0x40490fcbu};
+    const float expected[] = {
+        1.3868000846084014e-6f, 1.5060093741594323e-6f,
+        1.625218663710506e-6f, 1.7444279532616259e-6f,
+        1.8636372428127953e-6f};
+    float out[16];
+    for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i)
+    {
+        float fov;
+        memcpy(&fov, &bits[i], sizeof(fov));
+        Expect(Matrix4Perspective(fov, 2.0f, 0.5f, 100.0f, out),
+               "wide perspective builds");
+        const float delta = out[5] - expected[i];
+        const float tolerance = 2e-6f * expected[i];
+        Expect(delta > -tolerance && delta < tolerance &&
+               out[0] == out[5] * 0.5f,
+               "wide perspective preserves cotangent relative accuracy");
+    }
+}
+
 static void TestLookAt(void)
 {
     const float up[3] = {0.0f, 0.0f, 1.0f};
@@ -428,6 +453,7 @@ static void TestOrthographicRayOracle(void)
 LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
+    TestWidePerspective();
     TestLookAt();
     TestLookAtScaledUp();
     TestLookAtGuardBoundaries();

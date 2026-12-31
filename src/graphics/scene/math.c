@@ -83,7 +83,12 @@ bool Matrix4Perspective(float verticalFovRadians, float aspectRatio, float nearP
     {
         return false;
     }
-    const float yScale = 1.0f / ScalarTan(verticalFovRadians * 0.5f);
+    /* Near a half-turn, cot(FOV/2) is small. Evaluate the complementary
+     * angle before narrowing, rather than subtracting nearly equal terms
+     * in ScalarCos close to pi/2. Keep the existing ordinary-FOV path. */
+    const float yScale = verticalFovRadians > 2.0f
+        ? ScalarTan((float)((3.14159265358979323846 - (double)verticalFovRadians) * 0.5))
+        : 1.0f / ScalarTan(verticalFovRadians * 0.5f);
     const float depth = farPlane / (farPlane - nearPlane);
     out[0] = yScale / aspectRatio;
     out[5] = yScale;
