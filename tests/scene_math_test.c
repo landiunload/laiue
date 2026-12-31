@@ -60,6 +60,19 @@ static void TestPerspective(void)
            "degenerate planes and aspect are rejected");
 }
 
+static void WriteFloatBits(const char* label, float value)
+{
+    static const char digits[] = "0123456789abcdef";
+    uint32_t bits;
+    char text[11] = "0x00000000";
+    memcpy(&bits, &value, sizeof(bits));
+    for (unsigned i = 0; i < 8; ++i)
+        text[2 + i] = digits[(bits >> (28u - 4u * i)) & 15u];
+    LaiueTestRuntimeWrite(label);
+    LaiueTestRuntimeWrite(text);
+    LaiueTestRuntimeWrite(" ");
+}
+
 static void TestWidePerspective(void)
 {
     /* Adjacent binary32 FOV values just below the accepted upper limit.
@@ -79,9 +92,21 @@ static void TestWidePerspective(void)
                "wide perspective builds");
         const float delta = out[5] - expected[i];
         const float tolerance = 2e-6f * expected[i];
-        Expect(delta > -tolerance && delta < tolerance &&
-               out[0] == out[5] * 0.5f,
-               "wide perspective preserves cotangent relative accuracy");
+        const bool yAccurate = delta > -tolerance && delta < tolerance;
+        const bool aspectAccurate = out[0] == out[5] * 0.5f;
+        if (!yAccurate || !aspectAccurate)
+        {
+            WriteFloatBits("FOV=", fov);
+            WriteFloatBits("X=", out[0]);
+            WriteFloatBits("Y=", out[5]);
+            WriteFloatBits("expectedY=", expected[i]);
+            WriteFloatBits("expectedXFromY=", out[5] * 0.5f);
+            WriteFloatBits("relativeYError=", delta / expected[i]);
+            LaiueTestRuntimeWrite(yAccurate ? "Y_OK " : "Y_FAIL ");
+            LaiueTestRuntimeWrite(aspectAccurate ? "ASPECT_OK\n" : "ASPECT_FAIL\n");
+        }
+        Expect(yAccurate, "wide perspective preserves cotangent relative accuracy");
+        Expect(aspectAccurate, "wide perspective preserves aspect scale");
     }
 }
 
