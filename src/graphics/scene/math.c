@@ -74,6 +74,21 @@ static void Matrix4Identity(float out[16])
     }
 }
 
+/* A projection's horizontal scale must be derived from its stored
+ * vertical scale, including exact power-of-two aspect ratios. Keep the
+ * wide-angle divide out of the Windows fast-FP reciprocal path. */
+#if defined(_MSC_VER)
+#pragma float_control(precise, on, push)
+__declspec(noinline)
+#endif
+static float WidePerspectiveAspectScale(float verticalScale, float aspectRatio)
+{
+    return (float)((double)verticalScale / (double)aspectRatio);
+}
+#if defined(_MSC_VER)
+#pragma float_control(pop)
+#endif
+
 bool Matrix4Perspective(float verticalFovRadians, float aspectRatio, float nearPlane,
                         float farPlane, float out[16])
 {
@@ -94,7 +109,7 @@ bool Matrix4Perspective(float verticalFovRadians, float aspectRatio, float nearP
         const volatile float roundedY = ScalarTan(
             (float)((3.14159265358979323846 - (double)verticalFovRadians) * 0.5));
         const float yScale = roundedY;
-        out[0] = (float)((double)yScale / (double)aspectRatio);
+        out[0] = WidePerspectiveAspectScale(yScale, aspectRatio);
         out[5] = yScale;
     }
     else
