@@ -60,6 +60,78 @@ static void TestPerspective(void)
            "degenerate planes and aspect are rejected");
 }
 
+static void WriteFloatBits(const char* label, float value)
+{
+    static const char digits[] = "0123456789abcdef";
+    uint32_t bits;
+    char text[11] = "0x00000000";
+    memcpy(&bits, &value, sizeof(bits));
+    for (unsigned i = 0; i < 8; ++i)
+        text[2 + i] = digits[(bits >> (28u - 4u * i)) & 15u];
+    LaiueTestRuntimeWrite(label);
+    LaiueTestRuntimeWrite(text);
+    LaiueTestRuntimeWrite(" ");
+}
+
+static bool CheckWidePerspective(float fov, float aspect, float inverseAspect,
+                                 float expectedY)
+{
+    float out[16];
+    if (!Matrix4Perspective(fov, aspect, 0.5f, 100.0f, out))
+    {
+        WriteFloatBits("FOV=", fov);
+        WriteFloatBits("aspect=", aspect);
+        LaiueTestRuntimeWrite("BUILD_FAIL\n");
+        return false;
+    }
+    const float delta = out[5] - expectedY;
+    const float tolerance = 2e-6f * expectedY;
+    const bool yAccurate = delta > -tolerance && delta < tolerance;
+    const bool aspectAccurate = out[0] == out[5] * inverseAspect;
+    if (!yAccurate || !aspectAccurate)
+    {
+        WriteFloatBits("FOV=", fov);
+        WriteFloatBits("aspect=", aspect);
+        WriteFloatBits("X=", out[0]);
+        WriteFloatBits("Y=", out[5]);
+        WriteFloatBits("expectedY=", expectedY);
+        WriteFloatBits("expectedXFromY=", out[5] * inverseAspect);
+        WriteFloatBits("relativeYError=", delta / expectedY);
+        LaiueTestRuntimeWrite(yAccurate ? "Y_OK " : "Y_FAIL ");
+        LaiueTestRuntimeWrite(aspectAccurate ? "ASPECT_OK\n" : "ASPECT_FAIL\n");
+    }
+    return yAccurate && aspectAccurate;
+}
+
+static void TestWidePerspective(void)
+{
+    /* Adjacent binary32 FOV values just below the accepted upper limit.
+     * Independent cotangent reference values, rounded to binary32. */
+    const uint32_t bits[] = {
+        0x40490fcfu, 0x40490fceu, 0x40490fcdu, 0x40490fccu, 0x40490fcbu};
+    const float expected[] = {
+        1.3868000846084014e-6f, 1.5060093741594323e-6f,
+        1.625218663710506e-6f, 1.7444279532616259e-6f,
+        1.8636372428127953e-6f};
+    const float aspectCases[] = {0.5f, 1.0f, 2.0f, 4.0f};
+    const float inverseCases[] = {2.0f, 1.0f, 0.5f, 0.25f};
+    bool passed = true;
+    for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i)
+    {
+        float fov;
+        memcpy(&fov, &bits[i], sizeof(fov));
+        if (!CheckWidePerspective(fov, 2.0f, 0.5f, expected[i]))
+            passed = false;
+        for (unsigned j = 0; j < sizeof(aspectCases) / sizeof(aspectCases[0]); ++j)
+        {
+            const volatile float runtimeAspect = aspectCases[j];
+            if (!CheckWidePerspective(fov, runtimeAspect, inverseCases[j], expected[i]))
+                passed = false;
+        }
+    }
+    Expect(passed, "wide perspective preserves cotangent relative accuracy and aspect scale");
+}
+
 static void TestLookAt(void)
 {
     const float up[3] = {0.0f, 0.0f, 1.0f};
@@ -428,6 +500,7 @@ static void TestOrthographicRayOracle(void)
 LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
+    TestWidePerspective();
     TestLookAt();
     TestLookAtScaledUp();
     TestLookAtGuardBoundaries();

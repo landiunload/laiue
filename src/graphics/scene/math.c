@@ -74,6 +74,21 @@ static void Matrix4Identity(float out[16])
     }
 }
 
+/* A projection's horizontal scale must be derived from its stored
+ * vertical scale, including exact power-of-two aspect ratios. Keep the
+ * wide-angle divide out of the Windows fast-FP reciprocal path. */
+#if defined(_MSC_VER)
+#pragma float_control(precise, on, push)
+__declspec(noinline)
+#endif
+static float WidePerspectiveAspectScale(float verticalScale, float aspectRatio)
+{
+    return (float)((double)verticalScale / (double)aspectRatio);
+}
+#if defined(_MSC_VER)
+#pragma float_control(pop)
+#endif
+
 bool Matrix4Perspective(float verticalFovRadians, float aspectRatio, float nearPlane,
                         float farPlane, float out[16])
 {
@@ -83,10 +98,27 @@ bool Matrix4Perspective(float verticalFovRadians, float aspectRatio, float nearP
     {
         return false;
     }
-    const float yScale = 1.0f / ScalarTan(verticalFovRadians * 0.5f);
+    /* Near a half-turn, cot(FOV/2) is small. Evaluate the complementary
+     * angle before narrowing, rather than subtracting nearly equal terms
+     * in ScalarCos close to pi/2. Keep the existing ordinary-FOV path. */
+    if (verticalFovRadians > 2.0f)
+    {
+        /* Both axes use the same binary32 vertical scale. Materialize that
+         * rounding boundary before the aspect divide, including optimized
+         * floating-point builds. Widen only the final aspect calculation. */
+        const volatile float roundedY = ScalarTan(
+            (float)((3.14159265358979323846 - (double)verticalFovRadians) * 0.5));
+        const float yScale = roundedY;
+        out[0] = WidePerspectiveAspectScale(yScale, aspectRatio);
+        out[5] = yScale;
+    }
+    else
+    {
+        const float yScale = 1.0f / ScalarTan(verticalFovRadians * 0.5f);
+        out[0] = yScale / aspectRatio;
+        out[5] = yScale;
+    }
     const float depth = farPlane / (farPlane - nearPlane);
-    out[0] = yScale / aspectRatio;
-    out[5] = yScale;
     out[10] = depth;
     out[11] = 1.0f;
     out[14] = -nearPlane * depth;
