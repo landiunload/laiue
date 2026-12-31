@@ -463,24 +463,28 @@ bool UiSegmented(UiContext* ui, uint32_t id, float x, float y,
 
     float inset = UiScaled(ui, 3.0f);
     float segmentWidth = (width - inset * 2.0f) / (float)count;
-    bool changed = false;
+    const int32_t previousIndex = *activeIndex;
+    const float segmentY = y + inset;
+    const float segmentHeight = height - inset * 2.0f;
+
+    // Resolve the click before updating any segment animations so either
+    // direction starts its deselection and selection in the same frame.
+    if (ui->activeId == 0 && ui->mousePressed)
+    {
+        for (int32_t index = 0; index < count; ++index)
+        {
+            const float segmentX = x + inset + segmentWidth * (float)index;
+            if (MouseInside(ui, segmentX, segmentY, segmentWidth, segmentHeight))
+                *activeIndex = index;
+        }
+    }
 
     for (int32_t index = 0; index < count; ++index)
     {
         float segmentX = x + inset + segmentWidth * (float)index;
-        float segmentY = y + inset;
-        float segmentHeight = height - inset * 2.0f;
-
-        bool active = *activeIndex == index;
+        const bool active = *activeIndex == index;
         bool hovered = ui->activeId == 0
             && MouseInside(ui, segmentX, segmentY, segmentWidth, segmentHeight);
-        if (hovered && ui->mousePressed && !active)
-        {
-            *activeIndex = index;
-            active = true;
-            changed = true;
-        }
-
         float selection = UiAnimate(ui, id + (uint32_t)index, active);
         float hover = UiAnimate(ui, (id + (uint32_t)index) ^ 0x10000000u,
             hovered && !active);
@@ -501,7 +505,7 @@ bool UiSegmented(UiContext* ui, uint32_t id, float x, float y,
             labels[index]);
     }
 
-    return changed;
+    return *activeIndex != previousIndex;
 }
 
 bool UiRadioRow(UiContext* ui, uint32_t id, float x, float y,
