@@ -85,6 +85,92 @@ static void TestLookAt(void)
     Expect(!Matrix4LookAt(eye, eye, up, view), "a zero-length view is rejected");
 }
 
+static void TestLookAtScaledUp(void)
+{
+    const float eye[3] = {0, 0, 0};
+    const float target[3] = {0, 1, 0};
+    const float largeUp[3] = {0, 0, 0x1p80f};
+    const float largeTarget[3] = {0, 0x1p80f, 0};
+    const float unitUp[3] = {0, 0, 1};
+    float ordinary[16], out[16];
+    Expect(Matrix4LookAt(eye, target, unitUp, ordinary), "reference view builds");
+    Expect(Matrix4LookAt(eye, target, largeUp, out), "scaled up view builds");
+    for (int i = 0; i < 16; ++i)
+        Expect(Near(out[i], ordinary[i]), "scaled up preserves view");
+    Expect(Matrix4LookAt(eye, largeTarget, unitUp, out), "scaled direction builds");
+    for (int i = 0; i < 16; ++i)
+        Expect(Near(out[i], ordinary[i]), "scaled direction preserves view");
+
+    const float diagonal[3] = {1, 1, 1};
+    const float almostParallel[3] = {1, 1, 0x1.000002p0f};
+    Expect(Matrix4LookAt(eye, diagonal, almostParallel, out), "near-parallel view builds");
+    Expect(Near(out[0], 0.70710678f) && Near(out[4], -0.70710678f) &&
+           Near(out[8], 0.0f), "near-parallel right axis matches exact cross direction");
+    Expect(!Matrix4LookAt(eye, diagonal, diagonal, out) && IsIdentity(out),
+           "parallel view is rejected");
+    /* Unit Z up with a nearly vertical view takes the widened fallback. */
+    const float nearVertical[3] = {0x1p-20f, 0, 1};
+    Expect(Matrix4LookAt(eye, nearVertical, unitUp, out) &&
+           Near(out[0], 0.0f) && Near(out[4], -1.0f) && Near(out[8], 0.0f),
+           "near-vertical unit-up view preserves right axis");
+    Expect(!Matrix4LookAt(eye, eye, unitUp, out) && IsIdentity(out),
+           "coincident unit-up view leaves identity");
+}
+
+static float FloatFromBits(uint32_t bits)
+{
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static void TestLookAtGuardBoundaries(void)
+{
+    const float origin[3] = {0, 0, 0}, up[3] = {0, 0, 1};
+    const uint32_t angleBits[] = {0x38d1b717u, 0x38d1b718u};
+    const uint32_t distanceBits[] = {
+        0x358637bdu, 0x358637beu, 0x497fffffu, 0x49800000u, 0x49800001u};
+    const float xAxisView[16] = {0,0,1,0, -1,0,0,0, 0,1,0,0, 0,0,0,1};
+    const float yAxisView[16] = {1,0,0,0, 0,0,1,0, 0,1,0,0, 0,0,0,1};
+    float out[16];
+    for (unsigned i = 0; i < sizeof(angleBits) / sizeof(angleBits[0]); ++i)
+    {
+        const float x = FloatFromBits(angleBits[i]);
+        const float target[3] = {x, 0, 1};
+        Expect(Matrix4LookAt(origin, target, up, out),
+               "unit Z angle guard neighbors build");
+        /* At x near 1e-4, x/sqrt(1+x*x) rounds to x and
+         * 1/sqrt(1+x*x) rounds to one in binary32. */
+        const float expected[16] = {0,-1,x,0, -1,0,0,0, 0,x,1,0, 0,0,0,1};
+        for (int j = 0; j < 16; ++j)
+            Expect(out[j] == expected[j], "angle guard preserves analytic view");
+    }
+    for (unsigned i = 0; i < sizeof(distanceBits) / sizeof(distanceBits[0]); ++i)
+    {
+        const float x = FloatFromBits(distanceBits[i]);
+        const float target[3] = {x, 0, 0};
+        Expect(Matrix4LookAt(origin, target, up, out),
+               "unit Z distance guard neighbors build");
+        for (int j = 0; j < 16; ++j)
+            Expect(out[j] == xAxisView[j], "distance guard preserves analytic view");
+    }
+    for (unsigned i = 2; i < sizeof(distanceBits) / sizeof(distanceBits[0]); ++i)
+    {
+        const float x = FloatFromBits(distanceBits[i]);
+        const float eye[3] = {x, 0, 0}, target[3] = {x, 1, 0};
+        Expect(Matrix4LookAt(eye, target, up, out),
+               "unit Z eye guard neighbors build");
+        for (int j = 0; j < 16; ++j)
+            Expect(out[j] == (j == 12 ? -x : yAxisView[j]),
+                   "eye guard preserves analytic view");
+    }
+    const float parallel[3] = {0, 0, 1};
+    Expect(!Matrix4LookAt(origin, parallel, up, out) && IsIdentity(out),
+           "parallel unit Z guard leaves identity");
+    Expect(!Matrix4LookAt(origin, origin, up, out) && IsIdentity(out),
+           "coincident unit Z guard leaves identity");
+}
+
 static void TestMultiplyOverlap(void)
 {
     const float left[16] = {2, 1, 0, 0, 0, 3, 1, 0, 1, 0, 4, 0, 7, 8, 9, 1};
@@ -343,6 +429,8 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
     TestLookAt();
+    TestLookAtScaledUp();
+    TestLookAtGuardBoundaries();
     TestMultiplyOverlap();
     TestInvert();
     TestInvertRowPermutations();
