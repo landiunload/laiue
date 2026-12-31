@@ -73,6 +73,36 @@ static void WriteFloatBits(const char* label, float value)
     LaiueTestRuntimeWrite(" ");
 }
 
+static bool CheckWidePerspective(float fov, float aspect, float inverseAspect,
+                                 float expectedY)
+{
+    float out[16];
+    if (!Matrix4Perspective(fov, aspect, 0.5f, 100.0f, out))
+    {
+        WriteFloatBits("FOV=", fov);
+        WriteFloatBits("aspect=", aspect);
+        LaiueTestRuntimeWrite("BUILD_FAIL\n");
+        return false;
+    }
+    const float delta = out[5] - expectedY;
+    const float tolerance = 2e-6f * expectedY;
+    const bool yAccurate = delta > -tolerance && delta < tolerance;
+    const bool aspectAccurate = out[0] == out[5] * inverseAspect;
+    if (!yAccurate || !aspectAccurate)
+    {
+        WriteFloatBits("FOV=", fov);
+        WriteFloatBits("aspect=", aspect);
+        WriteFloatBits("X=", out[0]);
+        WriteFloatBits("Y=", out[5]);
+        WriteFloatBits("expectedY=", expectedY);
+        WriteFloatBits("expectedXFromY=", out[5] * inverseAspect);
+        WriteFloatBits("relativeYError=", delta / expectedY);
+        LaiueTestRuntimeWrite(yAccurate ? "Y_OK " : "Y_FAIL ");
+        LaiueTestRuntimeWrite(aspectAccurate ? "ASPECT_OK\n" : "ASPECT_FAIL\n");
+    }
+    return yAccurate && aspectAccurate;
+}
+
 static void TestWidePerspective(void)
 {
     /* Adjacent binary32 FOV values just below the accepted upper limit.
@@ -83,31 +113,23 @@ static void TestWidePerspective(void)
         1.3868000846084014e-6f, 1.5060093741594323e-6f,
         1.625218663710506e-6f, 1.7444279532616259e-6f,
         1.8636372428127953e-6f};
-    float out[16];
+    const float aspectCases[] = {0.5f, 1.0f, 2.0f, 4.0f};
+    const float inverseCases[] = {2.0f, 1.0f, 0.5f, 0.25f};
+    bool passed = true;
     for (unsigned i = 0; i < sizeof(bits) / sizeof(bits[0]); ++i)
     {
         float fov;
         memcpy(&fov, &bits[i], sizeof(fov));
-        Expect(Matrix4Perspective(fov, 2.0f, 0.5f, 100.0f, out),
-               "wide perspective builds");
-        const float delta = out[5] - expected[i];
-        const float tolerance = 2e-6f * expected[i];
-        const bool yAccurate = delta > -tolerance && delta < tolerance;
-        const bool aspectAccurate = out[0] == out[5] * 0.5f;
-        if (!yAccurate || !aspectAccurate)
+        if (!CheckWidePerspective(fov, 2.0f, 0.5f, expected[i]))
+            passed = false;
+        for (unsigned j = 0; j < sizeof(aspectCases) / sizeof(aspectCases[0]); ++j)
         {
-            WriteFloatBits("FOV=", fov);
-            WriteFloatBits("X=", out[0]);
-            WriteFloatBits("Y=", out[5]);
-            WriteFloatBits("expectedY=", expected[i]);
-            WriteFloatBits("expectedXFromY=", out[5] * 0.5f);
-            WriteFloatBits("relativeYError=", delta / expected[i]);
-            LaiueTestRuntimeWrite(yAccurate ? "Y_OK " : "Y_FAIL ");
-            LaiueTestRuntimeWrite(aspectAccurate ? "ASPECT_OK\n" : "ASPECT_FAIL\n");
+            const volatile float runtimeAspect = aspectCases[j];
+            if (!CheckWidePerspective(fov, runtimeAspect, inverseCases[j], expected[i]))
+                passed = false;
         }
-        Expect(yAccurate, "wide perspective preserves cotangent relative accuracy");
-        Expect(aspectAccurate, "wide perspective preserves aspect scale");
     }
+    Expect(passed, "wide perspective preserves cotangent relative accuracy and aspect scale");
 }
 
 static void TestLookAt(void)
