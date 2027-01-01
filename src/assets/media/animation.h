@@ -95,6 +95,10 @@ AnimationStatus AnimationInspect(const void *bytes, uint32_t sizeBytes, Animatio
  * Input, metadata and the three caller arrays must not overlap. */
 AnimationStatus AnimationDecode(const void *bytes, uint32_t sizeBytes, const AnimationInfo *info,
                                 AnimationData *inOutData);
+/* Internal copy step only, immediately after AnimationInspect on unchanged
+ * bytes and with disjoint storage sized for its exact result. Callers with
+ * independent metadata or caller-provided buffers must use AnimationDecode. */
+void AnimationCopyInspected(const void *bytes, const AnimationInfo *info, AnimationData *out);
 AnimationStatus AnimationValidate(const AnimationData *data);
 AnimationStatus AnimationEncodedBytes(const AnimationData *data, uint32_t *outBytes);
 AnimationStatus AnimationEncode(const AnimationData *data, void *outBytes, uint32_t capacityBytes,

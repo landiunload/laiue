@@ -41,10 +41,6 @@ static LaiueAnimationV1 *AllocateClip(const AnimationInfo *info)
     clip->data.channels = info->channelCount != 0u ? (AnimationChannel *)(block + channels) : NULL;
     clip->data.keys = info->keyCount != 0u ? (AnimationKey *)(block + keys) : NULL;
     clip->data.joints = info->jointCount != 0u ? (AnimationJoint *)(block + joints) : NULL;
-    clip->data.channelCount = info->channelCount;
-    clip->data.keyCount = info->keyCount;
-    clip->data.jointCount = info->jointCount;
-    clip->data.duration = info->duration;
     return clip;
 }
 
@@ -60,11 +56,7 @@ static LaiueAnimationV1 *LoadMemory(const void *bytes, uint32_t sizeBytes, uint3
         SetStatus(outStatus, LAIUE_ANIMATION_LOAD_OUT_OF_MEMORY);
         return NULL;
     }
-    if (AnimationDecode(bytes, sizeBytes, &info, &clip->data) != ANIMATION_OK)
-    {
-        PlatformFree(clip);
-        return NULL;
-    }
+    AnimationCopyInspected(bytes, &info, &clip->data);
     SetStatus(outStatus, LAIUE_ANIMATION_LOAD_OK);
     return clip;
 }

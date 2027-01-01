@@ -73,6 +73,11 @@ static LaiueAnimationV1 *MakeClip(const LaiueAnimationServiceV1 *service)
     uint32_t status = 0u;
     LaiueAnimationV1 *clip = service->loadMemory(g_bytes, written, &status);
     Expect(clip != NULL && status == LAIUE_ANIMATION_LOAD_OK, "clip load");
+    memset(g_bytes + written - 4u, 0xff, 4u); /* NaN in the final inverse-bind coefficient. */
+    Expect(service->loadMemory(g_bytes, written, &status) == NULL &&
+               status == LAIUE_ANIMATION_LOAD_INVALID_CLIP,
+           "load rejects a corrupt final joint");
+    memset(g_bytes, 0, written); /* Sampling the first clip must no longer depend on this input. */
     return clip;
 }
 
@@ -212,7 +217,7 @@ LAIUE_TEST_ENTRY(AnimationTestEntryPoint)
            "quaternion normalized midpoint");
     LaiueAnimationValueV1 again = {0};
     Expect(service->sampleChannel(clip, 1u, 1.0f, 0u, &again) != 0u &&
-               memcmp(&value, &again, sizeof(value)) == 0,
+               memcmp((const uint8_t *)&value, (const uint8_t *)&again, sizeof(value)) == 0,
            "repeat sampling is deterministic");
     Expect(service->sampleChannel(clip, 3u, FLT_MAX, 1u, &value) != 0u && value.value[0] >= 2.0f &&
                value.value[0] <= 6.0f,
@@ -234,10 +239,10 @@ LAIUE_TEST_ENTRY(AnimationTestEntryPoint)
                g_globals[0].m[3] == 5.0f && g_globals[1].m[7] == 4.0f &&
                Close(g_globals[1].m[1], -2.0f) && Close(g_palette[1].m[3], 9.0f),
            "parent scale, child rotation, inverse bind order");
-    LaiueAnimationMatrixV1 saved[2];
+    uint8_t saved[sizeof(g_palette)];
     memcpy(saved, g_palette, sizeof(saved));
     Expect(service->samplePose(clip, 1.0f, 0u, g_locals, g_globals, g_palette, 2u) != 0u &&
-               memcmp(saved, g_palette, sizeof(saved)) == 0,
+               memcmp(saved, (const uint8_t *)g_palette, sizeof(saved)) == 0,
            "repeat pose is deterministic");
     service->release(clip);
 
@@ -294,11 +299,11 @@ LAIUE_TEST_ENTRY(AnimationTestEntryPoint)
                Close(outputs[0].normal[0], 0.4472136f) && Close(outputs[0].normal[1], 0.8944272f) &&
                outputs[1].position[0] == 5.0f && outputs[1].normal[2] == 1.0f,
            "weighted skinning and inverse transpose normals");
-    LaiueAnimationSkinnedVertexV1 previous[2];
+    uint8_t previous[sizeof(outputs)];
     memcpy(previous, outputs, sizeof(previous));
     vertices[1].joints[3] = 2u;
     Expect(service->skinVertices(vertices, 2u, matrices, 2u, outputs, 2u) == 0u &&
-               memcmp(previous, outputs, sizeof(previous)) == 0,
+               memcmp(previous, (const uint8_t *)outputs, sizeof(previous)) == 0,
            "late invalid joint, even zero weight, never partially publishes output");
     vertices[1].joints[3] = 0u;
     vertices[1].weights[0] = -0.5f;
@@ -316,7 +321,7 @@ LAIUE_TEST_ENTRY(AnimationTestEntryPoint)
     matrices[0].m[0] = FLT_MAX;
     vertices[0].position[0] = FLT_MAX;
     Expect(service->skinVertices(vertices, 2u, matrices, 2u, outputs, 2u) == 0u &&
-               memcmp(previous, outputs, sizeof(previous)) == 0,
+               memcmp(previous, (const uint8_t *)outputs, sizeof(previous)) == 0,
            "finite input with overflowing output never partially publishes vertices");
     Expect(service->skinVertices(NULL, 0u, NULL, 0u, NULL, 0u) != 0u, "zero vertices is no-op");
     LaiueTestRuntimeWrite("Animation sampling checks passed\n");
