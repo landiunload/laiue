@@ -551,18 +551,34 @@ static void TestOrthographicRayOracle(void)
 static void TestViewRayTranslationCancellation(void)
 {
     const float translations[] = {0.0f, 0x1p20f, -0x1p20f, 0x1p60f, -0x1p60f};
+    bool allBuild = true, allDirection = true, allOrigin = true;
     for (unsigned i = 0; i < sizeof(translations) / sizeof(translations[0]); ++i)
     {
         const float tx = translations[i];
         const float inverse[16] = {1,0,0,0, 0,1,0,0, -32*tx,0,0,-32, 32*tx,0,1,32};
-        float origin[3], direction[3];
-        Expect(ViewRayFromInverse(inverse, 0.5f, 0.0f, origin, direction),
-               "translated perspective ray builds");
-        Expect(Near(direction[0], 0.4472135955f) && Near(direction[1], 0.0f) &&
-                   Near(direction[2], 0.894427191f),
-               "ray direction is independent of large translation");
-        Expect(Near(origin[2], 0.03125f), "translated ray origin depth");
+        float origin[3] = {0}, direction[3] = {0};
+        const bool built = ViewRayFromInverse(inverse, 0.5f, 0.0f, origin, direction);
+        const bool accurate = Near(direction[0], 0.4472135955f) &&
+            Near(direction[1], 0.0f) && Near(direction[2], 0.894427191f);
+        const bool depth = Near(origin[2], 0.03125f);
+        if (!built || !accurate || !depth)
+        {
+            WriteFloatBits("TX=", tx);
+            WriteFloatBits("DX=", direction[0]);
+            WriteFloatBits("DY=", direction[1]);
+            WriteFloatBits("DZ=", direction[2]);
+            WriteFloatBits("OZ=", origin[2]);
+            LaiueTestRuntimeWrite(built ? "BUILD_OK " : "BUILD_FAIL ");
+            LaiueTestRuntimeWrite(accurate ? "DIRECTION_OK " : "DIRECTION_FAIL ");
+            LaiueTestRuntimeWrite(depth ? "ORIGIN_OK\n" : "ORIGIN_FAIL\n");
+        }
+        allBuild = allBuild && built;
+        allDirection = allDirection && accurate;
+        allOrigin = allOrigin && depth;
     }
+    Expect(allBuild, "translated perspective ray builds");
+    Expect(allDirection, "ray direction is independent of large translation");
+    Expect(allOrigin, "translated ray origin depth");
 }
 
 static void TestViewRayHomogeneousWeights(void)
