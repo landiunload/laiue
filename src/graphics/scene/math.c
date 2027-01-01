@@ -304,6 +304,42 @@ bool Matrix4Invert(const float matrix[16], float out[16])
             }
         }
     }
+#if FLT_RADIX == 2 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && \
+    (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || \
+     (defined(__aarch64__) && !defined(__AARCH64EB__)))
+    _Static_assert(sizeof(double) == sizeof(uint64_t), "binary64 range check");
+    /* A sign bit in the unsigned difference identifies a magnitude above
+     * the finite float limit. Both operands have their top bit clear, so
+     * the reduction cannot wrap into a false result. Validate before
+     * narrowing and keep the conversion loop independent. */
+    const double limit = (double)FLT_MAX;
+    uint64_t limitBits;
+    memcpy(&limitBits, &limit, sizeof(limitBits));
+    uint64_t invalid = 0;
+    for (int32_t row = 0; row < 4; ++row)
+        for (int32_t column = 0; column < 4; ++column)
+        {
+            uint64_t bits;
+            memcpy(&bits, &work[row][4 + column], sizeof(bits));
+            invalid |= limitBits - (bits & (UINT64_MAX >> 1));
+        }
+    if ((invalid >> 63) != 0u)
+    {
+        Matrix4Identity(out);
+        return false;
+    }
+#else
+    for (int32_t row = 0; row < 4; ++row)
+        for (int32_t column = 0; column < 4; ++column)
+        {
+            const double value = work[row][4 + column];
+            if (!(value >= -FLT_MAX && value <= FLT_MAX))
+            {
+                Matrix4Identity(out);
+                return false;
+            }
+        }
+#endif
     for (int32_t row = 0; row < 4; ++row)
     {
         for (int32_t column = 0; column < 4; ++column)
