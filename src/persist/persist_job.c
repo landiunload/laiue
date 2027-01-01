@@ -38,12 +38,17 @@ static LaiuePersistStatus LoadSections(LaiuePersistJob *job, LaiuePersistReader 
 {
     const LaiuePersistLoadDesc *desc = &job->load;
     uint8_t *buffer = NULL;
-    uint8_t *scratch = NULL;
+    PersistReadBuffer scratch = {0};
     uint64_t capacity = 0u;
     LaiuePersistStatus status = LAIUE_PERSIST_OK;
     uint64_t total = 0u;
     for (uint32_t index = 0u; index < reader->count; ++index)
-        total += reader->entries[index].storedSize;
+    {
+        const PersistEntry *entry = &reader->entries[index];
+        total += entry->storedSize;
+        if (entry->codec == LAIUE_PERSIST_CODEC_LZ && entry->storedSize > scratch.limit)
+            scratch.limit = entry->storedSize;
+    }
     (void)PlatformAtomicAddI64(&job->progress.bytesTotal, (int64_t)total);
     PlatformAtomicStoreU32Release(&job->progress.sectionsTotal, reader->count);
     for (uint32_t index = 0u; index < reader->count && status == LAIUE_PERSIST_OK; ++index)
@@ -84,7 +89,7 @@ static LaiuePersistStatus LoadSections(LaiuePersistJob *job, LaiuePersistReader 
         (void)PlatformAtomicAddI64(&job->progress.bytesDone, (int64_t)entry->storedSize);
         (void)PlatformAtomicIncrementU32(&job->progress.sectionsDone);
     }
-    PlatformFree(scratch);
+    PlatformFree(scratch.bytes);
     PlatformFree(buffer);
     return status;
 }
