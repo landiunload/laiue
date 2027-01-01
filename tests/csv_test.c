@@ -131,42 +131,102 @@ static void InvalidCalls(void)
 
 typedef struct Output
 {
-    char bytes[64];
-    size_t size;
+    const char *expected;
+    size_t remaining;
     uint32_t calls, stopAt;
 } Output;
 
 static bool Collect(void *context, const void *bytes, size_t size)
 {
     Output *output = context;
-    CHECK(bytes && size && size <= sizeof(output->bytes) - output->size);
+    CHECK(bytes && size && size <= output->remaining);
+    CHECK(memcmp(bytes, output->expected, size) == 0);
     if (++output->calls == output->stopAt)
         return false;
-    memcpy(output->bytes + output->size, bytes, size);
-    output->size += size;
+    output->expected += size;
+    output->remaining -= size;
     return true;
+}
+
+static uint32_t CheckWrite(char delimiter, const LaiueCsvFieldV1 *fields, uint32_t count,
+                           const char *encoded, size_t size)
+{
+    sample = encoded;
+    Output row = {.expected = encoded, .remaining = size};
+    CHECK(LaiueCsvWriteRow(delimiter, fields, count, Collect, &row) == LAIUE_CSV_OK);
+    CHECK(!row.remaining);
+    /* Reject each fragment in turn, checking every byte up to the refusal. */
+    for (uint32_t stop = 1u; stop <= row.calls; ++stop)
+    {
+        Output partial = {.expected = encoded, .remaining = size, .stopAt = stop};
+        CHECK(LaiueCsvWriteRow(delimiter, fields, count, Collect, &partial) == LAIUE_CSV_CANCELLED);
+        CHECK(partial.calls == stop && partial.remaining);
+    }
+    return row.calls;
 }
 
 static void RoundTrip(char delimiter, const LaiueCsvFieldV1 *fields, uint32_t count,
                       const char *encoded, size_t size, const char *decoded)
 {
-    sample = encoded;
-    Output row = {0};
-    CHECK(LaiueCsvWriteRow(delimiter, fields, count, Collect, &row) == LAIUE_CSV_OK);
-    CHECK(row.size == size && memcmp(row.bytes, encoded, size) == 0);
-    Parse(encoded, delimiter, row.bytes, size, decoded, LAIUE_CSV_OK, size, 16u);
-    for (uint32_t stop = 1u; stop <= row.calls; ++stop)
-    {
-        Output partial = {.stopAt = stop};
-        CHECK(LaiueCsvWriteRow(delimiter, fields, count, Collect, &partial) == LAIUE_CSV_CANCELLED);
-        CHECK(partial.calls == stop && partial.size < size);
-        CHECK(memcmp(partial.bytes, encoded, partial.size) == 0);
-    }
+    CheckWrite(delimiter, fields, count, encoded, size);
+    Parse(encoded, delimiter, encoded, size, decoded, LAIUE_CSV_OK, size, 16u);
 }
 
 #define FIELD(s) {s, sizeof(s) - 1u}
 #define ROUND_TRIP(sep, fields, text, rows)                                                        \
-    RoundTrip(sep, fields, sizeof(fields) / sizeof(fields[0]), text, sizeof(text) - 1u, rows)
+    RoundTrip(sep, fields, sizeof(fields) / sizeof((fields)[0]), text, sizeof(text) - 1u, rows)
+
+static void ExportFragments(void)
+{
+    const LaiueCsvFieldV1 small[] = {FIELD(BOM "x"), FIELD("a,b"), FIELD("q\"r"), {NULL, 0u}};
+    static const char compact[] = "\"" BOM "x\",\"a,b\",\"q\"\"r\",\r\n";
+    CHECK(CheckWrite(',', small, 4u, compact, sizeof(compact) - 1u) == 1u);
+
+    /* Alternate short fields and long spans, including a quoted one. */
+#define CSV_BLOCK "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#define CSV_PAGE CSV_BLOCK CSV_BLOCK CSV_BLOCK CSV_BLOCK
+#define CSV_LONG CSV_PAGE CSV_PAGE CSV_PAGE CSV_PAGE "!"
+    LaiueCsvFieldV1 mixed[] = {FIELD("a"), FIELD(CSV_LONG), FIELD("b,c"),
+                               FIELD("q\"" CSV_LONG "\n"), FIELD("end")};
+    static const char expected[] = "a," CSV_LONG ",\"b,c\",\"q\"\"" CSV_LONG "\n\",end\r\n";
+#undef CSV_LONG
+#undef CSV_PAGE
+#undef CSV_BLOCK
+    CheckWrite(',', mixed, 5u, expected, sizeof(expected) - 1u);
+
+    sample = "reject invalid last field after long spans\n";
+    Output output = {0};
+    mixed[4].data = "ab\0";
+    CHECK(LaiueCsvWriteRow(',', mixed, 5u, Collect, &output) == LAIUE_CSV_MALFORMED);
+    mixed[4].data = NULL;
+    CHECK(LaiueCsvWriteRow(',', mixed, 5u, Collect, &output) == LAIUE_CSV_INVALID);
+    CHECK(!output.calls);
+}
+
+/* Sweep word ends, full rows, and the transition to streamed fields. */
+static void ExportQuoteRuns(void)
+{
+    static char data[525], expected[2u * sizeof(data) + 7u];
+    LaiueCsvFieldV1 fields[] = {{data, 0u}, {NULL, 0u}, {NULL, 0u}};
+    expected[0] = '"';
+    for (unsigned pass = 0u; pass < 2u; ++pass)
+    {
+        size_t used = 1u;
+        for (uint32_t i = 0u; i < sizeof(data); ++i)
+        {
+            const char c = pass && i % 17u ? 'a' : '"';
+            data[i] = c;
+            expected[used++] = c;
+            if (c == '"')
+                expected[used++] = c;
+            fields[0].size = i + 1u;
+            memcpy(expected + used, "\"\r\n", 4u);
+            CheckWrite(',', fields, 1u, expected, used + 3u);
+            memcpy(expected + used, "\",,\r\n", 6u);
+            CheckWrite(',', fields, 3u, expected, used + 5u);
+        }
+    }
+}
 
 static void Export(void)
 {
@@ -186,6 +246,18 @@ static void Export(void)
     Output output = {0};
     LaiueCsvFieldV1 invalid[] = {FIELD("ok"), FIELD("a\0b")};
     CHECK(LaiueCsvWriteRow(',', invalid, 2u, Collect, &output) == LAIUE_CSV_MALFORMED);
+    /* NUL in either full word or the final byte, after a valid prefix. */
+    uint8_t binary[17];
+    for (size_t i = 0u; i < sizeof(binary); ++i)
+        binary[i] = i % 2u ? 0x80u : 1u;
+    invalid[1] = (LaiueCsvFieldV1){(const char *)binary, sizeof(binary)};
+    for (size_t i = 0u; i < sizeof(binary); ++i)
+    {
+        const uint8_t saved = binary[i];
+        binary[i] = 0;
+        CHECK(LaiueCsvWriteRow(',', invalid, 2u, Collect, &output) == LAIUE_CSV_MALFORMED);
+        binary[i] = saved;
+    }
     invalid[1].data = NULL;
     CHECK(LaiueCsvWriteRow(',', invalid, 2u, Collect, &output) == LAIUE_CSV_INVALID);
     CHECK(LaiueCsvWriteRow(',', NULL, 1u, Collect, &output) == LAIUE_CSV_INVALID);
@@ -210,6 +282,8 @@ LAIUE_TEST_ENTRY(CsvTestEntryPoint)
     CHECK(module && !module->descriptor.requiresCount && module->descriptor.providesCount == 1u);
     InvalidCalls();
     Export();
+    ExportFragments();
+    ExportQuoteRuns();
     Parse("tiny BOM\n", ',', BOM "x", 4u, "x#", LAIUE_CSV_OK, 4u, 1u);
     Parse("tiny prefix\n", ',', "\xef\xbbX", 3u, "", LAIUE_CSV_LIMIT, 1u, 1u);
     Parse("tiny EOF\n", ',', "\xef\xbb", 2u, "", LAIUE_CSV_LIMIT, 1u, 1u);
@@ -220,6 +294,12 @@ LAIUE_TEST_ENTRY(CsvTestEntryPoint)
     GOOD(',', "\xef,\xef\xbbX," BOM, "\xef|\xef\xbbX|" BOM "#");
     GOOD(',', "\xef\xbbX\r\n", "\xef\xbbX#");
     GOOD(',', "\r\n\n\r", "###");
+    GOOD(';', "a,b\tc;\x80\xff\r\nx\ry", "a,b\tc|\x80\xff#x#y#");
+    GOOD(',', "\"12345678\"\"abc\"\r\n", "12345678\"abc#");
+    GOOD(',', "\"12345678\r\n,\t\x80\xffxy\"", "12345678\r\n,\t\x80\xffxy#");
+    BAD("\"1234567\0q\"", "", MALFORMED, 8u);
+    BAD("\"12345678\0\"", "", MALFORMED, 9u);
+    BAD("\"12345678\r\n123456Z\"", "", LIMIT, 17u);
     GOOD(',', "\"\"", "#");
     GOOD(',', ",\"\",", "||#");
     GOOD(',', BOM "\"a,b\",\"c\"\"d\"\r\n\xd0\xaf,\xf0\x9f\x8c\x8d",
