@@ -247,6 +247,74 @@ static void Depth(void)
     CHECK(offset == 5u + LAIUE_JSON_MAX_DEPTH - 1u);
 }
 
+typedef struct
+{
+    uint8_t kind, depth;
+    char byte;
+} DepthToken;
+
+typedef struct
+{
+    DepthToken tokens[5u * LAIUE_JSON_MAX_DEPTH + 1u];
+    size_t count, next;
+} DepthTrace;
+
+static bool VisitDepth(void *context, const LaiueJsonEventV1 *event)
+{
+    DepthTrace *trace = context;
+    CHECK(trace->next < trace->count && event && event->data);
+    const DepthToken token = trace->tokens[trace->next++];
+    CHECK(event->kind == token.kind && event->depth == token.depth);
+    CHECK(event->size == 1u && event->data[0] == token.byte);
+    return true;
+}
+
+/* The high bit selects the root. Write a sibling after each child closes
+ * so a lost parent kind also changes the next key or value. */
+static void Nested(uint64_t objects)
+{
+    DepthTrace trace = {0};
+    LaiueJsonWriterV1 writer = {.structSize = sizeof(writer)};
+    char data[12u * LAIUE_JSON_MAX_DEPTH + 1u];
+    OK(LaiueJsonInit(&writer, data, sizeof(data)));
+    for (uint8_t d = 0u; d < LAIUE_JSON_MAX_DEPTH; ++d)
+    {
+        if (((objects >> (LAIUE_JSON_MAX_DEPTH - 1u - d)) & 1u) != 0u)
+        {
+            OK(LaiueJsonBeginObject(&writer));
+            trace.tokens[trace.count++] = (DepthToken){LAIUE_JSON_BEGIN_OBJECT, d, '{'};
+            OK(LaiueJsonKey(&writer, SPAN("a")));
+            trace.tokens[trace.count++] = (DepthToken){LAIUE_JSON_KEY, (uint8_t)(d + 1u), 'a'};
+        }
+        else
+        {
+            OK(LaiueJsonBeginArray(&writer));
+            trace.tokens[trace.count++] = (DepthToken){LAIUE_JSON_BEGIN_ARRAY, d, '['};
+        }
+    }
+    OK(LaiueJsonU64(&writer, 0u));
+    trace.tokens[trace.count++] = (DepthToken){LAIUE_JSON_NUMBER, LAIUE_JSON_MAX_DEPTH, '0'};
+    for (uint8_t d = LAIUE_JSON_MAX_DEPTH; d; --d)
+    {
+        const bool object = ((objects >> (LAIUE_JSON_MAX_DEPTH - d)) & 1u) != 0u;
+        if (object)
+        {
+            OK(LaiueJsonKey(&writer, SPAN("b")));
+            trace.tokens[trace.count++] = (DepthToken){LAIUE_JSON_KEY, d, 'b'};
+        }
+        OK(LaiueJsonU64(&writer, 1u));
+        trace.tokens[trace.count++] = (DepthToken){LAIUE_JSON_NUMBER, d, '1'};
+        OK(LaiueJsonEnd(&writer));
+        const uint8_t parent = (uint8_t)(d - 1u);
+        trace.tokens[trace.count++] = object ? (DepthToken){LAIUE_JSON_END_OBJECT, parent, '}'}
+                                             : (DepthToken){LAIUE_JSON_END_ARRAY, parent, ']'};
+    }
+    size_t size = 0u, offset = SIZE_MAX;
+    OK(LaiueJsonFinish(&writer, &size));
+    OK(LaiueJsonRead(data, size, NULL, 0u, VisitDepth, &trace, &offset));
+    CHECK(offset == size && trace.next == trace.count);
+}
+
 static void Ranges(void)
 {
     size_t offset = SIZE_MAX;
@@ -286,6 +354,16 @@ LAIUE_TEST_ENTRY(JsonReadTestEntryPoint)
     StringBytes();
     Syntax();
     Depth();
+    Nested(0u);
+    Nested(UINT64_MAX);
+    for (unsigned bit = 0u; bit < LAIUE_JSON_MAX_DEPTH; ++bit)
+    {
+        const uint64_t mask = UINT64_C(1) << bit;
+        Nested(mask);
+        Nested(~mask);
+    }
+    Nested(UINT64_C(0xaaaaaaaaaaaaaaaa));
+    Nested(UINT64_C(0x5555555555555555));
     Ranges();
     LAIUE_TEST_SUCCESS();
 }
