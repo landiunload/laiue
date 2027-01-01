@@ -934,6 +934,61 @@ static void TestSegmentedSeam(UiContext* ui)
     ui->mousePressed = false;
 }
 
+static void TestAnimationLookup(UiContext* ui)
+{
+    const float deltas[] = {0.0f, 0.0625f, 0.125f, 1.0f, -1.0f};
+    bool identical = true;
+    uint32_t cases = 0u;
+    for (uint32_t count = 0u; count <= UI_MAX_ANIMATIONS; ++count)
+        for (uint32_t target = 0u; target <= count; ++target)
+            for (uint32_t duplicates = 0u; duplicates < 2u; ++duplicates)
+                for (uint32_t toward = 0u; toward < 2u; ++toward)
+                    for (uint32_t delta = 0u; delta < 5u; ++delta)
+                    {
+                        const uint32_t id = target + 100u;
+                        UiAnimation expected[UI_MAX_ANIMATIONS];
+                        ui->animationCount = count;
+                        ui->deltaSeconds = deltas[delta];
+                        for (uint32_t i = 0u; i < UI_MAX_ANIMATIONS; ++i)
+                        {
+                            const uint32_t key = duplicates && i > target && (i & 1u)
+                                ? id : i + 100u;
+                            const float value = (float)(i % 17u) / 16.0f;
+                            ui->animations[i] = (UiAnimation){key, value};
+                            expected[i] = ui->animations[i];
+                        }
+                        uint32_t found = count;
+                        for (uint32_t i = 0u; i < count; ++i)
+                            if (expected[i].id == id) { found = i; break; }
+                        uint32_t expectedCount = count;
+                        float expectedValue = toward ? 1.0f : 0.0f;
+                        if (found < count)
+                        {
+                            double step = 12.0 * (double)deltas[delta];
+                            if (step < 0.0) step = 0.0;
+                            if (step > 1.0) step = 1.0;
+                            expectedValue = (float)((double)expected[found].value +
+                                (expectedValue - expected[found].value) * step);
+                            expected[found].value = expectedValue;
+                        }
+                        else if (count < UI_MAX_ANIMATIONS)
+                        {
+                            expected[count] = (UiAnimation){id, expectedValue};
+                            ++expectedCount;
+                        }
+                        const float actual = UiAnimate(ui, id, toward != 0u);
+                        if (actual != expectedValue || ui->animationCount != expectedCount)
+                            identical = false;
+                        for (uint32_t i = 0u; i < UI_MAX_ANIMATIONS; ++i)
+                            if (ui->animations[i].id != expected[i].id ||
+                                ui->animations[i].value != expected[i].value)
+                                identical = false;
+                        ++cases;
+                    }
+    CHECK(identical && cases == 24500u, "animation lookup preserves all 24500 state cases");
+    ui->animationCount = 0u;
+}
+
 LAIUE_TEST_ENTRY(UiTestEntryPoint)
 {
     UiContext* ui = (UiContext*)PlatformAllocate(sizeof(UiContext), true);
@@ -964,6 +1019,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestFrameStateAndScale(ui);
     TestSegmentedSelectionOrder(ui);
     TestSegmentedSeam(ui);
+    TestAnimationLookup(ui);
 
     WriteText("checks=");
     WriteUnsigned(gChecks);

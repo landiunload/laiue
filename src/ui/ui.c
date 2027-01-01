@@ -299,14 +299,19 @@ float UiLabelValueRow(UiContext* ui, float x, float width, float y,
 float UiAnimate(UiContext* ui, uint32_t id, bool towardOne)
 {
     UiAnimation* animation = NULL;
-    for (uint32_t i = 0; i < ui->animationCount; ++i)
+    uint32_t i = 0;
+    // Scan four adjacent slots at a time, retaining first-match priority.
+    for (; i + 3u < ui->animationCount; i += 4u)
     {
-        if (ui->animations[i].id == id)
-        {
-            animation = &ui->animations[i];
-            break;
-        }
+        const UiAnimation* group = &ui->animations[i];
+        if (group[0].id == id) { animation = &ui->animations[i]; break; }
+        if (group[1].id == id) { animation = &ui->animations[i + 1u]; break; }
+        if (group[2].id == id) { animation = &ui->animations[i + 2u]; break; }
+        if (group[3].id == id) { animation = &ui->animations[i + 3u]; break; }
     }
+    if (animation == NULL)
+        for (; i < ui->animationCount; ++i)
+            if (ui->animations[i].id == id) { animation = &ui->animations[i]; break; }
     if (animation == NULL)
     {
         if (ui->animationCount == UI_MAX_ANIMATIONS)
