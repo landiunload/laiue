@@ -838,6 +838,10 @@ laiue_add_harness(laiue_input_state_test InputStateTestEntryPoint
     STATIC INCLUDES "${laiue_src}" "${laiue_src}/graphics"
     LIBRARIES laiue::math_support TEST laiue.input.state)
 
+# Internal scalar math is independent of graphics and the native window backend.
+laiue_add_harness(laiue_scalar_math_test ScalarMathTestEntryPoint scalar_math_test.c
+    STATIC LIBRARIES laiue::math_support TEST laiue.math.scalar)
+
 # Audio. The offscreen backend needs no sound device.
 if(TARGET laiue_audio)
     laiue_add_harness(laiue_audio_api_test AudioApiTestEntryPoint audio_api_test.c
