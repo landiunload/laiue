@@ -308,7 +308,15 @@ bool Matrix4Invert(const float matrix[16], float out[16])
     {
         for (int32_t column = 0; column < 4; ++column)
         {
-            out[row * 4 + column] = (float)work[row][4 + column];
+            const double value = work[row][4 + column];
+            // A mathematically invertible matrix may have no finite
+            // binary32 inverse. Do not report a successful unusable result.
+            if (!(value >= -FLT_MAX && value <= FLT_MAX))
+            {
+                Matrix4Identity(out);
+                return false;
+            }
+            out[row * 4 + column] = (float)value;
         }
     }
     return true;

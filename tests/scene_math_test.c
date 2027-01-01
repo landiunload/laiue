@@ -300,6 +300,29 @@ static void TestInvert(void)
            "a singular matrix is rejected");
 }
 
+static void TestInvertRepresentableResult(void)
+{
+    /* Unit triangular matrices have exact determinant one. The inverse's
+     * upper-right coefficient is -s^3, which is not always binary32. */
+    const float tooLarge[16] = {
+        1,0x1p50f,0,0, 0,1,0x1p50f,0, 0,0,1,0x1p50f, 0,0,0,1};
+    const float finite[16] = {
+        1,0x1p40f,0,0, 0,1,0x1p40f,0, 0,0,1,0x1p40f, 0,0,0,1};
+    const float expected[16] = {
+        1,-0x1p40f,0x1p80f,-0x1p120f,
+        0,1,-0x1p40f,0x1p80f,
+        0,0,1,-0x1p40f, 0,0,0,1};
+    float out[16];
+    Expect(!Matrix4Invert(tooLarge, out) && IsIdentity(out),
+           "unrepresentable inverse is rejected with identity");
+    memcpy(out, tooLarge, sizeof(out));
+    Expect(!Matrix4Invert(out, out) && IsIdentity(out),
+           "in-place unrepresentable inverse is rejected with identity");
+    Expect(Matrix4Invert(finite, out), "large representable inverse builds");
+    for (int i = 0; i < 16; ++i)
+        Expect(out[i] == expected[i], "large representable inverse is exact");
+}
+
 static void TestInvertRowPermutations(void)
 {
     // Every row permutation and sign mask of a monomial matrix has a
@@ -526,6 +549,7 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
     TestLookAtGuardBoundaries();
     TestMultiplyOverlap();
     TestInvert();
+    TestInvertRepresentableResult();
     TestInvertRowPermutations();
     TestViewRay();
     TestViewRayLargeDirection();
