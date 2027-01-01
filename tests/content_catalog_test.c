@@ -114,6 +114,13 @@ static bool DirectoryContainsExactName(const wchar_t *directory, const wchar_t *
 }
 #endif
 
+static uint32_t PublishDefault(void *context)
+{
+    LaiueContentCatalog **result = (LaiueContentCatalog **)context;
+    *result = LaiueContentCatalogDefault();
+    return 0u;
+}
+
 LAIUE_TEST_ENTRY(ContentCatalogTestEntryPoint)
 {
     CatalogTestPaths *paths = PlatformAllocate(sizeof(*paths), true);
@@ -262,6 +269,24 @@ LAIUE_TEST_ENTRY(ContentCatalogTestEntryPoint)
     CatalogExpect(!LaiueContentCatalogBuildPath(catalog, LAIUE_CONTENT_SHADER_PACK, L"../Beta.lsp",
                                                 NULL, paths->built, LAIUE_CONTENT_PATH_CAPACITY),
                   "path traversal rejection");
+    CatalogExpect(
+        Join(paths->copiedRoot, LAIUE_CONTENT_PATH_CAPACITY, paths->texturePack, L"ui/icon.lt"),
+        "nested resource reference path");
+    uint32_t required = 1u;
+    while (paths->copiedRoot[required - 1u])
+        ++required;
+    CatalogExpect(LaiueContentCatalogBuildResourcePath(catalog, LAIUE_CONTENT_TEXTURE_PACK,
+                                                       L"Neutral.ltp", L"ui/icon", L".lt",
+                                                       paths->built, required) &&
+                      WideEquals(paths->built, paths->copiedRoot),
+                  "resource fits exactly with extension");
+    CatalogExpect(!LaiueContentCatalogBuildResourcePath(catalog, LAIUE_CONTENT_TEXTURE_PACK,
+                                                        L"Neutral.ltp", L"ui/icon", L".lt",
+                                                        paths->built, required - 1u),
+                  "resource capacity includes terminator");
+    CatalogExpect(!LaiueContentCatalogBuildPath(catalog, LAIUE_CONTENT_TEXTURE_PACK, L"Neutral.ltp",
+                                                L"ui/icon.lt", paths->built, required),
+                  "a regular child must remain a single leaf");
 
     CatalogExpect(
         LaiueContentCatalogSetActivePack(catalog, LAIUE_CONTENT_TEXTURE_PACK, L"Neutral.ltp"),
@@ -365,7 +390,19 @@ LAIUE_TEST_ENTRY(ContentCatalogTestEntryPoint)
                   "formats missing from formats.txt must keep their own order after it");
 
     CatalogExpect(PlatformDeleteFile(paths->built), "formats.txt cleanup");
+
+    /* Private teardown and first use of the shared catalog may overlap. */
+    LaiueContentCatalog *shared = NULL;
+    PlatformThread publisher;
+    CatalogExpect(PlatformThreadStart(&publisher, PublishDefault, (void *)&shared),
+                  "start catalog publisher");
     LaiueContentCatalogDestroy(catalog);
+    PlatformThreadJoin(&publisher);
+    CatalogExpect(
+        shared != NULL && shared == LaiueContentCatalogDefault() &&
+            LaiueContentCatalogGetRoot(shared, paths->copiedRoot, LAIUE_CONTENT_PATH_CAPACITY) &&
+            WideEquals(paths->copiedRoot, paths->executable),
+        "default catalog survives independent teardown");
     PlatformFree(paths);
     LAIUE_TEST_SUCCESS();
 }
