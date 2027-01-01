@@ -198,6 +198,44 @@ static void CheckDamage(void)
     Replace(bytes, END);
 }
 
+/* With 48 bytes of framing, the first 2 KiB after the marker include
+ * exactly one byte of the next header. */
+static const uint32_t sizes[] = {1999u, 3u, 0u, 2000u, 2001u, 8192u, 7u};
+
+typedef struct ScanCheck
+{
+    uint32_t seen;
+    uint32_t stopAt;
+} ScanCheck;
+
+static bool VisitWindow(void *context, uint64_t sequence, const void *bytes, uint32_t size)
+{
+    ScanCheck *check = context;
+    const uint32_t i = check->seen++;
+    CHECK(i < sizeof(sizes) / sizeof(*sizes) && sequence == i + 1u && size == sizes[i]);
+    CHECK(!size || (bytes && memcmp(bytes, large + i, size) == 0));
+    return sequence != check->stopAt;
+}
+
+static void CheckScanWindows(void)
+{
+    const LaiueJournalServiceV1 *api = LaiueJournalGetStaticServiceV1();
+    const uint32_t count = sizeof(sizes) / sizeof(*sizes);
+    LaiueJournal *journal = NULL;
+    CHECK(api->create(path, sizeof(large), &journal) == LAIUE_JOURNAL_OK);
+    for (uint32_t i = 0u; i < count; ++i)
+        CHECK(api->append(journal, i, large + i, sizes[i]) == LAIUE_JOURNAL_OK);
+    api->close(journal);
+    CHECK(api->open(path, sizeof(large), count, &journal) == LAIUE_JOURNAL_OK);
+    ScanCheck check = {0u, 2u};
+    CHECK(api->replay(journal, VisitWindow, &check) == LAIUE_JOURNAL_STOPPED && check.seen == 2u);
+    CHECK(api->sequence(journal) == count);
+    check.seen = check.stopAt = 0u;
+    CHECK(api->replay(journal, VisitWindow, &check) == LAIUE_JOURNAL_OK && check.seen == count);
+    api->close(journal);
+    CHECK(PlatformFileDeleteUtf8(path));
+}
+
 LAIUE_TEST_ENTRY(JournalTestEntryPoint)
 {
     static const char digits[] = "0123456789abcdef";
@@ -223,5 +261,6 @@ LAIUE_TEST_ENTRY(JournalTestEntryPoint)
     CHECK(LaiueJournalReplay(journal, Verify, &seen) == LAIUE_JOURNAL_OK && seen == 4u);
     LaiueJournalClose(journal);
     CHECK(PlatformFileDeleteUtf8(path));
+    CheckScanWindows();
     LAIUE_TEST_SUCCESS();
 }

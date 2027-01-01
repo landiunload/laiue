@@ -28,17 +28,7 @@ uint32_t PlatformJournalOpen(PlatformJournalFile *file, const char *path, bool c
                              uint64_t *size);
 bool PlatformJournalSize(PlatformJournalFile *file, uint64_t *size);
 
-#if defined(_WIN32)
 bool PlatformJournalRead(PlatformJournalFile *file, uint64_t offset, void *data, uint32_t bytes);
-#else
-static inline bool PlatformJournalRead(PlatformJournalFile *file, uint64_t offset, void *data,
-                                       uint32_t bytes)
-{
-    uint32_t count = 0u;
-    return file != NULL && PlatformFileReadAt(&file->stream, offset, data, bytes, &count) &&
-           count == bytes;
-}
-#endif
 
 /* Append is exact on success. A failure can leave an incomplete tail.
  * Call Sync before acknowledging a commit, and after recovery on reopen. */
