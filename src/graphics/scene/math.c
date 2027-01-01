@@ -325,6 +325,14 @@ bool ViewRayThroughScreenPoint(const float viewProjection[16], float ndcX, float
            ViewRayFromInverse(inverse, ndcX, ndcY, outOrigin, outDirection);
 }
 
+/* The determinant deliberately subtracts translation terms before adding
+ * the screen contribution. Windows clang-cl /fp:fast can regroup them,
+ * losing that contribution at large translations. Keep this SDK helper
+ * precise, including when called through the LTO-built wrapper. */
+#if defined(_MSC_VER) && defined(__clang__)
+#pragma float_control(precise, on, push)
+__declspec(noinline)
+#endif
 bool ViewRayFromInverse(const float inverse[16], float ndcX, float ndcY, float outOrigin[3],
                         float outDirection[3])
 {
@@ -365,3 +373,6 @@ bool ViewRayFromInverse(const float inverse[16], float ndcX, float ndcY, float o
     }
     return true;
 }
+#if defined(_MSC_VER) && defined(__clang__)
+#pragma float_control(pop)
+#endif
