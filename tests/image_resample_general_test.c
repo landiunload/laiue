@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 static void Expect(bool condition, const char *message)
 {
@@ -130,6 +131,28 @@ static void CheckOne(uint32_t sourceWidth, uint32_t sourceHeight, uint32_t destW
     }
 }
 
+static void CheckMixedScale(uint32_t width, uint32_t height, uint32_t side)
+{
+    uint32_t state = 0x86c03e51u;
+    const size_t inputBytes = (size_t)width * height * 4u;
+    const size_t stride = (size_t)side * 4u;
+    const size_t outputBytes = stride * side;
+    Expect(inputBytes <= sizeof(g_source) && outputBytes + stride <= sizeof(g_output),
+           "mixed image and guard row must fit");
+    FillRandom(g_source, inputBytes, &state);
+
+    // Keep distinct RGB even when every sample has zero weight.
+    for (unsigned pass = 0u; pass < 2u; ++pass)
+    {
+        for (size_t i = 3u; i < inputBytes; i += 4u)
+            g_source[i] = (uint8_t)(pass ? 0u : (g_source[i] & 127u));
+        memset(g_output, 0xa5, outputBytes + stride);
+        CheckOne(width, height, side, side, "mixed scale must preserve RGBA and repeat boundaries");
+        for (size_t i = 0u; i < stride; ++i)
+            Expect(g_output[outputBytes + i] == 0xa5u, "mixed scale overwrote the guard row");
+    }
+}
+
 static uint64_t HashBytes(uint64_t hash, const uint8_t *bytes, size_t count)
 {
     for (size_t index = 0; index < count; ++index)
@@ -141,7 +164,7 @@ static uint64_t HashBytes(uint64_t hash, const uint8_t *bytes, size_t count)
 }
 
 #define CHAIN_SIDE 256u
-#define CHAIN_BYTES (CHAIN_SIDE * CHAIN_SIDE * 4u)
+#define CHAIN_BYTES ((size_t)CHAIN_SIDE * CHAIN_SIDE * 4u)
 #define CHAIN_CHECKSUM 0x9ad25e9b6cea9c76ull
 
 static uint8_t g_chainSource[CHAIN_BYTES];
@@ -192,7 +215,7 @@ LAIUE_TEST_ENTRY(ImageResampleGeneralTestEntryPoint)
 
     // Прямоугольники: 64×7 к 1..72×1..72 — широкие и высокие выходы,
     // смешанный масштаб в обе стороны.
-    FillRandom(g_source, 64u * 7u * 4u, &state);
+    FillRandom(g_source, (size_t)64u * 7u * 4u, &state);
     for (uint32_t destWidth = 1u; destWidth <= 72u; ++destWidth)
     {
         for (uint32_t destHeight = 1u; destHeight <= 72u; ++destHeight)
@@ -202,7 +225,7 @@ LAIUE_TEST_ENTRY(ImageResampleGeneralTestEntryPoint)
         }
     }
 
-    FillRandom(g_source, 7u * 64u * 4u, &state);
+    FillRandom(g_source, (size_t)7u * 64u * 4u, &state);
     for (uint32_t destWidth = 1u; destWidth <= 72u; ++destWidth)
     {
         for (uint32_t destHeight = 1u; destHeight <= 72u; ++destHeight)
@@ -213,7 +236,7 @@ LAIUE_TEST_ENTRY(ImageResampleGeneralTestEntryPoint)
     }
 
     // Одна строка / один столбец в обе стороны.
-    FillRandom(g_source, MAX_SIDE * 4u, &state);
+    FillRandom(g_source, (size_t)MAX_SIDE * 4u, &state);
     for (uint32_t source = 1u; source <= 200u; ++source)
     {
         for (uint32_t dest = 1u; dest <= 200u; ++dest)
@@ -238,17 +261,24 @@ LAIUE_TEST_ENTRY(ImageResampleGeneralTestEntryPoint)
     }
 
     // Специально смешанный масштаб с большим коэффициентом.
-    FillRandom(g_source, 512u * 8u * 4u, &state);
+    FillRandom(g_source, (size_t)512u * 8u * 4u, &state);
     CheckOne(512u, 8u, 8u, 512u, "mixed down/up must match the general path");
     CheckOne(8u, 512u, 512u, 8u, "mixed up/down must match the general path");
     ++cases;
 
     // Distinct source rows and noninteger vertical ratios exercise repeated rows
     // without assuming that every output row repeats the same number of times.
-    FillRandom(g_source, 17u * 11u * 4u, &state);
+    FillRandom(g_source, (size_t)17u * 11u * 4u, &state);
     CheckOne(17u, 11u, 49u, 53u, "noninteger expansion must preserve repeated rows");
     CheckOne(17u, 11u, 17u, 53u, "vertical-only expansion must preserve repeated rows");
     CheckOne(17u, 11u, 49u, 11u, "horizontal-only expansion must not repeat rows");
+    // One extra row or column, uneven runs, and a single source row or column.
+    CheckMixedScale(129u, 127u, 128u);
+    CheckMixedScale(127u, 129u, 128u);
+    CheckMixedScale(511u, 13u, 127u);
+    CheckMixedScale(13u, 511u, 127u);
+    CheckMixedScale(257u, 1u, 65u);
+    CheckMixedScale(1u, 257u, 65u);
     CheckMipChain();
 
     Expect(cases >= 20000u, "coverage must stay wide");

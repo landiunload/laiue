@@ -1,11 +1,10 @@
 // Узкий стенд ресемплера изображений. В обычную сборку и в CTest не
 // входит: включается опцией LAIUE_BUILD_BENCHMARKS и запускается руками.
 //
-// Измеряются три вида вызовов, какие делает сборка текстурного пака
-// (`texture_build.c`, `WriteSliceChain`): приведение источника к общему
-// размеру пака (1:1, увеличение и точное уменьшение вдвое) и цепочка
-// мипов. Стенд печатает по строке `RESULT` на нагрузку и контрольную
-// сумму выхода, чтобы baseline и candidate можно было сверить побайтово.
+// Стенд повторяет операции WriteSliceChain при сборке текстурного пака.
+// Он измеряет приведение к общему размеру, включая смешанный масштаб
+// прямоугольных текстур, и построение цепочки мипов. Вместе с временем
+// выводится контрольная сумма результата.
 //
 // Baseline и candidate — это два exe, собранные из одного текста до и
 // после правки `ImageResample`; внешний скрипт чередует их запуски.
@@ -23,8 +22,8 @@
 #define ITERATIONS 10u
 
 #define CHAIN_SIDE 256u
-#define SOURCE_BYTES (1024u * 1024u * 4u)
-#define DESTINATION_BYTES (2u * 1024u * 1024u)
+#define SOURCE_BYTES ((size_t)1024u * 1024u * 4u)
+#define DESTINATION_BYTES ((size_t)2u * 1024u * 1024u)
 
 static volatile uint64_t benchmarkSink;
 static volatile uint64_t benchmarkChecksum;
@@ -146,15 +145,36 @@ typedef struct Workload
 } Workload;
 
 static const Workload WORKLOADS[] = {
-    { "up_16_to_256", 16u, 16u, 256u, 256u, false },
-    { "up_64_to_256", 64u, 64u, 256u, 256u, false },
-    { "up_100_to_256", 100u, 100u, 256u, 256u, false },
-    { "up_128_to_512", 128u, 128u, 512u, 512u, false },
-    { "copy_256", 256u, 256u, 256u, 256u, false },
-    { "down_half_256_to_128", 256u, 256u, 128u, 128u, false },
-    { "down_1024_to_256", 1024u, 1024u, 256u, 256u, false },
-    { "down_100_to_64", 100u, 100u, 64u, 64u, false },
-    { "chain_256", CHAIN_SIDE, CHAIN_SIDE, 0u, 0u, true },
+    {"up_16_to_256", 16u, 16u, 256u, 256u, false},
+    {"up_64_to_256", 64u, 64u, 256u, 256u, false},
+    {"up_100_to_256", 100u, 100u, 256u, 256u, false},
+    {"up_128_to_512", 128u, 128u, 512u, 512u, false},
+    {"copy_256", 256u, 256u, 256u, 256u, false},
+    {"down_half_256_to_128", 256u, 256u, 128u, 128u, false},
+    {"down_1024_to_256", 1024u, 1024u, 256u, 256u, false},
+    {"down_100_to_64", 100u, 100u, 64u, 64u, false},
+    {"chain_256", CHAIN_SIDE, CHAIN_SIDE, 0u, 0u, true},
+    {"wide_strip", 1024u, 16u, 256u, 256u, false},
+    {"tall_strip", 16u, 1024u, 256u, 256u, false},
+    {"wide_odd", 511u, 95u, 256u, 256u, false},
+    {"tall_odd", 95u, 511u, 256u, 256u, false},
+    {"wide_near", 257u, 255u, 256u, 256u, false},
+    {"tall_near", 255u, 257u, 256u, 256u, false},
+    {"wide_half", 512u, 255u, 256u, 256u, false},
+    {"tall_half", 255u, 512u, 256u, 256u, false},
+    {"wide_almost", 777u, 255u, 256u, 256u, false},
+    {"tall_almost", 255u, 777u, 256u, 256u, false},
+    {"tall_small", 204u, 512u, 256u, 256u, false},
+    {"tall_middle", 180u, 768u, 256u, 256u, false},
+    {"tall_third", 83u, 1024u, 256u, 256u, false},
+    {"tall_line", 1u, 512u, 256u, 23u, false},
+    {"wide_line", 512u, 1u, 1u, 256u, false},
+    {"down_square", 257u, 257u, 256u, 256u, false},
+    {"down_sparse", 512u, 512u, 255u, 255u, false},
+    {"down_stripe", 256u, 512u, 256u, 256u, false},
+    {"down_column", 512u, 256u, 256u, 256u, false},
+    {"down_2wide", 513u, 512u, 256u, 256u, false},
+    {"up_near", 255u, 255u, 256u, 256u, false},
 };
 
 static size_t ChainBytes(uint32_t side)
