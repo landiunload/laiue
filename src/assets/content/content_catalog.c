@@ -171,7 +171,11 @@ LaiueContentCatalog *LaiueContentCatalogCreate(const wchar_t *rootDirectory)
 
 void LaiueContentCatalogDestroy(LaiueContentCatalog *catalog)
 {
-    if (catalog == NULL || catalog == g_defaultCatalog)
+    /* A private catalog may be destroyed while another thread publishes
+     * the default. Only read its pointer after the release store. */
+    if (catalog == NULL ||
+        (PlatformAtomicLoadU32Acquire(&g_defaultCatalogState) == DEFAULT_CATALOG_READY &&
+         catalog == g_defaultCatalog))
         return;
     PlatformRwLockDestroy(&catalog->lock);
     PlatformFree(catalog);
@@ -204,35 +208,28 @@ LaiueContentCatalog *LaiueContentCatalogDefault(void)
     return state == DEFAULT_CATALOG_READY ? g_defaultCatalog : NULL;
 }
 
+/* The root and format table are immutable. Only active-pack operations
+ * and enumeration must coordinate with active.txt updates. */
 bool LaiueContentCatalogGetRoot(LaiueContentCatalog *catalog, wchar_t *destination,
                                 uint32_t capacity)
 {
     if (catalog == NULL || destination == NULL || capacity <= catalog->rootLength)
         return false;
-    PlatformRwLockAcquireShared(&catalog->lock);
     memcpy(destination, catalog->root, (size_t)(catalog->rootLength + 1U) * sizeof(wchar_t));
-    PlatformRwLockReleaseShared(&catalog->lock);
     return true;
 }
 
-static bool ChildNameIsSafe(const wchar_t* name)
+/* The caller validates the child as either a leaf or a relative resource. */
+static bool BuildPath(LaiueContentCatalog *catalog, LaiueContentType type, const wchar_t *name,
+                      const wchar_t *child, const wchar_t *extension, wchar_t *destination,
+                      uint32_t capacity)
 {
-    return name == NULL || LaiueContentNameIsSafe(name);
-}
-
-static bool BuildPathUnlocked(LaiueContentCatalog *catalog, LaiueContentType type,
-                              const wchar_t *name, const wchar_t *childName, wchar_t *destination,
-                              uint32_t capacity)
-{
-    const LaiueContentFormat* format = LaiueContentFormatGet(type);
-    if (catalog == NULL || format == NULL || destination == NULL || capacity == 0U ||
+    const LaiueContentFormat *format = LaiueContentFormatGet(type);
+    if (format == NULL ||
         (name != NULL && (!LaiueContentNameIsSafe(name) || !LaiueContentNameMatches(type, name))) ||
-        !ChildNameIsSafe(childName))
+        !LaiueContentCatalogGetRoot(catalog, destination, capacity))
         return false;
 
-    if (catalog->rootLength + 1U > capacity)
-        return false;
-    memcpy(destination, catalog->root, (size_t)(catalog->rootLength + 1U) * sizeof(wchar_t));
     uint32_t length = catalog->rootLength;
     if (!AppendSeparator(destination, capacity, &length) ||
         !AppendText(destination, capacity, &length, format->directoryName))
@@ -240,30 +237,9 @@ static bool BuildPathUnlocked(LaiueContentCatalog *catalog, LaiueContentType typ
     if (name != NULL && (!AppendSeparator(destination, capacity, &length) ||
                          !AppendText(destination, capacity, &length, name)))
         return false;
-    if (childName != NULL && (!AppendSeparator(destination, capacity, &length) ||
-                              !AppendText(destination, capacity, &length, childName)))
+    if (child != NULL && (!AppendSeparator(destination, capacity, &length) ||
+                          !AppendText(destination, capacity, &length, child)))
         return false;
-    return true;
-}
-
-// Путь к ресурсу внутри пака. Имя ресурса вправе содержать '/', и
-// каждый его сегмент проверяется отдельно: разбирать путь целиком
-// значило бы решать, что делать с `..`, а так этот вопрос не возникает.
-static bool BuildResourcePathUnlocked(LaiueContentCatalog *catalog, LaiueContentType packType,
-                                      const wchar_t *packName, const wchar_t *resourcePath,
-                                      const wchar_t *extension, wchar_t *destination,
-                                      uint32_t capacity)
-{
-    if (resourcePath == NULL || !LaiueContentPathIsSafe(resourcePath)) return false;
-    if (!BuildPathUnlocked(catalog, packType, packName, NULL, destination, capacity)) return false;
-
-    uint32_t length = 0;
-    while (destination[length] != 0) ++length;
-    if (!AppendSeparator(destination, capacity, &length) ||
-        !AppendText(destination, capacity, &length, resourcePath))
-    {
-        return false;
-    }
     return extension == NULL || AppendText(destination, capacity, &length, extension);
 }
 
@@ -272,42 +248,22 @@ bool LaiueContentCatalogBuildResourcePath(LaiueContentCatalog *catalog, LaiueCon
                                           const wchar_t *extension, wchar_t *destination,
                                           uint32_t capacity)
 {
-    if (catalog == NULL) return false;
-    PlatformRwLockAcquireShared(&catalog->lock);
-    bool built = BuildResourcePathUnlocked(catalog, packType, packName, resourcePath, extension,
-                                           destination, capacity);
-    PlatformRwLockReleaseShared(&catalog->lock);
-    return built;
+    return catalog != NULL && resourcePath != NULL && LaiueContentPathIsSafe(resourcePath) &&
+           BuildPath(catalog, packType, packName, resourcePath, extension, destination, capacity);
 }
 
 bool LaiueContentCatalogBuildPath(LaiueContentCatalog *catalog, LaiueContentType type,
                                   const wchar_t *name, const wchar_t *childName,
                                   wchar_t *destination, uint32_t capacity)
 {
-    if (catalog == NULL)
-        return false;
-    PlatformRwLockAcquireShared(&catalog->lock);
-    bool built = BuildPathUnlocked(catalog, type, name, childName, destination, capacity);
-    PlatformRwLockReleaseShared(&catalog->lock);
-    return built;
+    return catalog != NULL && (childName == NULL || LaiueContentNameIsSafe(childName)) &&
+           BuildPath(catalog, type, name, childName, NULL, destination, capacity);
 }
 
-static bool BuildDirectoryPathUnlocked(LaiueContentCatalog *catalog, LaiueContentType type,
-                                       const wchar_t *suffix, wchar_t *destination,
-                                       uint32_t capacity)
+static bool BuildDirectoryPath(LaiueContentCatalog *catalog, LaiueContentType type,
+                               const wchar_t *suffix, wchar_t *destination, uint32_t capacity)
 {
-    const LaiueContentFormat* format = LaiueContentFormatGet(type);
-    if (catalog == NULL || format == NULL || destination == NULL || capacity == 0U ||
-        catalog->rootLength + 1U > capacity)
-        return false;
-
-    memcpy(destination, catalog->root, (size_t)(catalog->rootLength + 1U) * sizeof(wchar_t));
-    uint32_t length = catalog->rootLength;
-    if (!AppendSeparator(destination, capacity, &length) ||
-        !AppendText(destination, capacity, &length, format->directoryName))
-        return false;
-    return suffix == NULL || (AppendSeparator(destination, capacity, &length) &&
-                              AppendText(destination, capacity, &length, suffix));
+    return BuildPath(catalog, type, NULL, suffix, NULL, destination, capacity);
 }
 
 // Строка formats.txt против расширения из `defaults`. Точка в начале
@@ -338,10 +294,8 @@ static uint8_t *ReadFormatsFile(LaiueContentCatalog *catalog, LaiueContentType p
     wchar_t *path = AllocatePathBuffer();
     if (path == NULL) return NULL;
 
-    PlatformRwLockAcquireShared(&catalog->lock);
-    bool built = BuildDirectoryPathUnlocked(catalog, packType, FORMATS_FILE_NAME, path,
-                                            LAIUE_CONTENT_PATH_CAPACITY);
-    PlatformRwLockReleaseShared(&catalog->lock);
+    const bool built =
+        BuildDirectoryPath(catalog, packType, FORMATS_FILE_NAME, path, LAIUE_CONTENT_PATH_CAPACITY);
 
     uint8_t *bytes = NULL;
     uint64_t size = 0U;
@@ -437,8 +391,7 @@ static bool ReadActivePackNameUnlocked(LaiueContentCatalog *catalog, LaiueConten
 
     wchar_t* path = AllocatePathBuffer();
     if (path == NULL) return false;
-    if (!BuildDirectoryPathUnlocked(catalog, type, ACTIVE_FILE_NAME, path,
-                                    LAIUE_CONTENT_PATH_CAPACITY))
+    if (!BuildDirectoryPath(catalog, type, ACTIVE_FILE_NAME, path, LAIUE_CONTENT_PATH_CAPACITY))
     {
         PlatformFree(path);
         return false;
@@ -628,8 +581,8 @@ bool LaiueContentCatalogEnumerate(LaiueContentCatalog *catalog, LaiueContentType
 
     PlatformRwLockAcquireShared(&catalog->lock);
     wchar_t* directoryPath = AllocatePathBuffer();
-    if (directoryPath == NULL || !BuildDirectoryPathUnlocked(catalog, type, NULL, directoryPath,
-                                                             LAIUE_CONTENT_PATH_CAPACITY))
+    if (directoryPath == NULL ||
+        !BuildDirectoryPath(catalog, type, NULL, directoryPath, LAIUE_CONTENT_PATH_CAPACITY))
     {
         PlatformFree(directoryPath);
         PlatformRwLockReleaseShared(&catalog->lock);
@@ -805,8 +758,8 @@ static bool ContentPathMatchesStorageUnlocked(LaiueContentCatalog *catalog, Laiu
     const LaiueContentFormat* format = LaiueContentFormatGet(type);
     if (format == NULL) return false;
     wchar_t* directoryPath = AllocatePathBuffer();
-    if (directoryPath == NULL || !BuildDirectoryPathUnlocked(catalog, type, NULL, directoryPath,
-                                                             LAIUE_CONTENT_PATH_CAPACITY))
+    if (directoryPath == NULL ||
+        !BuildDirectoryPath(catalog, type, NULL, directoryPath, LAIUE_CONTENT_PATH_CAPACITY))
     {
         PlatformFree(directoryPath);
         return false;
@@ -853,8 +806,8 @@ bool LaiueContentCatalogSetActivePack(LaiueContentCatalog *catalog, LaiueContent
 
     PlatformRwLockAcquireExclusive(&catalog->lock);
     wchar_t* path = AllocatePathBuffer();
-    if (path == NULL || !BuildDirectoryPathUnlocked(catalog, type, ACTIVE_FILE_NAME, path,
-                                                    LAIUE_CONTENT_PATH_CAPACITY))
+    if (path == NULL ||
+        !BuildDirectoryPath(catalog, type, ACTIVE_FILE_NAME, path, LAIUE_CONTENT_PATH_CAPACITY))
     {
         PlatformFree(path);
         PlatformRwLockReleaseExclusive(&catalog->lock);
