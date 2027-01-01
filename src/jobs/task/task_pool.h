@@ -17,6 +17,7 @@ typedef struct LaiueTaskExecutor
 {
     // Initialize to the complete caller-owned descriptor size before GetExecutor.
     uint32_t structSize;
+    // Pass this context to the run function from the same descriptor.
     void *context;
     // Synchronous: every index in [0, count) completes exactly once before
     // returning. grain is the maximum range length; zero means one. count==0,
@@ -25,9 +26,10 @@ typedef struct LaiueTaskExecutor
                 void *jobContext);
 } LaiueTaskExecutor;
 
-// threadCount includes the calling thread and must be in [1, 64]. Workers are
-// persistent; dispatch does not allocate. NULL reports invalid count or failure
-// to create the complete pool, after cleaning up any partially created workers.
+// threadCount includes the caller and must be in [1, 64]. A caller-only pool
+// needs no mutexes, conditions or worker threads. Otherwise the pool starts
+// threadCount - 1 persistent workers. Dispatch does not allocate. Failure
+// joins any workers already started and returns NULL.
 LAIUE_TASK_API LaiueTaskPool *LaiueTaskPoolCreate(uint32_t threadCount);
 
 // A pool has one dispatching owner. run is non-reentrant: do not run or destroy

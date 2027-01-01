@@ -194,6 +194,23 @@ laiue_add_harness(laiue_task_queue_start_test TaskQueueStartEntry task_queue_sta
     STATIC LIBRARIES laiue::platform_support TEST laiue.task.queue_start TIMEOUT 30)
 laiue_add_harness(laiue_task_pool_test TaskPoolTestEntryPoint task_pool_test.c
     LIBRARIES laiue::task laiue::platform_support TEST laiue.task.pool TIMEOUT 20)
+
+# Keep fault injection local to this copy of the pool.
+configure_file("${laiue_src}/jobs/task/task_pool.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/task_pool_start_subject.c" COPYONLY)
+add_library(laiue_task_pool_start_subject OBJECT
+    "${CMAKE_CURRENT_BINARY_DIR}/task_pool_start_subject.c")
+target_link_libraries(laiue_task_pool_start_subject PRIVATE laiue_common)
+target_compile_definitions(laiue_task_pool_start_subject PRIVATE
+    LAIUE_STATIC=1 PlatformAllocate=PoolAllocate PlatformFree=PoolRelease
+    PlatformMutexInitialize=PoolMutexInit PlatformMutexDestroy=PoolMutexDestroy
+    PlatformConditionVariableInitialize=PoolConditionInit
+    PlatformConditionVariableDestroy=PoolConditionDestroy
+    PlatformThreadStart=PoolThreadStart PlatformThreadJoin=PoolThreadJoin)
+laiue_add_harness(laiue_task_pool_start_test TaskPoolStartEntry task_pool_start_test.c
+    $<TARGET_OBJECTS:laiue_task_pool_start_subject>
+    STATIC LIBRARIES laiue::platform_support TEST laiue.task.pool_start TIMEOUT 30)
+
 if(TARGET laiue_csv)
     laiue_add_harness(laiue_csv_test CsvTestEntryPoint csv_test.c
         LIBRARIES laiue::csv TEST laiue.csv.stream)

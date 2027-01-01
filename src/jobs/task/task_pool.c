@@ -37,44 +37,24 @@
 
 static uint64_t SpinBudget(uint32_t work)
 {
-    uint64_t budget = (uint64_t)work * TASK_SPIN_PER_INDEX;
+    // With fewer ranges than participants the caller can lose every
+    // claim too. Park it only after the same brief grace as a worker.
+    uint64_t budget = (uint64_t)(work ? work : 1u) * TASK_SPIN_PER_INDEX;
     return budget > TASK_SPIN_MAX ? TASK_SPIN_MAX : budget;
 }
 
+// A caller-only pool owns just this handle. A parallel pool embeds the
+// handle first, so the opaque pointer also identifies its single allocation.
 struct LaiueTaskPool
 {
-    PlatformMutex mutex;
-    PlatformConditionVariable startCondition;
-    // The barrier has a mutex of its own. Workers finish at almost the same
-    // instant, and one shared mutex made every one of them queue behind the
-    // others just to report completion, with the dispatcher queued last.
-    PlatformMutex doneMutex;
-    PlatformConditionVariable doneCondition;
-    PlatformThread workers[TASK_MAX_THREADS - 1u];
-    // Read by every participant in the bounded spin before it parks. The spin
-    // itself uses plain volatile reads: a stale or torn load can cause an extra
-    // spin or a park, never a missed publication. The publication is stored
-    // release and read acquire on the path that starts work without the mutex,
-    // so a participant that observes a new generation also observes the job
-    // description written before it. Thirty-two bits are enough: only equality
-    // against the last observed value is tested, so a wrap is harmless.
-    volatile uint32_t generation;
-    bool stopping;
-    bool mutexReady;
-    bool doneMutexReady;
-    bool startConditionReady;
-    bool doneConditionReady;
-    // Three groups follow, and the padding between them keeps each on its own
-    // cache line. Two of them are written by every participant on the hot
-    // path, and the third is read by every participant; sharing a line would
-    // make each write take the read-only group away from everyone else.
-    // The separation is spelled out as padding rather than as _Alignas,
-    // because the allocator promises sixteen bytes of alignment and would not
-    // honour a declared alignment of sixty-four.
-    char descriptionPadding[64];
-    // Read-only for the whole dispatch. The job is immutable from publication
-    // until all workers finish, and the worker count never changes at all.
     uint32_t workerCount;
+};
+
+typedef struct ParallelPool
+{
+    // Keep the published description and the two contended counters on
+    // separate 64-byte cache lines even with 16-byte allocator alignment.
+    LaiueTaskPool handle;
     uint32_t count;
     uint32_t grain;
     LaiueTaskRangeFunction function;
@@ -86,34 +66,63 @@ struct LaiueTaskPool
     // Counted down atomically: only the worker that brings it to zero has any
     // reason to take the barrier mutex.
     volatile int64_t remainingWorkers;
-};
+    bool stopping;
+    bool mutexReady;
+    bool doneMutexReady;
+    bool startConditionReady;
+    bool doneConditionReady;
+    // Keep the worker countdown off the mutex line as well.
+    char mutexPadding[64 - sizeof(int64_t)];
+    PlatformMutex mutex;
+    PlatformConditionVariable startCondition;
+    // The barrier has a mutex of its own. Workers finish at almost the same
+    // instant, and one shared mutex made every one of them queue behind the
+    // others just to report completion, with the dispatcher queued last.
+    PlatformMutex doneMutex;
+    PlatformConditionVariable doneCondition;
+    // Publish the job with release/acquire. Each worker participates in
+    // every generation, so even across a wrap only equality matters.
+    // Spin on a separate line while the owner writes the next job.
+    volatile uint32_t generation;
+    PlatformThread workers[];
+} ParallelPool;
 
 // Indices one claim takes at the given remainder: a whole number of ranges,
 // and never fewer than one.
-static uint32_t ClaimSpan(uint32_t remaining, uint32_t grain, uint32_t share)
+static uint32_t ClaimSpan(uint32_t remaining, uint32_t grain, uint64_t divisor)
 {
-    uint32_t batch = remaining / share / grain;
-    return batch != 0u ? batch * grain : grain;
+    // One grain is the minimum. The divisor fits a word whenever two
+    // grains or more fit in the share, even for a UINT32_MAX-sized job.
+    if (divisor > remaining / 2u)
+        return grain;
+    return remaining / (uint32_t)divisor * grain;
 }
 
-// Executes the published job and returns how many range indices this
-// participant claimed. The caller turns that into a bounded spin budget, with a
-// one-index minimum for workers between dispatches.
-static uint32_t ExecuteRanges(LaiueTaskPool *pool)
+// A batch always contains at least one range. Subtract before adding
+// so even the final partial range may end at UINT32_MAX.
+static void RunBatch(LaiueTaskRangeFunction function, void *jobContext, uint32_t begin,
+                     uint32_t end, uint32_t grain)
 {
-    // The job description is immutable from publication until the barrier, so
-    // it is read once. Otherwise every claim reloads it: an indirect call to
-    // an unknown callback forbids keeping the fields in registers, and the
-    // atomic cursor shares their cache line and takes it from every other
-    // participant on each claim.
+    while (end - begin > grain)
+    {
+        function(jobContext, begin, begin + grain);
+        begin += grain;
+    }
+    function(jobContext, begin, end);
+}
+
+// Return the number of indices processed for the bounded wait.
+static uint32_t ExecuteRanges(ParallelPool *pool)
+{
+    // The job is immutable until the barrier. Cache its fields across callbacks.
     const uint32_t count = pool->count;
     const uint32_t grain = pool->grain;
     const LaiueTaskRangeFunction function = pool->function;
     void *const jobContext = pool->jobContext;
-    // The worker count is fixed once the pool exists, so the share needs no
-    // publication with the job.
-    const uint32_t share = (pool->workerCount + 1u) * TASK_CLAIM_DIVISOR;
-    uint32_t span = ClaimSpan(count, grain, share);
+    // Combine the two divisors once. Even 64 participants at maximum
+    // grain fit in 64 bits, and ClaimSpan can still divide at 32 bits.
+    const uint64_t divisor = (uint64_t)grain * (pool->handle.workerCount + 1u) * TASK_CLAIM_DIVISOR;
+    uint32_t span = ClaimSpan(count, grain, divisor);
     uint32_t work = 0u;
     for (;;)
     {
@@ -128,20 +137,14 @@ static uint32_t ExecuteRanges(LaiueTaskPool *pool)
         // than assumed. The sum is formed only once it is known not to pass
         // count, so it cannot wrap.
         uint32_t limit = count - begin < span ? count : begin + span;
-        while (begin < limit)
-        {
-            uint32_t remaining = limit - begin;
-            uint32_t length = remaining < grain ? remaining : grain;
-            function(jobContext, begin, begin + length);
-            begin += length;
-            work += length;
-        }
+        RunBatch(function, jobContext, begin, limit, grain);
+        work += limit - begin;
         // The cursor value this claim returned already counts every claim made
         // before it, so the remainder is known rather than guessed. The next
         // claim is a share of what is actually left.
         if (after >= (int64_t)count)
             return work;
-        span = ClaimSpan((uint32_t)((int64_t)count - after), grain, share);
+        span = ClaimSpan((uint32_t)((int64_t)count - after), grain, divisor);
     }
 }
 
@@ -151,7 +154,7 @@ static uint32_t ExecuteRanges(LaiueTaskPool *pool)
 // mutex first, and the release publishes the decrement to the dispatcher's
 // read, or the dispatcher took it first, and reaching the mutex at all proves
 // it is already inside the wait that released it.
-static void ReportCompletion(LaiueTaskPool *pool)
+static void ReportCompletion(ParallelPool *pool)
 {
     if (PlatformAtomicAddI64(&pool->remainingWorkers, -1) != 0)
     {
@@ -164,13 +167,13 @@ static void ReportCompletion(LaiueTaskPool *pool)
 
 static uint32_t WorkerEntry(void *context)
 {
-    LaiueTaskPool *pool = context;
+    ParallelPool *pool = context;
     uint32_t observedGeneration = 0u;
     uint32_t work = 0u;
     for (;;)
     {
         uint64_t spin = 0u;
-        uint64_t budget = SpinBudget(work == 0u ? 1u : work);
+        uint64_t budget = SpinBudget(work);
         while (spin < budget && TASK_LOAD_RELAXED(&pool->generation) == observedGeneration)
         {
             PlatformCpuRelax();
@@ -211,32 +214,27 @@ static uint32_t WorkerEntry(void *context)
     }
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+static void RunSerial(void *context, uint32_t count, uint32_t grain,
+                      LaiueTaskRangeFunction function, void *jobContext)
+{
+    if (!context || !function || !count)
+        return;
+    if (!grain)
+        grain = 1u;
+    RunBatch(function, jobContext, 0u, count, grain);
+}
+
 static void Run(void *context, uint32_t count, uint32_t grain, LaiueTaskRangeFunction function,
                 void *jobContext)
 {
-    LaiueTaskPool *pool = context;
-    if (pool == NULL || function == NULL || count == 0u)
-    {
+    ParallelPool *pool = context;
+    if (!pool || !function || !count)
         return;
-    }
-    if (grain == 0u)
-    {
+    if (!grain)
         grain = 1u;
-    }
-    if (grain > count)
+    if (count <= grain)
     {
-        grain = count;
-    }
-    if (pool->workerCount == 0u || count <= grain)
-    {
-        for (uint32_t begin = 0u; begin < count;)
-        {
-            uint32_t remaining = count - begin;
-            uint32_t length = remaining < grain ? remaining : grain;
-            function(jobContext, begin, begin + length);
-            begin += length;
-        }
+        function(jobContext, 0u, count);
         return;
     }
 
@@ -250,7 +248,7 @@ static void Run(void *context, uint32_t count, uint32_t grain, LaiueTaskRangeFun
     // the at most 64 participants overshoots by one claim, so the cursor stays
     // far below INT64_MAX.
     pool->nextIndex = 0;
-    pool->remainingWorkers = (int64_t)pool->workerCount;
+    pool->remainingWorkers = (int64_t)pool->handle.workerCount;
     // Release so a participant that sees the new generation also sees the job
     // description, the cursor and the barrier counter written just above.
     PlatformAtomicStoreU32Release(&pool->generation, pool->generation + 1u);
@@ -287,90 +285,74 @@ static void Run(void *context, uint32_t count, uint32_t grain, LaiueTaskRangeFun
     pool->jobContext = NULL;
 }
 
+static void DestroyParallel(ParallelPool *pool)
+{
+    if (pool->handle.workerCount)
+    {
+        PlatformMutexLock(&pool->mutex);
+        pool->stopping = true;
+        PlatformConditionVariableWakeAll(&pool->startCondition);
+        PlatformMutexUnlock(&pool->mutex);
+        for (uint32_t index = 0u; index < pool->handle.workerCount; ++index)
+            PlatformThreadJoin(&pool->workers[index]);
+    }
+    if (pool->doneConditionReady)
+        PlatformConditionVariableDestroy(&pool->doneCondition);
+    if (pool->startConditionReady)
+        PlatformConditionVariableDestroy(&pool->startCondition);
+    if (pool->doneMutexReady)
+        PlatformMutexDestroy(&pool->doneMutex);
+    if (pool->mutexReady)
+        PlatformMutexDestroy(&pool->mutex);
+    PlatformFree(pool);
+}
+
 LaiueTaskPool *LaiueTaskPoolCreate(uint32_t threadCount)
 {
     if (threadCount == 0u || threadCount > TASK_MAX_THREADS)
-    {
         return NULL;
-    }
-    LaiueTaskPool *pool = PlatformAllocate(sizeof(*pool), true);
-    if (pool == NULL)
-    {
+    if (threadCount == 1u)
+        return PlatformAllocate(sizeof(LaiueTaskPool), true);
+
+    const uint32_t workers = threadCount - 1u;
+    ParallelPool *pool =
+        PlatformAllocate(sizeof(*pool) + (size_t)workers * sizeof(PlatformThread), true);
+    if (!pool)
         return NULL;
-    }
+
     pool->mutexReady = PlatformMutexInitialize(&pool->mutex);
     if (!pool->mutexReady)
-    {
-        LaiueTaskPoolDestroy(pool);
-        return NULL;
-    }
+        goto failed;
     pool->doneMutexReady = PlatformMutexInitialize(&pool->doneMutex);
     if (!pool->doneMutexReady)
-    {
-        LaiueTaskPoolDestroy(pool);
-        return NULL;
-    }
+        goto failed;
     pool->startConditionReady = PlatformConditionVariableInitialize(&pool->startCondition);
     if (!pool->startConditionReady)
-    {
-        LaiueTaskPoolDestroy(pool);
-        return NULL;
-    }
+        goto failed;
     pool->doneConditionReady = PlatformConditionVariableInitialize(&pool->doneCondition);
     if (!pool->doneConditionReady)
+        goto failed;
+
+    while (pool->handle.workerCount < workers)
     {
-        LaiueTaskPoolDestroy(pool);
-        return NULL;
+        if (!PlatformThreadStart(&pool->workers[pool->handle.workerCount], WorkerEntry, pool))
+            goto failed;
+        ++pool->handle.workerCount;
     }
-    while (pool->workerCount < threadCount - 1u)
-    {
-        if (!PlatformThreadStart(&pool->workers[pool->workerCount], WorkerEntry, pool))
-        {
-            LaiueTaskPoolDestroy(pool);
-            return NULL;
-        }
-        ++pool->workerCount;
-    }
-    return pool;
+    return &pool->handle;
+failed:
+    DestroyParallel(pool);
+    return NULL;
 }
 
 void LaiueTaskPoolDestroy(LaiueTaskPool *pool)
 {
-    if (pool == NULL)
-    {
+    if (!pool)
         return;
-    }
-    if (pool->mutexReady)
-    {
-        PlatformMutexLock(&pool->mutex);
-        pool->stopping = true;
-        if (pool->startConditionReady)
-        {
-            PlatformConditionVariableWakeAll(&pool->startCondition);
-        }
-        PlatformMutexUnlock(&pool->mutex);
-    }
-    for (uint32_t index = 0u; index < pool->workerCount; ++index)
-    {
-        PlatformThreadJoin(&pool->workers[index]);
-    }
-    if (pool->doneConditionReady)
-    {
-        PlatformConditionVariableDestroy(&pool->doneCondition);
-    }
-    if (pool->startConditionReady)
-    {
-        PlatformConditionVariableDestroy(&pool->startCondition);
-    }
-    if (pool->mutexReady)
-    {
-        PlatformMutexDestroy(&pool->mutex);
-    }
-    if (pool->doneMutexReady)
-    {
-        PlatformMutexDestroy(&pool->doneMutex);
-    }
-    PlatformFree(pool);
+    if (pool->workerCount)
+        DestroyParallel((ParallelPool *)pool);
+    else
+        PlatformFree(pool);
 }
 
 bool LaiueTaskPoolGetExecutor(LaiueTaskPool *pool, LaiueTaskExecutor *outExecutor)
@@ -380,7 +362,7 @@ bool LaiueTaskPoolGetExecutor(LaiueTaskPool *pool, LaiueTaskExecutor *outExecuto
         return false;
     }
     outExecutor->context = pool;
-    outExecutor->run = Run;
+    outExecutor->run = pool->workerCount ? Run : RunSerial;
     return true;
 }
 
