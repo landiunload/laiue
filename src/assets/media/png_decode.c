@@ -16,6 +16,7 @@
 #endif
 
 #define PNG_SIGNATURE_BYTES 8u
+#define PNG_HEADER_BYTES (PNG_SIGNATURE_BYTES + 12u + 13u)
 #define PNG_MAX_IDAT_CHUNKS 65536u
 #if defined(_MSC_VER) && !defined(__clang__)
 #define PNG_FORCE_INLINE __forceinline
@@ -69,20 +70,22 @@ static bool TagEquals(const uint8_t *bytes, const char *tag)
            bytes[2] == (uint8_t)tag[2] && bytes[3] == (uint8_t)tag[3];
 }
 
-// Побитовый CRC-32 без таблицы: служебные чанки занимают сотни байтов,
-// и заводить ради них килобайт статических данных незачем.
+// CRC-32 PNG. Четыре шага с полиномом 0xEDB88320 на элемент таблицы.
 static uint32_t Crc32(const uint8_t *bytes, uint32_t size)
 {
+    static const uint32_t nibble[16] = {
+        0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u,
+        0x4DB26158u, 0x5005713Cu, 0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
+        0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
+    };
     uint32_t crc = 0xFFFFFFFFu;
-    for (uint32_t index = 0; index < size; ++index)
+    for (uint32_t i = 0u; i < size; ++i)
     {
-        crc ^= bytes[index];
-        for (uint32_t bit = 0; bit < 8u; ++bit)
-        {
-            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
-        }
+        crc ^= bytes[i];
+        crc = (crc >> 4) ^ nibble[crc & 15u];
+        crc = (crc >> 4) ^ nibble[crc & 15u];
     }
-    return crc ^ 0xFFFFFFFFu;
+    return ~crc;
 }
 
 static uint32_t ScanlineBytes(const PngHeader *header, uint32_t width)
@@ -92,7 +95,8 @@ static uint32_t ScanlineBytes(const PngHeader *header, uint32_t width)
 
 static ImageStatus ParseHeader(const uint8_t *bytes, uint32_t sizeBytes, PngHeader *outHeader)
 {
-    if (sizeBytes < PNG_SIGNATURE_BYTES + 8u + 13u + 4u) return IMAGE_TRUNCATED;
+    if (sizeBytes < PNG_HEADER_BYTES)
+        return IMAGE_TRUNCATED;
     for (uint32_t index = 0; index < PNG_SIGNATURE_BYTES; ++index)
     {
         if (bytes[index] != PNG_SIGNATURE[index]) return IMAGE_NOT_RECOGNISED;
@@ -191,8 +195,9 @@ static ImageStatus ScanChunks(const uint8_t *bytes, uint32_t sizeBytes, ChunkSca
                               InflateSegment *segments, uint32_t segmentCapacity)
 {
     ChunkScan scan = {0};
-    uint32_t cursor = PNG_SIGNATURE_BYTES;
-    while (cursor + 12u <= sizeBytes)
+    // ParseHeader уже проверил размер, тип и CRC первого чанка.
+    uint32_t cursor = PNG_HEADER_BYTES;
+    while (sizeBytes - cursor >= 12u)
     {
         uint32_t chunkBytes = ReadU32Be(bytes + cursor);
         if (chunkBytes > sizeBytes - cursor - 12u) return IMAGE_TRUNCATED;
@@ -426,6 +431,13 @@ static PNG_FORCE_INLINE void UnfilterPaeth(uint8_t *row, const uint8_t *previous
     }
 }
 
+// Смежные строки разделены байтом фильтра и никогда не перекрываются.
+static void UnfilterUp(uint8_t *restrict row, const uint8_t *restrict previous, uint32_t bytes)
+{
+    for (uint32_t i = 0u; i < bytes; ++i)
+        row[i] = (uint8_t)(row[i] + previous[i]);
+}
+
 static PNG_FORCE_INLINE bool UnfilterWithUnit(uint8_t *row, const uint8_t *previous,
                                               uint32_t rowBytes, uint32_t unit,
                                               uint32_t filterType)
@@ -435,11 +447,8 @@ static PNG_FORCE_INLINE bool UnfilterWithUnit(uint8_t *row, const uint8_t *previ
     case 0u: return true;
     case 1u: UnfilterSub(row, rowBytes, unit); return true;
     case 2u:
-        if (previous == NULL) return true;
-        for (uint32_t index = 0; index < rowBytes; ++index)
-        {
-            row[index] = (uint8_t)(row[index] + previous[index]);
-        }
+        if (previous)
+            UnfilterUp(row, previous, rowBytes);
         return true;
     case 3u: UnfilterAverage(row, previous, rowBytes, unit); return true;
     case 4u:
@@ -487,77 +496,45 @@ static bool Unfilter(uint8_t *row, const uint8_t *previous, uint32_t rowBytes, u
     }
 }
 
-// Значение канала, приведённое к 0..255. Глубины 1, 2 и 4 бита
-// растягиваются повторением, а не сдвигом: иначе белый перестал бы быть
-// белым.
-static uint8_t ScaleSample(uint32_t value, uint32_t bitDepth)
-{
-    switch (bitDepth)
-    {
-    case 1u: return value != 0u ? 255u : 0u;
-    case 2u: return (uint8_t)(value * 85u);
-    case 4u: return (uint8_t)(value * 17u);
-    default: return (uint8_t)value;
-    }
-}
-
-static uint32_t ReadPackedSample(const uint8_t *row, uint32_t index, uint32_t bitDepth)
-{
-    switch (bitDepth)
-    {
-    case 8u: return row[index];
-    case 16u:
-        return ((uint32_t)row[(size_t)(index * 2u)] << 8) | row[(size_t)(index * 2u + 1u)];
-    default:
-    {
-        uint32_t perByte = 8u / bitDepth;
-        uint32_t shift = (perByte - 1u - (index % perByte)) * bitDepth;
-        return (row[index / perByte] >> shift) & ((1u << bitDepth) - 1u);
-    }
-    }
-}
-
 typedef struct DecodeContext
 {
     const PngHeader *header;
-    const uint8_t *palette;        // PLTE, тройки RGB
-    uint32_t paletteEntries;
+    const uint8_t *colors;
     const uint8_t *transparency;   // tRNS
     uint32_t transparencySize;
 } DecodeContext;
 
-// Глубина 8 бит — подавляющее большинство файлов. Отдельные циклы на тип
-// цвета убирают из горячего пути переключение по colorType/bitDepth и
-// ReadPackedSample на каждый канал; результат побайтово тот же, что у
-// общего пути ниже. Признак tRNS и шаг строки инвариантны для всего
-// вызова, поэтому разведены по отдельным циклам, а адрес пикселя ведётся
-// приращением, а не умножением на каждом шаге.
-static void ExpandRow8Gray(const DecodeContext *context, const uint8_t *row,
-                           uint32_t rowWidth, uint8_t *destination,
+// У восьмибитных изображений тип цвета и прозрачность известны до
+// обработки строки. В Adam7 следующий шаг может выйти за конец буфера.
+// Вычисляем адрес только для существующих пикселей.
+static uint32_t OpaqueAlpha(void)
+{
+    static const uint8_t bytes[] = {0u, 0u, 0u, 255u};
+    uint32_t value;
+    memcpy(&value, bytes, sizeof(value));
+    return value;
+}
+
+// Размножение яркости по всем байтам не зависит от порядка байтов процессора.
+static void ExpandRow8Gray(const uint8_t *row, uint32_t rowWidth, uint8_t *destination,
                            uint32_t destinationStride)
 {
-    if (context->transparencySize >= 2u)
+    const uint32_t opaque = OpaqueAlpha();
+    while (rowWidth >= 4u && destinationStride == 4u)
     {
-        uint8_t key = context->transparency[1];
-        for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
-        {
-            uint8_t level = row[pixel];
-            destination[0] = level;
-            destination[1] = level;
-            destination[2] = level;
-            destination[3] = level == key ? 0u : 255u;
-            destination += destinationStride;
-        }
-        return;
+        uint32_t words[4];
+        for (uint32_t i = 0u; i < 4u; ++i)
+            words[i] = opaque | (row[i] * UINT32_C(0x01010101));
+        memcpy(destination, words, sizeof(words));
+        row += 4u;
+        destination += 16u;
+        rowWidth -= 4u;
     }
-    for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
+    size_t offset = 0u;
+    for (uint32_t x = 0u; x < rowWidth; ++x, offset += destinationStride)
     {
-        uint8_t level = row[pixel];
-        destination[0] = level;
-        destination[1] = level;
-        destination[2] = level;
-        destination[3] = 255u;
-        destination += destinationStride;
+        const uint32_t pixel = opaque | (row[x] * UINT32_C(0x01010101));
+        memcpy(destination + offset, &pixel, 4u);
     }
 }
 
@@ -566,30 +543,48 @@ static void ExpandRow8Rgb(const DecodeContext *context, const uint8_t *row, uint
 {
     if (context->transparencySize >= 6u)
     {
-        uint8_t keyRed = context->transparency[1];
-        uint8_t keyGreen = context->transparency[3];
-        uint8_t keyBlue = context->transparency[5];
-        const uint8_t *source = row;
-        for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
+        const uint8_t rgba[] = {context->transparency[1], context->transparency[3],
+                                context->transparency[5], 255u};
+        uint32_t key;
+        memcpy(&key, rgba, sizeof(key));
+        // Подменяем байт следующего пикселя альфой до сравнения с ключом.
+        const uint32_t mask = OpaqueAlpha();
+        size_t offset = 0u;
+        for (uint32_t x = 1u; x < rowWidth; ++x, offset += destinationStride)
         {
-            destination[0] = source[0];
-            destination[1] = source[1];
-            destination[2] = source[2];
-            destination[3] = source[0] == keyRed && source[1] == keyGreen &&
-                                     source[2] == keyBlue
-                                 ? 0u
-                                 : 255u;
-            source += 3u;
-            destination += destinationStride;
+            uint32_t word;
+            memcpy(&word, row, 4u);
+            word |= mask;
+            word ^= word == key ? mask : 0u;
+            memcpy(destination + offset, &word, 4u);
+            row += 3u;
         }
+        // В конце строки доступны только три байта.
+        uint32_t last = mask;
+        memcpy(&last, row, 3u);
+        if (last == key)
+            last ^= mask;
+        memcpy(destination + offset, &last, 4u);
         return;
     }
     // Слово за раз: четвёртый байт принадлежит следующему пикселю, и его
     // заменяет альфа. Поэтому последний пиксель строки идёт отдельно.
-    static const uint8_t OPAQUE_BYTES[4] = {0u, 0u, 0u, 255u};
-    uint32_t opaque;
-    memcpy(&opaque, OPAQUE_BYTES, sizeof(opaque));
+    const uint32_t opaque = OpaqueAlpha();
     const uint8_t *source = row;
+    // Четыре перекрывающихся чтения требуют ещё одного байта после группы.
+    while (rowWidth > 4u && destinationStride == 4u)
+    {
+        uint32_t words[4];
+        for (uint32_t i = 0u; i < 4u; ++i)
+        {
+            memcpy(&words[i], source + (size_t)i * 3u, 4u);
+            words[i] |= opaque;
+        }
+        memcpy(destination, words, sizeof(words));
+        source += 12u;
+        destination += 16u;
+        rowWidth -= 4u;
+    }
     for (uint32_t pixel = 1u; pixel < rowWidth; ++pixel)
     {
         uint32_t word;
@@ -605,37 +600,23 @@ static void ExpandRow8Rgb(const DecodeContext *context, const uint8_t *row, uint
     destination[3] = 255u;
 }
 
-static void ExpandRow8Palette(const DecodeContext *context, const uint8_t *row,
-                              uint32_t rowWidth, uint8_t *destination,
-                              uint32_t destinationStride)
+static void ExpandRow8Indexed(const DecodeContext *context, const uint8_t *row, uint32_t rowWidth,
+                              uint8_t *destination, uint32_t destinationStride)
 {
-    const uint8_t *palette = context->palette;
-    uint32_t paletteEntries = context->paletteEntries;
-    if (context->transparencySize == 0u)
+    const uint8_t *colors = context->colors;
+    while (rowWidth >= 4u && destinationStride == 4u)
     {
-        for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
-        {
-            uint32_t index = row[pixel];
-            if (index >= paletteEntries) index = 0u;
-            destination[0] = palette[(size_t)(index * 3u)];
-            destination[1] = palette[(size_t)(index * 3u + 1u)];
-            destination[2] = palette[(size_t)(index * 3u + 2u)];
-            destination[3] = 255u;
-            destination += destinationStride;
-        }
-        return;
+        uint32_t words[4];
+        for (uint32_t i = 0u; i < 4u; ++i)
+            memcpy(&words[i], colors + (size_t)row[i] * 4u, 4u);
+        memcpy(destination, words, sizeof(words));
+        row += 4u;
+        destination += 16u;
+        rowWidth -= 4u;
     }
-    const uint8_t *transparency = context->transparency;
-    uint32_t transparencySize = context->transparencySize;
-    for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
+    for (uint32_t x = 0u; x < rowWidth; ++x)
     {
-        uint32_t index = row[pixel];
-        if (index >= paletteEntries) index = 0u;
-        destination[0] = palette[(size_t)(index * 3u)];
-        destination[1] = palette[(size_t)(index * 3u + 1u)];
-        destination[2] = palette[(size_t)(index * 3u + 2u)];
-        destination[3] = index < transparencySize ? transparency[index] : 255u;
-        destination += destinationStride;
+        memcpy(destination + (size_t)x * destinationStride, colors + (size_t)row[x] * 4u, 4u);
     }
 }
 
@@ -645,15 +626,15 @@ static void ExpandRow8GrayAlpha(const DecodeContext *context, const uint8_t *row
 {
     (void)context;
     const uint8_t *source = row;
-    for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
+    size_t offset = 0u;
+    for (uint32_t pixel = 0u; pixel < rowWidth; ++pixel, offset += destinationStride)
     {
+        uint8_t *out = destination + offset;
         uint8_t level = source[0];
-        destination[0] = level;
-        destination[1] = level;
-        destination[2] = level;
-        destination[3] = source[1];
+        const uint32_t gray = level * UINT32_C(0x01010101);
+        memcpy(out, &gray, 4u);
+        out[3] = source[1];
         source += 2u;
-        destination += destinationStride;
     }
 }
 
@@ -661,53 +642,63 @@ static void ExpandRow8Rgba(const DecodeContext *context, const uint8_t *row, uin
                            uint8_t *destination, uint32_t destinationStride)
 {
     (void)context;
-    if (destinationStride == 4u)
+    const size_t stride = destinationStride;
+    uint32_t x = 0u;
+    for (; x + 3u < rowWidth; x += 4u)
     {
-        memcpy(destination, row, (size_t)rowWidth * 4u);
-        return;
+        const uint8_t *src = row + (size_t)x * 4u;
+        uint8_t *out = destination + x * stride;
+        for (size_t i = 0u; i < 4u; ++i)
+            memcpy(out + i * stride, src + i * 4u, 4u);
     }
-    const uint8_t *source = row;
-    for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
-    {
-        memcpy(destination, source, 4u);
-        source += 4u;
-        destination += destinationStride;
-    }
+    for (; x < rowWidth; ++x)
+        memcpy(destination + x * stride, row + (size_t)x * 4u, 4u);
 }
 
-// Палитра с упакованными отсчётами 1/2/4 бита: позиция бита ведётся
-// счётчиком, поэтому на пиксель нет ни деления, ни переключения по
-// глубине, которые есть у общего ReadPackedSample.
-static void ExpandRowPackedPalette(const DecodeContext *context, const uint8_t *row,
-                                   uint32_t rowWidth, uint8_t *destination,
-                                   uint32_t destinationStride, uint32_t depth)
+// После распаковки рабочая память декодера DEFLATE свободна.
+// Сразу учтём прозрачность и замену отсутствующих индексов нулевым.
+static void PrepareColors(const DecodeContext *context, uint8_t *colors, const uint8_t *palette,
+                          uint32_t entries)
 {
-    uint32_t perByte = 8u / depth;
-    uint32_t mask = (1u << depth) - 1u;
-    uint32_t sourceIndex = 0u;
-    uint32_t shift = (perByte - 1u) * depth;
-    const uint8_t *palette = context->palette;
-    uint32_t paletteEntries = context->paletteEntries;
-    const uint8_t *transparency = context->transparency;
-    uint32_t transparencySize = context->transparencySize;
-    for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
+    const uint32_t depth = context->header->bitDepth;
+    const uint32_t count = 1u << depth;
+    if (context->header->colorType == 0u)
     {
-        uint32_t index = (row[sourceIndex] >> shift) & mask;
-        if (shift == 0u)
+        const uint32_t scale = 255u / (count - 1u);
+        const uint32_t key =
+            context->transparencySize >= 2u ? context->transparency[1] & (count - 1u) : count;
+        const uint32_t opaque = OpaqueAlpha();
+        for (uint32_t i = 0u; i < count; ++i)
         {
-            shift = (perByte - 1u) * depth;
-            ++sourceIndex;
+            const uint32_t c = opaque | (i * scale * UINT32_C(0x01010101));
+            memcpy(colors + (size_t)i * 4u, &c, 4u);
         }
-        else
-        {
-            shift -= depth;
-        }
-        if (index >= paletteEntries) index = 0u;
-        destination[0] = palette[(size_t)(index * 3u)];
-        destination[1] = palette[(size_t)(index * 3u + 1u)];
-        destination[2] = palette[(size_t)(index * 3u + 2u)];
-        destination[3] = index < transparencySize ? transparency[index] : 255u;
-        destination += destinationStride;
+        if (key < count)
+            colors[4u * key + 3u] = 0u;
+        return;
+    }
+    if (entries > count)
+        entries = count;
+    for (uint32_t i = 0u; i < entries; ++i)
+    {
+        memcpy(colors + (size_t)i * 4u, palette + (size_t)i * 3u, 3u);
+        colors[4u * i + 3u] = i < context->transparencySize ? context->transparency[i] : 255u;
+    }
+    uint32_t first;
+    memcpy(&first, colors, 4u);
+    for (uint32_t i = entries; i < count; ++i)
+        memcpy(colors + (size_t)i * 4u, &first, 4u);
+}
+
+static void ExpandPacked(const uint8_t *colors, const uint8_t *row, uint32_t rowWidth,
+                         uint8_t *destination, uint32_t stride, uint32_t depth)
+{
+    const uint32_t mask = (1u << depth) - 1u;
+    size_t offset = 0u;
+    for (uint32_t bit = 0u; bit < rowWidth * depth; bit += depth, offset += stride)
+    {
+        const uint32_t index = (row[bit >> 3u] >> (8u - depth - (bit & 7u))) & mask;
+        memcpy(destination + offset, colors + (size_t)index * 4u, 4u);
     }
 }
 
@@ -715,11 +706,11 @@ static void ExpandRow(const DecodeContext *context, const uint8_t *row, uint32_t
                       uint8_t *destination, uint32_t destinationStride)
 {
     const PngHeader *header = context->header;
-    uint32_t depth = header->bitDepth;
+    const uint32_t depth = header->bitDepth;
 
-    if (header->colorType == 3u && depth < 8u)
+    if (depth < 8u)
     {
-        ExpandRowPackedPalette(context, row, rowWidth, destination, destinationStride, depth);
+        ExpandPacked(context->colors, row, rowWidth, destination, destinationStride, depth);
         return;
     }
 
@@ -727,10 +718,15 @@ static void ExpandRow(const DecodeContext *context, const uint8_t *row, uint32_t
     {
         switch (header->colorType)
         {
-        case 0u: ExpandRow8Gray(context, row, rowWidth, destination, destinationStride); return;
         case 2u: ExpandRow8Rgb(context, row, rowWidth, destination, destinationStride); return;
+        case 0u:
+            if (context->transparencySize >= 2u)
+                ExpandRow8Indexed(context, row, rowWidth, destination, destinationStride);
+            else
+                ExpandRow8Gray(row, rowWidth, destination, destinationStride);
+            return;
         case 3u:
-            ExpandRow8Palette(context, row, rowWidth, destination, destinationStride);
+            ExpandRow8Indexed(context, row, rowWidth, destination, destinationStride);
             return;
         case 4u:
             ExpandRow8GrayAlpha(context, row, rowWidth, destination, destinationStride);
@@ -741,90 +737,41 @@ static void ExpandRow(const DecodeContext *context, const uint8_t *row, uint32_t
         }
     }
 
-    // Глубина 16 бит приводится к 8 старшим битам: LTP хранит RGBA8, а
-    // младший байт всё равно потерялся бы при записи.
-    uint32_t shift = depth == 16u ? 8u : 0u;
-
-    uint32_t base = 0u;
-    for (uint32_t pixel = 0; pixel < rowWidth; ++pixel)
+    // Для 16-битного цвета сохраняем старшие байты, но ключ прозрачности
+    // сравниваем по всем битам исходных отсчётов в сетевом порядке.
+    const uint32_t step = 2u * header->channels;
+    size_t offset = 0u;
+    for (uint32_t pixel = 0u; pixel < rowWidth; ++pixel, offset += destinationStride)
     {
+        uint8_t *out = destination + offset;
         switch (header->colorType)
         {
         case 0u:
-        {
-            uint32_t gray = ReadPackedSample(row, base, depth);
-            uint8_t level = ScaleSample(gray >> shift, depth == 16u ? 8u : depth);
-            destination[0] = level;
-            destination[1] = level;
-            destination[2] = level;
-            destination[3] = 255u;
-            if (context->transparencySize >= 2u)
-            {
-                uint32_t key = ((uint32_t)context->transparency[0] << 8) |
-                               context->transparency[1];
-                if (depth != 16u) key &= (1u << depth) - 1u;
-                if (gray == key) destination[3] = 0u;
-            }
+            out[0] = out[1] = out[2] = row[0];
+            out[3] = context->transparencySize >= 2u && memcmp(row, context->transparency, 2u) == 0
+                         ? 0u
+                         : 255u;
             break;
-        }
         case 2u:
-        {
-            uint32_t red = ReadPackedSample(row, base, depth);
-            uint32_t green = ReadPackedSample(row, base + 1u, depth);
-            uint32_t blue = ReadPackedSample(row, base + 2u, depth);
-            destination[0] = (uint8_t)(red >> shift);
-            destination[1] = (uint8_t)(green >> shift);
-            destination[2] = (uint8_t)(blue >> shift);
-            destination[3] = 255u;
-            if (context->transparencySize >= 6u)
-            {
-                uint32_t keyRed = ((uint32_t)context->transparency[0] << 8) |
-                                  context->transparency[1];
-                uint32_t keyGreen = ((uint32_t)context->transparency[2] << 8) |
-                                    context->transparency[3];
-                uint32_t keyBlue = ((uint32_t)context->transparency[4] << 8) |
-                                   context->transparency[5];
-                if (depth != 16u)
-                {
-                    uint32_t mask = (1u << depth) - 1u;
-                    keyRed &= mask;
-                    keyGreen &= mask;
-                    keyBlue &= mask;
-                }
-                if (red == keyRed && green == keyGreen && blue == keyBlue) destination[3] = 0u;
-            }
+            out[0] = row[0];
+            out[1] = row[2];
+            out[2] = row[4];
+            out[3] = context->transparencySize >= 6u && memcmp(row, context->transparency, 6u) == 0
+                         ? 0u
+                         : 255u;
             break;
-        }
-        case 3u:
-        {
-            uint32_t index = ReadPackedSample(row, base, depth);
-            if (index >= context->paletteEntries) index = 0u;
-            destination[0] = context->palette[(size_t)(index * 3u)];
-            destination[1] = context->palette[(size_t)(index * 3u + 1u)];
-            destination[2] = context->palette[(size_t)(index * 3u + 2u)];
-            destination[3] =
-                index < context->transparencySize ? context->transparency[index] : 255u;
-            break;
-        }
         case 4u:
-        {
-            uint32_t gray = ReadPackedSample(row, base, depth) >> shift;
-            uint32_t alpha = ReadPackedSample(row, base + 1u, depth) >> shift;
-            destination[0] = (uint8_t)gray;
-            destination[1] = (uint8_t)gray;
-            destination[2] = (uint8_t)gray;
-            destination[3] = (uint8_t)alpha;
+            out[0] = out[1] = out[2] = row[0];
+            out[3] = row[2];
             break;
-        }
         default:
-            destination[0] = (uint8_t)(ReadPackedSample(row, base, depth) >> shift);
-            destination[1] = (uint8_t)(ReadPackedSample(row, base + 1u, depth) >> shift);
-            destination[2] = (uint8_t)(ReadPackedSample(row, base + 2u, depth) >> shift);
-            destination[3] = (uint8_t)(ReadPackedSample(row, base + 3u, depth) >> shift);
+            out[0] = row[0];
+            out[1] = row[2];
+            out[2] = row[4];
+            out[3] = row[6];
             break;
         }
-        destination += destinationStride;
-        base += header->channels;
+        row += step;
     }
 }
 
@@ -833,7 +780,8 @@ static ImageStatus DecodePass(const DecodeContext *context, uint8_t *raw, uint32
                               uint32_t xStep, uint32_t yStep, uint8_t *pixels)
 {
     const PngHeader *header = context->header;
-    uint32_t rowBytes = ScanlineBytes(header, passWidth);
+    const uint32_t rowBytes = ScanlineBytes(header, passWidth);
+    const bool direct = header->colorType == 6u && header->bitDepth == 8u && xStep == 1u;
     uint8_t *previous = NULL;
 
     for (uint32_t row = 0; row < passHeight; ++row)
@@ -841,12 +789,23 @@ static ImageStatus DecodePass(const DecodeContext *context, uint8_t *raw, uint32
         uint8_t *line = raw + (size_t)row * (rowBytes + 1u);
         uint32_t filterType = line[0];
         uint8_t *data = line + 1u;
-        if (!Unfilter(data, previous, rowBytes, header->filterUnit, filterType))
+        if (filterType && !Unfilter(data, previous, rowBytes, header->filterUnit, filterType))
             return IMAGE_CORRUPT;
 
         uint32_t targetRow = yOrigin + row * yStep;
         uint8_t *destination = pixels + ((size_t)targetRow * header->width + xOrigin) * 4u;
-        ExpandRow(context, data, passWidth, destination, xStep * 4u);
+        if (direct)
+        {
+            // Упакованный RGBA8 уже готов. Копии постоянного размера
+            // компилятор встраивает и в сборках без системной CRT.
+            size_t i = 0u;
+            for (; i + 64u <= rowBytes; i += 64u)
+                memcpy(destination + i, data + i, 64u);
+            if (i < rowBytes)
+                memcpy(destination + i, data + i, rowBytes - i);
+        }
+        else
+            ExpandRow(context, data, passWidth, destination, xStep * 4u);
         previous = data;
     }
     return IMAGE_OK;
@@ -890,15 +849,21 @@ ImageStatus PngDecode(const void *bytes, uint32_t sizeBytes, const ImageInfo *in
     if (status != IMAGE_OK) return status;
     if (written != rawBytes) return IMAGE_CORRUPT;
 
-    uint8_t defaultPalette[3] = {0u, 0u, 0u};
     DecodeContext context = {
         .header = &header,
-        .palette = scan.paletteSize != 0u ? file + scan.paletteOffset : defaultPalette,
-        .paletteEntries = scan.paletteSize / 3u,
+        .colors = work,
         .transparency = scan.transparencySize != 0u ? file + scan.transparencyOffset : NULL,
         .transparencySize = scan.transparencySize,
     };
-    if (header.colorType == 3u && context.paletteEntries == 0u) return IMAGE_CORRUPT;
+    if (header.colorType == 3u && scan.paletteSize == 0u)
+        return IMAGE_CORRUPT;
+    if (header.bitDepth < 8u || header.colorType == 3u ||
+        (header.colorType == 0u && header.bitDepth == 8u && context.transparencySize >= 2u))
+    {
+        _Static_assert(sizeof(InflateWork) >= 256u * sizeof(uint32_t),
+                       "PNG colors fit in inflate workspace");
+        PrepareColors(&context, work, file + scan.paletteOffset, scan.paletteSize / 3u);
+    }
 
     uint8_t *output = (uint8_t *)pixels;
     if (!header.interlaced)
