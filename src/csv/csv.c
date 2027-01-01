@@ -1,6 +1,8 @@
 #include "csv/csv.h"
 #include "math/byte_ranges.h"
 
+#include <string.h>
+
 enum
 {
     CSV_PLAIN,
@@ -94,6 +96,18 @@ static uint32_t Emit(LaiueCsvParserV1 *p, uint32_t used)
     return p->status;
 }
 
+/* The three delimiters have separate bits. All three stop at a quote,
+ * a line break or a zero byte, even when the input contains high bytes. */
+static const uint8_t stops[256] = {
+    [0] = 7u, ['"'] = 7u, ['\r'] = 7u, ['\n'] = 7u, [','] = 1u, [';'] = 2u, ['\t'] = 4u,
+};
+
+/* A subtraction can also flag an adjacent byte, so only test the whole word. */
+static bool HasZeroByte(uint64_t word)
+{
+    return ((word - UINT64_C(0x0101010101010101)) & ~word & UINT64_C(0x8080808080808080)) != 0;
+}
+
 uint32_t LaiueCsvFeed(LaiueCsvParserV1 *p, const void *input, size_t size)
 {
     const uint32_t status = Status(p);
@@ -130,25 +144,33 @@ uint32_t LaiueCsvFeed(LaiueCsvParserV1 *p, const void *input, size_t size)
     char *bytes = p->bytes;
     const uint32_t capacity = p->byteCapacity;
     const char delimiter = p->delimiter;
-    /* All special bytes are below 64. Inside quotes only NUL and a quote
-     * stop the copy. Take the state decision once per run, not per byte. */
-    const uint64_t quoted = UINT64_C(1) | (UINT64_C(1) << '"');
-    const uint64_t plain = quoted | (UINT64_C(1) << '\r') | (UINT64_C(1) << '\n') |
-                           (UINT64_C(1) << (uint8_t)delimiter);
+    const uint8_t plain = stops[(uint8_t)delimiter];
     uint32_t used = p->used;
     uint8_t mode = p->mode;
+    /* Only carry a CR across calls when it was the last input byte. */
+    if (mode == CSV_CR && i < size)
+    {
+        mode = CSV_PLAIN;
+        if (src[i] == '\n')
+            ++i;
+    }
     for (; i < size; ++i)
     {
-        if (mode == CSV_CR)
-        {
-            mode = CSV_PLAIN;
-            if (src[i] == '\n')
-                continue;
-        }
         if (mode != CSV_CLOSED)
         {
             if (mode == CSV_QUOTED)
             {
+                /* A whole word is safe only when both spans have room. */
+                while (size - i >= 8u && capacity - used >= 8u)
+                {
+                    uint64_t word;
+                    memcpy(&word, src + i, sizeof(word));
+                    if (HasZeroByte(word) || HasZeroByte(word ^ UINT64_C(0x2222222222222222)))
+                        break;
+                    memcpy(bytes + used, &word, sizeof(word));
+                    used += 8u;
+                    i += 8u;
+                }
                 while (i < size && src[i] && src[i] != '"')
                 {
                     if (used == capacity)
@@ -158,16 +180,15 @@ uint32_t LaiueCsvFeed(LaiueCsvParserV1 *p, const void *input, size_t size)
             }
             else
             {
-                while (i < size)
+                do
                 {
                     const uint8_t byte = (uint8_t)src[i];
-                    if (byte < 64u && ((plain >> byte) & 1u))
+                    if (stops[byte] & plain)
                         break;
                     if (used == capacity)
                         return Fail(p, LAIUE_CSV_LIMIT, base + i);
                     bytes[used++] = (char)byte;
-                    ++i;
-                }
+                } while (++i < size);
             }
             if (i == size)
                 break;
@@ -187,7 +208,14 @@ uint32_t LaiueCsvFeed(LaiueCsvParserV1 *p, const void *input, size_t size)
             if (Emit(p, used) != LAIUE_CSV_OK)
                 return p->status;
             used = 0u;
-            mode = c == '\r' ? CSV_CR : CSV_PLAIN;
+            mode = CSV_PLAIN;
+            if (c == '\r')
+            {
+                if (i + 1u == size)
+                    mode = CSV_CR;
+                else if (src[i + 1u] == '\n')
+                    ++i;
+            }
         }
         else if (c == '"')
         {
@@ -225,42 +253,149 @@ uint32_t LaiueCsvFinish(LaiueCsvParserV1 *p)
     return p->status;
 }
 
-static bool WriteField(const LaiueCsvFieldV1 *field, char delimiter, bool first,
-                       LaiueCsvWriteFn sink, void *context)
+static uint32_t ValidateRow(const LaiueCsvFieldV1 *fields, uint32_t count)
 {
-    const char *data = field->data;
-    const uint32_t size = field->size;
-    if (!size)
-        return true;
-
-    /* A leading BOM in the first field is data, not a file signature. */
-    uint32_t i = 0u;
-    if (!(first && size >= 3u && data[0] == bom[0] && data[1] == bom[1] && data[2] == bom[2]))
+    uint32_t decoded = 0u;
+    for (uint32_t i = 0u; i < count; ++i)
     {
-        while (i < size && data[i] != delimiter && data[i] != '"' && data[i] != '\r' &&
-               data[i] != '\n')
-            ++i;
-        if (i == size)
-            return sink(context, data, size);
+        const LaiueCsvFieldV1 field = fields[i];
+        if (!field.size)
+            continue;
+        if (!RangeValid(field.data, field.size, 1u))
+            return LAIUE_CSV_INVALID;
+        if (field.size > UINT32_MAX - decoded)
+            return LAIUE_CSV_LIMIT;
+        decoded += field.size;
+        uint32_t j = 0u;
+        for (; j < (field.size & 7u); ++j)
+            if (!field.data[j])
+                return LAIUE_CSV_MALFORMED;
+        for (; j < field.size; j += 8u)
+        {
+            uint64_t word;
+            memcpy(&word, field.data + j, sizeof(word));
+            if (HasZeroByte(word))
+                return LAIUE_CSV_MALFORMED;
+        }
     }
+    return LAIUE_CSV_OK;
+}
 
-    if (!sink(context, "\"", 1u))
-        return false;
-    uint32_t start = 0u;
+/* Find the prefix requiring no escaping. For short fields also stage
+ * these bytes as we go. A BOM at the start of a row is always data. */
+static uint32_t PlainPrefix(const char *data, uint32_t size, char delimiter, bool first, char *out)
+{
+    if (first && size >= 3u && data[0] == bom[0] && data[1] == bom[1] && data[2] == bom[2])
+        return 0u;
+    const uint64_t one = UINT64_C(0x0101010101010101);
+    uint32_t i = 0u;
+    for (; size - i >= 8u; i += 8u)
+    {
+        uint64_t word;
+        memcpy(&word, data + i, sizeof(word));
+        if (HasZeroByte(word ^ (uint8_t)delimiter * one) || HasZeroByte(word ^ '"' * one) ||
+            HasZeroByte(word ^ '\r' * one) || HasZeroByte(word ^ '\n' * one))
+            break;
+        if (out)
+            memcpy(out + i, &word, sizeof(word));
+    }
+    const uint8_t plain = stops[(uint8_t)delimiter];
     for (; i < size; ++i)
     {
-        if (data[i] != '"')
-            continue;
-        /* End this span with the run of quotes and start the next span
-         * with the same run. This doubles every quote without a copy. */
-        const uint32_t firstQuote = i;
-        while (i + 1u < size && data[i + 1u] == '"')
-            ++i;
-        if (!sink(context, data + start, i + 1u - start))
-            return false;
-        start = firstQuote;
+        const uint8_t c = (uint8_t)data[i];
+        if (stops[c] & plain)
+            break;
+        if (out)
+            out[i] = (char)c;
     }
-    return sink(context, data + start, size - start) && sink(context, "\"", 1u);
+    return i;
+}
+
+enum
+{
+    RowCapacity = 512,
+    PayloadCapacity = RowCapacity - 4
+};
+
+/* Reserve space for two output bytes per input byte. */
+static uint32_t Escape(char *out, const char *data, uint32_t size)
+{
+    uint32_t used = 0u;
+    for (uint32_t i = 0u; i < size;)
+    {
+        if (size - i >= 8u)
+        {
+            uint64_t word;
+            memcpy(&word, data + i, sizeof(word));
+            const uint64_t diff = word ^ UINT64_C(0x2222222222222222);
+            /* Whole words with zero or eight quotes need no per-byte branches. */
+            if (!diff || !HasZeroByte(diff))
+            {
+                memcpy(out + used, &word, sizeof(word));
+                used += 8u;
+                if (!diff)
+                {
+                    memcpy(out + used, &word, sizeof(word));
+                    used += 8u;
+                }
+                i += 8u;
+                continue;
+            }
+        }
+        const uint32_t end = size - i >= 8u ? i + 8u : size;
+        do
+        {
+            const char c = data[i++];
+            /* For ordinary bytes the two stores target the same position. */
+            out[used] = c;
+            used += c == '"';
+            out[used++] = c;
+        } while (i != end);
+    }
+    return used;
+}
+
+static bool WriteLarge(const char *data, uint32_t size, char delimiter, bool first, char *row,
+                       LaiueCsvWriteFn sink, void *context)
+{
+    uint32_t i = PlainPrefix(data, size, delimiter, first, NULL);
+    if (i == size)
+        return sink(context, data, size);
+    if (!sink(context, "\"", 1u))
+        return false;
+    /* Forward large runs without copying. For interleaved quotes, double
+     * the bytes in the now empty row buffer instead of calling the sink
+     * for each quote. The prefix before i contains no quotes. */
+    if (i && !sink(context, data, i))
+        return false;
+    while (i < size)
+    {
+        const uint32_t start = i;
+        const bool quotes = data[i] == '"';
+        for (; size - i >= 8u; i += 8u)
+        {
+            uint64_t word;
+            memcpy(&word, data + i, sizeof(word));
+            word ^= UINT64_C(0x2222222222222222);
+            if (quotes ? word != 0u : HasZeroByte(word))
+                break;
+        }
+        if (i != start)
+        {
+            if (!sink(context, data + start, i - start) ||
+                (quotes && !sink(context, data + start, i - start)))
+                return false;
+            continue;
+        }
+        uint32_t n = size - i;
+        if (n > RowCapacity / 2u)
+            n = RowCapacity / 2u;
+        const uint32_t used = Escape(row, data + i, n);
+        i += n;
+        if (!sink(context, row, used))
+            return false;
+    }
+    return sink(context, "\"", 1u);
 }
 
 uint32_t LaiueCsvWriteRow(char delimiter, const LaiueCsvFieldV1 *fields, uint32_t count,
@@ -268,24 +403,45 @@ uint32_t LaiueCsvWriteRow(char delimiter, const LaiueCsvFieldV1 *fields, uint32_
 {
     if (!sink || !DelimiterValid(delimiter) || !RangeValid(fields, count, sizeof(*fields)))
         return LAIUE_CSV_INVALID;
-    uint32_t decoded = 0u;
+
+    const uint32_t status = ValidateRow(fields, count);
+    if (status != LAIUE_CSV_OK)
+        return status;
+
+    /* Reserve two enclosing quotes plus CRLF beyond the doubled payload. */
+    char row[RowCapacity];
+    uint32_t used = 0u;
     for (uint32_t i = 0u; i < count; ++i)
     {
-        const LaiueCsvFieldV1 field = fields[i];
-        if (field.size && !RangeValid(field.data, field.size, 1u))
-            return LAIUE_CSV_INVALID;
-        if (field.size > UINT32_MAX - decoded)
-            return LAIUE_CSV_LIMIT;
-        decoded += field.size;
-        for (uint32_t j = 0u; j < field.size; ++j)
-            if (!field.data[j])
-                return LAIUE_CSV_MALFORMED;
+        /* The two bytes reserved for CRLF also leave room for a separator. */
+        if (i)
+            row[used++] = delimiter;
+        const uint32_t size = fields[i].size;
+        const char *data = fields[i].data;
+        if (used > PayloadCapacity || size > (PayloadCapacity - used) / 2u)
+        {
+            if (used && !sink(context, row, used))
+                return LAIUE_CSV_CANCELLED;
+            used = 0u;
+            if (size > PayloadCapacity / 2u)
+            {
+                if (!WriteLarge(data, size, delimiter, !i, row, sink, context))
+                    return LAIUE_CSV_CANCELLED;
+                continue;
+            }
+        }
+        if (!size)
+            continue;
+        if (PlainPrefix(data, size, delimiter, !i, row + used) == size)
+        {
+            used += size;
+            continue;
+        }
+        row[used++] = '"';
+        used += Escape(row + used, data, size);
+        row[used++] = '"';
     }
-    for (uint32_t i = 0u; i < count; ++i)
-    {
-        if ((i && !sink(context, &delimiter, 1u)) ||
-            !WriteField(&fields[i], delimiter, i == 0u, sink, context))
-            return LAIUE_CSV_CANCELLED;
-    }
-    return sink(context, "\r\n", 2u) ? LAIUE_CSV_OK : LAIUE_CSV_CANCELLED;
+    row[used++] = '\r';
+    row[used++] = '\n';
+    return sink(context, row, used) ? LAIUE_CSV_OK : LAIUE_CSV_CANCELLED;
 }
