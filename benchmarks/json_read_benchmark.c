@@ -91,6 +91,11 @@ LAIUE_TEST_ENTRY(JsonReadBenchmarkEntryPoint)
     Measure("events", document, used, 128u * 8u + 2u, 13u);
     Text("ascii", SPAN("inventory"), 0u);
     Text("utf8", SPAN("caf\xc3\xa9 \xe6\x9d\xb1 \xf0\x9f\x8c\x8d"), 0u);
+    static const char cyrillic[] = "\xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0";
+    static const char mixed[] =
+        "caf\xc3\xa9 on the north side of the main square, across from the station. ";
+    Text("cyrillic", SPAN(cyrillic), 0u);
+    Text("mixed", SPAN(mixed), 0u);
     Text("lines", SPAN("the party reached the northern gate\\n"), 36u);
     Text("escapes", SPAN("\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\uD83C\\uDF0D"), 13u);
     LAIUE_TEST_SUCCESS();

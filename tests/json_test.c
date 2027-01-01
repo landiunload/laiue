@@ -328,6 +328,62 @@ static void SpecialBytes(void)
     }
 }
 
+static bool SameString(void *context, const LaiueJsonEventV1 *event)
+{
+    TestSpan *expected = context;
+    CHECK(expected->text && event->kind == LAIUE_JSON_STRING && event->size == expected->size);
+    CHECK(!memcmp(event->data, expected->text, expected->size));
+    expected->text = NULL;
+    return true;
+}
+
+static void MixedUtf8(void)
+{
+#define MIXED_TEXT                                                                                 \
+    "0123456789abcdef\xc3\xa9 \xe6\x9d\xb1 \xf0\x9f\x8c\x8d"                                       \
+    "0123456789abcdef01234567"
+    const char input[] = MIXED_TEXT "\"\\\0\n\xd0\x96!";
+    const char escaped[] = MIXED_TEXT "\\\"\\\\\\u0000\\n\xd0\x96!\"";
+    char raw[] = "\"" MIXED_TEXT "\"";
+#undef MIXED_TEXT
+    Writer w = {.structSize = sizeof(w)};
+    char output[sizeof(escaped)], scratch[sizeof(input) - 1u];
+    /* Shift all three scalars across every lane of an eight-byte scan. */
+    for (size_t skip = 0u; skip < 8u; ++skip)
+    {
+        TestSpan value = {input + skip, sizeof(input) - 1u - skip};
+        size_t written = 0u;
+        OK(LaiueJsonInit(&w, output, sizeof(output)));
+        OK(LaiueJsonString(&w, value.text, value.size));
+        OK(LaiueJsonFinish(&w, &written));
+        CHECK(written == sizeof(escaped) - skip && output[0] == '"' &&
+              !memcmp(output + 1, escaped + skip, written - 1u));
+        CHECK(LaiueJsonRead(output, written, scratch, value.size - 1u, SameString, &value, NULL) ==
+              LAIUE_JSON_LIMIT);
+        CHECK(value.text == input + skip);
+        OK(LaiueJsonRead(output, written, scratch, value.size, SameString, &value, NULL));
+        CHECK(!value.text);
+    }
+
+    /* Corrupt each continuation in place, then cut just before it. Keep
+     * the closing quote so only the truncated scalar makes the read fail. */
+    for (size_t i = 1u; i < sizeof(raw) - 2u; ++i)
+    {
+        const char saved = raw[i];
+        if (((uint8_t)saved & 0xc0u) != 0x80u)
+            continue;
+        raw[i] = 'x';
+        OK(LaiueJsonInit(&w, NULL, 0u));
+        CHECK(LaiueJsonString(&w, raw + 1, sizeof(raw) - 3u) == LAIUE_JSON_MALFORMED);
+        CHECK(LaiueJsonRead(SPAN(raw), NULL, 0u, NULL, NULL, NULL) == LAIUE_JSON_MALFORMED);
+        raw[i] = '"';
+        OK(LaiueJsonInit(&w, NULL, 0u));
+        CHECK(LaiueJsonString(&w, raw + 1, i - 1u) == LAIUE_JSON_MALFORMED);
+        CHECK(LaiueJsonRead(raw, i + 1u, NULL, 0u, NULL, NULL, NULL) == LAIUE_JSON_MALFORMED);
+        raw[i] = saved;
+    }
+}
+
 static void IndependentWriters(void)
 {
     Writer a = {.structSize = sizeof(a)}, b = {.structSize = sizeof(b)};
@@ -366,6 +422,7 @@ LAIUE_TEST_ENTRY(JsonTestEntryPoint)
     InvalidCalls();
     BufferRanges();
     SpecialBytes();
+    MixedUtf8();
     IndependentWriters();
     LAIUE_TEST_SUCCESS();
 }

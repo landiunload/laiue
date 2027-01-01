@@ -339,6 +339,13 @@ static uint32_t ReadEvents(const LaiueJsonServiceV1 *json, const char *input,
 загрузчик уже проверил размер таблицы. Если чтение обязательно, запросите
 `LAIUE_JSON_SERVICE_V1_READER_SIZE`.
 
+В сборке с `LAIUE_BUILD_BENCHMARKS=ON` запустите `laiue_json_benchmark`
+для записи и `laiue_json_read_benchmark` для чтения. Сравнивайте строки
+одного сценария и режима по `total_ns / documents`. Флаг `measure_only=1`
+означает расчёт длины без записи, `deliver=1` включает обработчик событий.
+Сценарий `cyrillic` проверяет сплошную кириллицу, `mixed` — длинные
+участки ASCII между многобайтовыми символами.
+
 ## Временная память кадра или задачи
 
 `arena/arena.h` входит в SDK вместе с `laiue::bootstrap`. Достаточно

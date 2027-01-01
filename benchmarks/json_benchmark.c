@@ -152,6 +152,11 @@ LAIUE_TEST_ENTRY(JsonBenchmarkEntryPoint)
     static const char utf8[] = "caf\xc3\xa9 \xe6\x9d\xb1 \xf0\x9f\x8c\x8d";
     Repeat("ascii", SPAN("abcd"), SPAN("abcd"));
     Repeat("utf8", SPAN(utf8), SPAN(utf8));
+    static const char cyrillic[] = "\xd0\xb8\xd0\xb3\xd1\x80\xd0\xb0";
+    static const char mixed[] =
+        "caf\xc3\xa9 on the north side of the main square, across from the station. ";
+    Repeat("cyrillic", SPAN(cyrillic), SPAN(cyrillic));
+    Repeat("mixed", SPAN(mixed), SPAN(mixed));
     Repeat("lines", SPAN("the party reached the northern gate\n"),
            SPAN("the party reached the northern gate\\n"));
     Repeat("escaped", SPAN("\"\\/\0\b\f\n\r\t\x1f"),
