@@ -139,7 +139,8 @@ float ScalarAtan2(float y, float x)
 float ScalarAcos(float value)
 {
     float x = ScalarClamp(value, -1.0f, 1.0f);
-    return ScalarAtan2(ScalarSqrt(1.0f - x * x), x);
+    // Factor the radicand so rounding x*x cannot erase precision near ±1.
+    return ScalarAtan2(ScalarSqrt((1.0f - x) * (1.0f + x)), x);
 }
 
 // Приводит угол к диапазону [-pi, pi].
