@@ -14,7 +14,7 @@
 //   pcm_la        авторский `.la` PCM16 большого размера, без исходника;
 //   wav_cache     WAV рядом с готовым кэшем `.wav.la` (свежий кэш);
 //   lookup_miss   отсутствующий звук: считается только поиск без разбора;
-//   enumerate     перечисление пака с тысячей звуков.
+//   enumerate     3, 128, 1024 звука и вложенный пак с пятью файлами на имя.
 
 #include "audio/audio.h"
 #include "audio/audio_offscreen.h"
@@ -35,7 +35,7 @@
 
 #define BENCH_PCM_FRAMES 4000000u
 #define BENCH_WAV_FRAMES 1000000u
-#define BENCH_LIST_FILES 128u
+#define BENCH_LIST_MAX 1024u
 #define BENCH_LIST_META_FRAMES 64u
 
 #define BENCH_PCM_ITERATIONS 6u
@@ -266,28 +266,6 @@ static bool WriteWaveFile(const wchar_t *path, uint32_t frameCount, uint32_t cha
     return written;
 }
 
-// Имя i-го синтетического звука вида `listNNN.la`.
-static void BuildListName(uint32_t index, wchar_t *name)
-{
-    static const wchar_t prefix[] = L"list";
-    uint32_t length = 0u;
-    for (uint32_t position = 0u; prefix[position] != 0; ++position) name[length++] = prefix[position];
-    char digits[8];
-    uint32_t digitCount = 0u;
-    uint32_t value = index;
-    if (value == 0u) digits[digitCount++] = '0';
-    while (value != 0u)
-    {
-        digits[digitCount++] = (char)('0' + (value % 10u));
-        value /= 10u;
-    }
-    for (uint32_t position = 0u; position < digitCount; ++position)
-        name[length++] = (wchar_t)digits[digitCount - position - 1u];
-    static const wchar_t suffix[] = L".la";
-    for (uint32_t position = 0u; suffix[position] != 0; ++position) name[length++] = suffix[position];
-    name[length] = 0;
-}
-
 static bool WriteActiveFile(const wchar_t *soundsDirectory, wchar_t *path)
 {
     static const char text[] = "Bench.lap\n";
@@ -304,7 +282,7 @@ typedef struct BenchContext
     float frames[2];
 } BenchContext;
 
-static void LoadOnce(const BenchContext *context, const wchar_t *soundName,
+static bool LoadOnce(const BenchContext *context, const wchar_t *soundName,
                      AudioPackLoadStatus expected)
 {
     AudioPackLoadStatus status = AUDIO_PACK_LOAD_NOT_ATTEMPTED;
@@ -312,14 +290,17 @@ static void LoadOnce(const BenchContext *context, const wchar_t *soundName,
     if (clip == NULL || status != expected)
     {
         WriteText("audio pack benchmark load failed\n");
-        LaiueTestRuntimeExit(1);
+        if (clip)
+            AudioClipDestroy(clip);
+        return false;
     }
     benchmarkSink += (uint64_t)(AudioClipDurationSeconds(clip) * 1000.0);
     AudioClipDestroy(clip);
     AudioDeviceRenderFrames(context->device, (float *)context->frames, 1u);
+    return true;
 }
 
-static void MeasureSound(const BenchContext *context, const wchar_t *soundName,
+static bool MeasureSound(const BenchContext *context, const wchar_t *soundName,
                          AudioPackLoadStatus expected, uint32_t iterations, const char *reportName)
 {
     double times[BENCH_SAMPLE_COUNT];
@@ -328,44 +309,18 @@ static void MeasureSound(const BenchContext *context, const wchar_t *soundName,
         double start = PlatformMonotonicSeconds();
         for (uint32_t iteration = 0u; iteration < iterations; ++iteration)
         {
-            LoadOnce(context, soundName, expected);
+            if (!LoadOnce(context, soundName, expected))
+                return false;
         }
         times[sample] = (PlatformMonotonicSeconds() - start) * 1000.0;
     }
     Report(reportName, times, iterations);
-}
-
-static void MeasureEnumerate(const BenchContext *context)
-{
-    double times[BENCH_SAMPLE_COUNT];
-    uint32_t lastCount = 0u;
-    for (uint32_t sample = 0u; sample < BENCH_SAMPLE_COUNT; ++sample)
-    {
-        double start = PlatformMonotonicSeconds();
-        for (uint32_t iteration = 0u; iteration < BENCH_LIST_ITERATIONS; ++iteration)
-        {
-            AudioPackList list;
-            if (!AudioPackEnumerateSoundsFrom(context->catalog, &list))
-            {
-                WriteText("audio pack benchmark enumerate failed\n");
-                LaiueTestRuntimeExit(1);
-            }
-            benchmarkSink += list.count;
-            lastCount = list.count;
-            AudioPackListRelease(&list);
-        }
-        times[sample] = (PlatformMonotonicSeconds() - start) * 1000.0;
-    }
-    WriteText("enumerate_count ");
-    WriteUnsigned(lastCount);
-    WriteText("\n");
-    Report("enumerate", times, BENCH_LIST_ITERATIONS);
+    return true;
 }
 
 // === Сценарий ===
 
-// Пути живут в куче: пять буферов по тридцать два килослова
-// переполнили бы страницу стека, а в сборке без CRT нет __chkstk.
+// Буферы путей живут в куче. В сборке без CRT нет __chkstk.
 typedef struct BenchPaths
 {
     wchar_t executable[LAIUE_PLATFORM_PATH_CAPACITY];
@@ -374,6 +329,161 @@ typedef struct BenchPaths
     wchar_t pack[LAIUE_CONTENT_PATH_CAPACITY];
     wchar_t path[LAIUE_CONTENT_PATH_CAPACITY];
 } BenchPaths;
+
+// === Перечисление ===
+
+typedef struct ListCase
+{
+    const char *name;
+    wchar_t prefix[64];
+    uint32_t names;
+    uint32_t variants;
+} ListCase;
+
+static const wchar_t *const extensions[] = {L".la", L".wav", L".wav.la", L".mp3", L".mp3.la"};
+static const ListCase listings[] = {
+    {"enumerate_small", L"cue", 3u, 1u},
+    {"enumerate", L"list", 128u, 1u},
+    {"enumerate_large", L"ambience_courtyard_fountain_loop_layer_", BENCH_LIST_MAX, 1u},
+    {"enumerate_duplicates", L"steps/stone_", 128u, 5u},
+};
+
+// Обход читает только имена. Файлы создаются перед замером и удаляются после.
+static bool ListFile(BenchPaths *paths, const ListCase *test, uint32_t file)
+{
+    wchar_t name[AUDIO_PACK_NAME_MAX];
+    uint32_t length = 0u;
+    while (test->prefix[length])
+    {
+        name[length] = test->prefix[length];
+        ++length;
+    }
+    uint32_t id = file / test->variants;
+    for (uint32_t i = 4u; i > 0u; --i)
+    {
+        name[length + i - 1u] = (wchar_t)(L'0' + id % 10u);
+        id /= 10u;
+    }
+    length += 4u;
+    const wchar_t *suffix = extensions[file % test->variants];
+    while (*suffix)
+        name[length++] = *suffix++;
+    name[length] = 0;
+    return Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, name);
+}
+
+// При точном числе записей уникальность всех допустимых номеров доказывает
+// полноту списка независимо от порядка, в котором ОС отдаёт файлы.
+static bool CheckList(const AudioPackList *list, const ListCase *test)
+{
+    if (!list->entries || list->count != test->names || list->count > BENCH_LIST_MAX)
+        return false;
+    uint32_t seen[(BENCH_LIST_MAX + 31u) / 32u] = {0};
+    for (uint32_t i = 0u; i < list->count; ++i)
+    {
+        const wchar_t *name = list->entries[i].name;
+        const wchar_t *prefix = test->prefix;
+        while (*prefix)
+        {
+            if (*name != *prefix)
+                return false;
+            ++name;
+            ++prefix;
+        }
+        uint32_t id = 0u;
+        for (uint32_t j = 0u; j < 4u; ++j)
+        {
+            if (*name < L'0' || *name > L'9')
+                return false;
+            id = id * 10u + (uint32_t)(*name++ - L'0');
+        }
+        const uint32_t bit = 1u << (id % 32u);
+        if (*name || id >= test->names || (seen[id / 32u] & bit) || list->entries[i].active)
+            return false;
+        seen[id / 32u] |= bit;
+    }
+    return true;
+}
+
+static bool MeasureEnumerate(const BenchContext *context, const ListCase *test)
+{
+    double times[BENCH_SAMPLE_COUNT];
+    uint64_t ns[BENCH_SAMPLE_COUNT] = {0};
+    for (uint32_t sample = 0u; sample < BENCH_SAMPLE_COUNT; ++sample)
+    {
+        for (uint32_t iteration = 0u; iteration < BENCH_LIST_ITERATIONS; ++iteration)
+        {
+            AudioPackList list = {0};
+            uint64_t start = PlatformMonotonicNanoseconds();
+            bool ok = AudioPackEnumerateSoundsFrom(context->catalog, &list);
+            ns[sample] += PlatformMonotonicNanoseconds() - start;
+            ok = ok && CheckList(&list, test);
+            benchmarkSink += list.count;
+            start = PlatformMonotonicNanoseconds();
+            AudioPackListRelease(&list);
+            ns[sample] += PlatformMonotonicNanoseconds() - start;
+            if (!ok)
+                return false;
+        }
+        times[sample] = (double)ns[sample] / 1000000.0;
+    }
+    if (test->names == 128u && test->variants == 1u)
+    {
+        WriteText("enumerate_count ");
+        WriteUnsigned(test->names);
+        WriteText("\n");
+    }
+    WriteText("listing ");
+    WriteText(test->name);
+    WriteText(" names=");
+    WriteUnsigned(test->names);
+    WriteText(" files=");
+    WriteUnsigned((uint64_t)test->names * test->variants);
+    WriteText(" ops=");
+    WriteUnsigned(BENCH_LIST_ITERATIONS);
+    WriteText(" samples_ns");
+    for (uint32_t i = 0u; i < BENCH_SAMPLE_COUNT; ++i)
+    {
+        WriteText(" ");
+        WriteUnsigned(ns[i]);
+    }
+    WriteText("\n");
+    Report(test->name, times, BENCH_LIST_ITERATIONS);
+    return true;
+}
+
+static bool RunListing(const BenchContext *context, BenchPaths *paths, const ListCase *test)
+{
+    bool nested = test->variants > 1u;
+    if (nested && (!Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"steps") ||
+                   !PlatformCreateDirectory(paths->path)))
+        return false;
+
+    const uint32_t files = test->names * test->variants;
+    uint32_t written = 0u;
+    for (; written < files; ++written)
+    {
+        if (!ListFile(paths, test, written))
+            break;
+        // The fresh fixture needs a directory entry only. Avoid a disk flush per name.
+        if (!PlatformAppendFile(paths->path, "x", 1u))
+        {
+            PlatformDeleteFile(paths->path);
+            break;
+        }
+    }
+    bool ok = written == files && MeasureEnumerate(context, test);
+    while (written)
+    {
+        --written;
+        if (!ListFile(paths, test, written) || !PlatformDeleteFile(paths->path))
+            ok = false;
+    }
+    if (nested && (!Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"steps") ||
+                   !PlatformRemoveDirectory(paths->path)))
+        ok = false;
+    return ok;
+}
 
 LAIUE_TEST_ENTRY(AudioPackBenchmarkEntryPoint)
 {
@@ -392,7 +502,11 @@ LAIUE_TEST_ENTRY(AudioPackBenchmarkEntryPoint)
     const bool wantWav = WantWorkload("wav_cache");
     const bool wantMiss = WantWorkload("lookup_miss");
     const bool wantList = WantWorkload("enumerate");
-    if (!wantPcm && !wantWav && !wantMiss && !wantList)
+    const size_t listCount = sizeof(listings) / sizeof(listings[0]);
+    bool anyList = wantList;
+    for (size_t i = 0u; i < listCount; ++i)
+        anyList = anyList || WantWorkload(listings[i].name);
+    if (!wantPcm && !wantWav && !wantMiss && !anyList)
     {
         WriteText("audio pack benchmark unknown workload\n");
         LaiueTestRuntimeExit(1);
@@ -425,7 +539,7 @@ LAIUE_TEST_ENTRY(AudioPackBenchmarkEntryPoint)
     }
     if (!PlatformExecutableDirectory(paths->executable, LAIUE_PLATFORM_PATH_CAPACITY) ||
         !Join(paths->root, LAIUE_CONTENT_PATH_CAPACITY, paths->executable,
-              L"audio_pack_benchmark_v2") ||
+              L"audio_pack_listing_bench") ||
         !Join(paths->sounds, LAIUE_CONTENT_PATH_CAPACITY, paths->root, L"sounds") ||
         !Join(paths->pack, LAIUE_CONTENT_PATH_CAPACITY, paths->sounds, L"Bench.lap"))
     {
@@ -433,57 +547,11 @@ LAIUE_TEST_ENTRY(AudioPackBenchmarkEntryPoint)
         LaiueTestRuntimeExit(1);
     }
 
-    // Прежний прогон мог оставить файлы: список должен считаться от
-    // известного состояния.
-    for (uint32_t index = 0u; index < BENCH_LIST_FILES; ++index)
+    // Не трогаем чужое дерево или следы прерванного запуска.
+    if (PlatformPathExists(paths->root) || !PlatformCreateDirectory(paths->root))
     {
-        wchar_t name[64];
-        BuildListName(index, name);
-        if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, name))
-            PlatformDeleteFile(paths->path);
-    }
-    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"big.la"))
-        PlatformDeleteFile(paths->path);
-    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"cached.wav"))
-        PlatformDeleteFile(paths->path);
-    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"cached.wav.la"))
-        PlatformDeleteFile(paths->path);
-    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->sounds, L"active.txt"))
-        PlatformDeleteFile(paths->path);
-    PlatformRemoveDirectory(paths->pack);
-    PlatformRemoveDirectory(paths->sounds);
-    PlatformRemoveDirectory(paths->root);
-
-    if (!PlatformCreateDirectory(paths->root) || !PlatformCreateDirectory(paths->sounds) ||
-        !PlatformCreateDirectory(paths->pack) || !WriteActiveFile(paths->sounds, paths->path))
-    {
-        WriteText("audio pack benchmark setup failed (directories)\n");
+        WriteText("audio pack benchmark needs a fresh writable directory\n");
         LaiueTestRuntimeExit(1);
-    }
-
-    if (wantPcm && Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"big.la") &&
-        !WriteLaFile(paths->path, BENCH_PCM_FRAMES, 1u))
-    {
-        WriteText("audio pack benchmark could not write the pcm sound\n");
-        LaiueTestRuntimeExit(1);
-    }
-    if (wantWav && Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"cached.wav") &&
-        !WriteWaveFile(paths->path, BENCH_WAV_FRAMES, 1u))
-    {
-        WriteText("audio pack benchmark could not write the wav source\n");
-        LaiueTestRuntimeExit(1);
-    }
-
-    for (uint32_t index = 0u; wantList && index < BENCH_LIST_FILES; ++index)
-    {
-        wchar_t name[64];
-        BuildListName(index, name);
-        if (!Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, name) ||
-            !WriteLaFile(paths->path, BENCH_LIST_META_FRAMES, 1u))
-        {
-            WriteText("audio pack benchmark could not write the list sound\n");
-            LaiueTestRuntimeExit(1);
-        }
     }
 
     AudioDeviceConfiguration configuration = {
@@ -492,54 +560,78 @@ LAIUE_TEST_ENTRY(AudioPackBenchmarkEntryPoint)
         .frameCountHint = BENCH_LIST_META_FRAMES,
         .masterVolume = 1.0f,
     };
-    BenchContext context;
-    context.device = NULL;
-    context.catalog = NULL;
-    context.frames[0] = 0.0f;
-    context.frames[1] = 0.0f;
-    if (AudioDeviceCreate(&configuration, &context.device) != AUDIO_RESULT_OK)
+    BenchContext context = {0};
+    bool ok = PlatformCreateDirectory(paths->sounds) && PlatformCreateDirectory(paths->pack) &&
+              WriteActiveFile(paths->sounds, paths->path) &&
+              AudioDeviceCreate(&configuration, &context.device) == AUDIO_RESULT_OK;
+    if (ok)
     {
-        WriteText("audio pack benchmark device could not be created\n");
-        LaiueTestRuntimeExit(1);
-    }
-    context.catalog = LaiueContentCatalogCreate(paths->root);
-    if (context.catalog == NULL || !AudioPackActivateIn(context.catalog, L"Bench.lap"))
-    {
-        WriteText("audio pack benchmark catalog could not be activated\n");
-        LaiueTestRuntimeExit(1);
+        context.catalog = LaiueContentCatalogCreate(paths->root);
+        ok = context.catalog && AudioPackActivateIn(context.catalog, L"Bench.lap");
     }
 
-    // Прогрев: первый разбор платит за страницы файловой системы. Для
-    // WAV он заодно строит кэш `cached.wav.la`, который дальше и
-    // измеряется.
-    if (wantWav) LoadOnce(&context, L"cached", AUDIO_PACK_LOAD_OK);
-    if (wantPcm) LoadOnce(&context, L"big", AUDIO_PACK_LOAD_OK);
-    if (wantMiss) LoadOnce(&context, L"absent", AUDIO_PACK_LOAD_SOUND_NOT_FOUND);
-
-    if (wantPcm)
+    for (size_t i = 0u; ok && i < listCount; ++i)
     {
-        MeasureSound(&context, L"big", AUDIO_PACK_LOAD_OK, BENCH_PCM_ITERATIONS, "pcm_la");
-    }
-    if (wantWav)
-    {
-        MeasureSound(&context, L"cached", AUDIO_PACK_LOAD_OK, BENCH_WAV_ITERATIONS, "wav_cache");
-    }
-    if (wantMiss)
-    {
-        MeasureSound(&context, L"absent", AUDIO_PACK_LOAD_SOUND_NOT_FOUND, BENCH_MISS_ITERATIONS,
-                     "lookup_miss");
-    }
-    if (wantList)
-    {
-        MeasureEnumerate(&context);
+        if (!wantList && !WantWorkload(listings[i].name))
+            continue;
+        ok = RunListing(&context, paths, &listings[i]);
+        if (!ok)
+        {
+            WriteText("audio pack benchmark failed listing ");
+            WriteText(listings[i].name);
+            WriteText("\n");
+        }
     }
 
-    AudioDeviceDestroy(context.device);
+    if (ok && wantPcm)
+        ok = Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"big.la") &&
+             WriteLaFile(paths->path, BENCH_PCM_FRAMES, 1u);
+    if (ok && wantWav)
+        ok = Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"cached.wav") &&
+             WriteWaveFile(paths->path, BENCH_WAV_FRAMES, 1u);
+
+    // Прогрев заодно строит кэш cached.wav.la.
+    if (ok && wantWav)
+        ok = LoadOnce(&context, L"cached", AUDIO_PACK_LOAD_OK);
+    if (ok && wantPcm)
+        ok = LoadOnce(&context, L"big", AUDIO_PACK_LOAD_OK);
+    if (ok && wantMiss)
+        ok = LoadOnce(&context, L"absent", AUDIO_PACK_LOAD_SOUND_NOT_FOUND);
+    if (ok && wantPcm)
+        ok = MeasureSound(&context, L"big", AUDIO_PACK_LOAD_OK, BENCH_PCM_ITERATIONS, "pcm_la");
+    if (ok && wantWav)
+        ok = MeasureSound(&context, L"cached", AUDIO_PACK_LOAD_OK, BENCH_WAV_ITERATIONS,
+                          "wav_cache");
+    if (ok && wantMiss)
+        ok = MeasureSound(&context, L"absent", AUDIO_PACK_LOAD_SOUND_NOT_FOUND,
+                          BENCH_MISS_ITERATIONS, "lookup_miss");
+
+    if (context.device)
+        AudioDeviceDestroy(context.device);
     LaiueContentCatalogDestroy(context.catalog);
+    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"big.la"))
+        PlatformDeleteFile(paths->path);
+    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"cached.wav"))
+        PlatformDeleteFile(paths->path);
+    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->pack, L"cached.wav.la"))
+        PlatformDeleteFile(paths->path);
+    if (Join(paths->path, LAIUE_CONTENT_PATH_CAPACITY, paths->sounds, L"active.txt"))
+        PlatformDeleteFile(paths->path);
+    if (!PlatformRemoveDirectory(paths->pack))
+        ok = false;
+    if (!PlatformRemoveDirectory(paths->sounds))
+        ok = false;
+    if (!PlatformRemoveDirectory(paths->root))
+        ok = false;
     PlatformFree(paths);
     LaiueModuleHostUnloadAll(host);
     LaiueModuleHostDestroy(host);
 
+    if (!ok)
+    {
+        WriteText("audio pack benchmark setup, measurement or cleanup failed\n");
+        LaiueTestRuntimeExit(1);
+    }
     if (benchmarkSink == UINT64_MAX) WriteText("");
     WriteText("audio pack benchmark done\n");
     LAIUE_TEST_SUCCESS();

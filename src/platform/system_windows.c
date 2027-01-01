@@ -15,6 +15,7 @@ typedef struct WindowsDirectoryIterator
     HANDLE handle;
     WIN32_FIND_DATAW current;
     bool hasCurrent;
+    bool failed;
 } WindowsDirectoryIterator;
 
 _Static_assert(sizeof(SRWLOCK) <= sizeof(PlatformMutex),
@@ -855,6 +856,8 @@ bool PlatformDirectoryNext(
     {
         WIN32_FIND_DATAW data = state->current;
         state->hasCurrent = FindNextFileW(state->handle, &state->current) != FALSE;
+        if (!state->hasCurrent && GetLastError() != ERROR_NO_MORE_FILES)
+            state->failed = true;
         if ((data.cFileName[0] == L'.' && data.cFileName[1] == L'\0')
             || (data.cFileName[0] == L'.' && data.cFileName[1] == L'.'
                 && data.cFileName[2] == L'\0'))
@@ -878,6 +881,11 @@ bool PlatformDirectoryNext(
         return true;
     }
     return false;
+}
+
+bool PlatformDirectoryFailed(const PlatformDirectoryIterator *iterator)
+{
+    return ((const WindowsDirectoryIterator *)iterator)->failed;
 }
 
 void PlatformDirectoryClose(PlatformDirectoryIterator* iterator)

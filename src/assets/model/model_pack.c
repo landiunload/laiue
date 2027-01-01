@@ -10,6 +10,7 @@
 #include "model/model_service.h"
 
 #include "content/content_service.h"
+#include "content/pack_scan.h"
 #include "media/model.h"
 #include "platform/system.h"
 
@@ -607,182 +608,17 @@ static void ReleaseList(LaiueModelListV1 *list)
     list->count = 0u;
 }
 
-// Снимает одно расширение модели, если оно есть; у кэша их два.
-static bool StripOneExtension(wchar_t *name)
-{
-    uint32_t length = 0u;
-    while (name[length] != 0)
-        ++length;
-    for (uint32_t index = 0u; index < sizeof(g_modelExtensions) / sizeof(g_modelExtensions[0]);
-         ++index)
-    {
-        const wchar_t *extension = g_modelExtensions[index];
-        uint32_t extensionLength = 0u;
-        while (extension[extensionLength] != 0)
-            ++extensionLength;
-        if (length <= extensionLength)
-            continue;
-        bool matches = true;
-        for (uint32_t position = 0u; position < extensionLength && matches; ++position)
-        {
-            wchar_t character = name[length - extensionLength + position];
-            if (character >= L'A' && character <= L'Z')
-                character = (wchar_t)(character + (L'a' - L'A'));
-            matches = character == extension[position];
-        }
-        if (matches)
-        {
-            name[length - extensionLength] = 0;
-            return true;
-        }
-    }
-    return false;
-}
-
-typedef struct ModelScan
-{
-    LaiueModelNameV1 *entries; // NULL на первом проходе: тогда идёт счёт
-    uint32_t capacity;
-    uint32_t count;
-} ModelScan;
-
-typedef struct ScanFrame
-{
-    PlatformDirectoryIterator iterator;
-    PlatformDirectoryEntry entry;
-    wchar_t childDirectory[LAIUE_CONTENT_PATH_CAPACITY];
-    wchar_t childName[LAIUE_CONTENT_NAME_CAPACITY];
-} ScanFrame;
-
-static bool Append(wchar_t *destination, uint32_t capacity, const wchar_t *prefix,
-                   const wchar_t *name, wchar_t separator)
-{
-    uint32_t length = 0u;
-    while (prefix[length] != 0)
-    {
-        if (length + 1u >= capacity)
-            return false;
-        destination[length] = prefix[length];
-        ++length;
-    }
-    if (length != 0u)
-    {
-        if (length + 1u >= capacity)
-            return false;
-        destination[length++] = separator;
-    }
-    for (uint32_t index = 0u; name[index] != 0; ++index)
-    {
-        if (length + 1u >= capacity)
-            return false;
-        destination[length++] = name[index];
-    }
-    destination[length] = 0;
-    return true;
-}
-
-static void ScanModels(const wchar_t *directory, const wchar_t *prefix, uint32_t depth,
-                       ModelScan *scan)
-{
-    if (depth >= LAIUE_CONTENT_PATH_SEGMENT_MAX || g_content == NULL ||
-        g_content->nameIsSafe == NULL)
-        return;
-    // Состояние уровня живёт в куче: в no-CRT сборке кадр стека больше
-    // страницы потребовал бы __chkstk, которого там нет.
-    ScanFrame *frame = (ScanFrame *)PlatformAllocate(sizeof(*frame), false);
-    if (frame == NULL || !PlatformDirectoryOpen(&frame->iterator, directory))
-    {
-        PlatformFree(frame);
-        return;
-    }
-    while (PlatformDirectoryNext(&frame->iterator, &frame->entry))
-    {
-        if (frame->entry.isSymbolicLink || g_content->nameIsSafe(frame->entry.name) == 0u)
-            continue;
-        if (frame->entry.isDirectory)
-        {
-            if (Append(frame->childName, LAIUE_CONTENT_NAME_CAPACITY, prefix, frame->entry.name,
-                       L'/') &&
-                Append(frame->childDirectory, LAIUE_CONTENT_PATH_CAPACITY, directory,
-                       frame->entry.name, L'/'))
-                ScanModels(frame->childDirectory, frame->childName, depth + 1u, scan);
-            continue;
-        }
-        if (!Append(frame->childName, LAIUE_CONTENT_NAME_CAPACITY, prefix, frame->entry.name,
-                    L'/') ||
-            !StripOneExtension(frame->childName))
-            continue;
-        (void)StripOneExtension(frame->childName);
-        if (scan->entries != NULL)
-        {
-            bool duplicate = false;
-            for (uint32_t index = 0u; index < scan->count && !duplicate; ++index)
-            {
-                const wchar_t *existing = scan->entries[index].name;
-                uint32_t position = 0u;
-                while (existing[position] != 0 && existing[position] == frame->childName[position])
-                    ++position;
-                duplicate = existing[position] == frame->childName[position];
-            }
-            if (duplicate)
-                continue;
-            if (scan->count >= scan->capacity)
-                break;
-            memcpy(scan->entries[scan->count].name, frame->childName,
-                   sizeof(scan->entries[scan->count].name));
-        }
-        ++scan->count;
-    }
-    PlatformDirectoryClose(&frame->iterator);
-    PlatformFree(frame);
-}
-
 static uint32_t EnumerateModels(LaiueContentCatalog *catalog, LaiueModelListV1 *outList)
 {
-    if (outList == NULL)
-        return 0u;
-    outList->entries = NULL;
-    outList->count = 0u;
-    const LaiueContentServiceV1 *content = g_content;
-    if (content == NULL || content->getActivePack == NULL || content->buildPath == NULL)
-        return 0u;
-    if (catalog == NULL && content->defaultCatalog != NULL)
-        catalog = content->defaultCatalog();
-    if (catalog == NULL)
-        return 0u;
-    wchar_t activeName[LAIUE_CONTENT_NAME_CAPACITY];
-    if (content->getActivePack(catalog, LAIUE_CONTENT_MODEL_PACK, activeName,
-                               LAIUE_CONTENT_NAME_CAPACITY) == 0u)
-        return 1u; // активного пака нет — пустой список, а не ошибка
-    wchar_t *root =
-        (wchar_t *)PlatformAllocate((size_t)LAIUE_CONTENT_PATH_CAPACITY * sizeof(wchar_t), false);
-    if (root == NULL)
-        return 0u;
-    if (content->buildPath(catalog, LAIUE_CONTENT_MODEL_PACK, activeName, NULL, root,
-                           LAIUE_CONTENT_PATH_CAPACITY) == 0u)
-    {
-        PlatformFree(root);
-        return 0u;
-    }
-    // Два прохода: счёт, затем заполнение — список выделяется один раз.
-    ModelScan count = {NULL, 0u, 0u};
-    ScanModels(root, L"", 0u, &count);
-    if (count.count != 0u)
-    {
-        LaiueModelNameV1 *entries = (LaiueModelNameV1 *)PlatformAllocate(
-            (size_t)count.count * sizeof(LaiueModelNameV1), true);
-        if (entries == NULL)
-        {
-            PlatformFree(root);
-            return 0u;
-        }
-        ModelScan fill = {entries, count.count, 0u};
-        ScanModels(root, L"", 0u, &fill);
-        outList->entries = entries;
-        outList->count = fill.count;
-    }
-    PlatformFree(root);
-    return 1u;
+    if (!outList)
+        return false;
+    void *entries;
+    bool ok =
+        PackEnumerateResources(g_content, catalog, LAIUE_CONTENT_MODEL_PACK, g_modelExtensions,
+                               sizeof(g_modelExtensions) / sizeof(g_modelExtensions[0]),
+                               sizeof(*outList->entries), &entries, &outList->count);
+    outList->entries = entries;
+    return ok;
 }
 
 static const LaiueModelServiceV1 g_service = {

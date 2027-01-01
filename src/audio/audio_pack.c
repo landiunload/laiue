@@ -8,6 +8,7 @@
 #include "audio/audio_pack.h"
 #include "audio/audio_pack_runtime.h"
 #include "content/content_catalog.h"
+#include "content/pack_scan.h"
 #include "media/la_encode.h"
 #include "media/sound.h"
 #include "platform/system.h"
@@ -433,32 +434,6 @@ AudioClip *AudioClipLoadFile(AudioDevice *device, const wchar_t *path,
 
 // === Каталог ===
 
-static bool BuildActivePackChildPath(LaiueContentCatalog *catalog, const wchar_t *childName,
-                                     wchar_t *destination, uint32_t capacity,
-                                     AudioPackLoadStatus *outStatus)
-{
-    const LaiueContentServiceV1 *content = PackContent();
-    if (content == NULL || content->getActivePack == NULL || content->buildPath == NULL)
-    {
-        if (outStatus != NULL) *outStatus = AUDIO_PACK_LOAD_IO_ERROR;
-        return false;
-    }
-    wchar_t activeName[LAIUE_CONTENT_NAME_CAPACITY];
-    if (content->getActivePack(catalog, LAIUE_CONTENT_SOUND_PACK, activeName,
-                               LAIUE_CONTENT_NAME_CAPACITY) == 0u)
-    {
-        if (outStatus != NULL) *outStatus = AUDIO_PACK_LOAD_NO_ACTIVE_PACK;
-        return false;
-    }
-    if (content->buildPath(catalog, LAIUE_CONTENT_SOUND_PACK, activeName, childName,
-                           destination, capacity) == 0u)
-    {
-        if (outStatus != NULL) *outStatus = AUDIO_PACK_LOAD_IO_ERROR;
-        return false;
-    }
-    return true;
-}
-
 // Порядок по умолчанию: сначала исходники, свой `.la` последним. Он
 // здесь запасной путь — играет, когда исходника нет, когда тот
 // повреждён или когда его не удалось разобрать. Рядом с каждым
@@ -760,45 +735,7 @@ AudioClip *AudioClipLoadFrom(AudioDevice *device, LaiueContentCatalog *catalog,
     return clip;
 }
 
-// Отбрасывает расширение: наружу пак отдаёт имена звуков, а не имена
-// файлов, поэтому приложение просит звук так же, как назвало его.
-// У кэша расширений два — `stone.wav.la`, — и снимаются оба: иначе он
-// попал бы в список отдельным звуком с именем `stone.wav`.
-static void StripOneSoundExtension(wchar_t *name)
-{
-    uint32_t length = 0u;
-    while (name[length] != 0) ++length;
-    for (uint32_t index = 0; index < sizeof(g_soundExtensions) / sizeof(g_soundExtensions[0]);
-         ++index)
-    {
-        const wchar_t *extension = g_soundExtensions[index];
-        uint32_t extensionLength = 0u;
-        while (extension[extensionLength] != 0) ++extensionLength;
-        if (length <= extensionLength) continue;
-
-        uint32_t offset = length - extensionLength;
-        bool matches = true;
-        for (uint32_t position = 0; position < extensionLength && matches; ++position)
-        {
-            wchar_t left = name[offset + position];
-            if (left >= L'A' && left <= L'Z') left = (wchar_t)(left + (L'a' - L'A'));
-            matches = left == extension[position];
-        }
-        if (matches)
-        {
-            name[offset] = 0;
-            return;
-        }
-    }
-}
-
-static void StripSoundExtension(wchar_t *name)
-{
-    for (uint32_t pass = 0; pass < 2u; ++pass) StripOneSoundExtension(name);
-}
-
-static bool CopyContentListInto(const LaiueContentList *source, AudioPackList *outList,
-                                bool stripExtension)
+static bool CopyContentListInto(const LaiueContentList *source, AudioPackList *outList)
 {
     outList->entries = NULL;
     outList->count = 0u;
@@ -812,7 +749,6 @@ static bool CopyContentListInto(const LaiueContentList *source, AudioPackList *o
         memcpy(outList->entries[index].name, source->entries[index].name,
                sizeof(outList->entries[index].name));
         outList->entries[index].active = source->entries[index].active;
-        if (stripExtension) StripSoundExtension(outList->entries[index].name);
     }
     outList->count = source->count;
     return true;
@@ -829,218 +765,22 @@ bool AudioPackEnumerateFrom(LaiueContentCatalog *catalog, AudioPackList *outList
     if (content->enumerate(catalog, LAIUE_CONTENT_SOUND_PACK, &contentList) == 0u)
         return false;
 
-    bool copied = CopyContentListInto(&contentList, outList, false);
+    bool copied = CopyContentListInto(&contentList, outList);
     content->releaseList(&contentList);
     return copied;
 }
 
-typedef struct DirectoryScratch
-{
-    PlatformDirectoryIterator iterator;
-    PlatformDirectoryEntry entry;
-} DirectoryScratch;
-
-// Обход пака вглубь: имя звука — это путь от корня пака, поэтому
-// подпапки обязаны попадать в список. Иначе приложение видело бы только
-// верхний уровень и решило бы, что остальных звуков нет.
-typedef struct SoundScan
-{
-    AudioPackEntry *entries;   // NULL на первом проходе: тогда идёт счёт
-    uint32_t capacity;
-    uint32_t count;
-} SoundScan;
-
-static bool AppendSegment(wchar_t *destination, uint32_t capacity, const wchar_t *prefix,
-                          const wchar_t *name)
-{
-    uint32_t length = 0u;
-    while (prefix[length] != 0)
-    {
-        if (length + 1u >= capacity) return false;
-        destination[length] = prefix[length];
-        ++length;
-    }
-    if (length != 0u)
-    {
-        if (length + 1u >= capacity) return false;
-        destination[length++] = L'/';
-    }
-    for (uint32_t index = 0; name[index] != 0; ++index)
-    {
-        if (length + 1u >= capacity) return false;
-        destination[length++] = name[index];
-    }
-    destination[length] = 0;
-    return true;
-}
-
-// Файл звука — свой `.la` либо исходный `.wav`. Перечисление обязано
-// показывать оба под одним именем: приложение просит звук по имени и не
-// должно знать, в каком виде он лежит.
-static bool HasSoundExtension(const wchar_t *name)
-{
-    uint32_t length = 0u;
-    while (name[length] != 0) ++length;
-    for (uint32_t index = 0; index < sizeof(g_soundExtensions) / sizeof(g_soundExtensions[0]);
-         ++index)
-    {
-        const wchar_t *extension = g_soundExtensions[index];
-        uint32_t extensionLength = 0u;
-        while (extension[extensionLength] != 0) ++extensionLength;
-        if (length <= extensionLength) continue;
-
-        bool matches = true;
-        for (uint32_t position = 0; position < extensionLength && matches; ++position)
-        {
-            wchar_t left = name[length - extensionLength + position];
-            wchar_t right = extension[position];
-            if (left >= L'A' && left <= L'Z') left = (wchar_t)(left + (L'a' - L'A'));
-            matches = left == right;
-        }
-        if (matches) return true;
-    }
-    return false;
-}
-
-static void StripSoundExtension(wchar_t *name);
-
-static void ScanSounds(const wchar_t *directory, const wchar_t *prefix, uint32_t depth,
-                       SoundScan *scan)
-{
-    if (depth >= LAIUE_CONTENT_PATH_SEGMENT_MAX) return;
-
-    // Итератор и запись каталога вместе занимают больше страницы, а в
-    // сборке без CRT кадр стека обязан оставаться меньше: за границей
-    // 4 КиБ компилятор вставляет вызов __chkstk, которого там нет.
-    // Поэтому каждый уровень обхода берёт своё состояние из кучи.
-    DirectoryScratch *scratch = PlatformAllocate(sizeof(*scratch), false);
-    wchar_t *childDirectory =
-        PlatformAllocate((size_t)LAIUE_CONTENT_PATH_CAPACITY * sizeof(wchar_t), false);
-    wchar_t *childName =
-        PlatformAllocate((size_t)LAIUE_CONTENT_NAME_CAPACITY * sizeof(wchar_t), false);
-    if (scratch == NULL || childDirectory == NULL || childName == NULL ||
-        !PlatformDirectoryOpen(&scratch->iterator, directory))
-    {
-        PlatformFree(scratch);
-        PlatformFree(childDirectory);
-        PlatformFree(childName);
-        return;
-    }
-
-    while (PlatformDirectoryNext(&scratch->iterator, &scratch->entry))
-    {
-        if (scratch->entry.isSymbolicLink) continue;
-        const LaiueContentServiceV1 *content = PackContent();
-        if (content == NULL || content->nameIsSafe == NULL ||
-            content->nameIsSafe(scratch->entry.name) == 0u)
-            continue;
-
-        if (scratch->entry.isDirectory)
-        {
-            if (AppendSegment(childName, LAIUE_CONTENT_NAME_CAPACITY, prefix,
-                              scratch->entry.name) &&
-                AppendSegment(childDirectory, LAIUE_CONTENT_PATH_CAPACITY, directory,
-                              scratch->entry.name))
-            {
-                ScanSounds(childDirectory, childName, depth + 1u, scan);
-            }
-            continue;
-        }
-
-        if (!HasSoundExtension(scratch->entry.name)) continue;
-        if (!AppendSegment(childName, LAIUE_CONTENT_NAME_CAPACITY, prefix, scratch->entry.name))
-        {
-            continue;
-        }
-        StripSoundExtension(childName);
-
-        if (scan->entries != NULL)
-        {
-            if (scan->count >= scan->capacity) break;
-            // Один и тот же звук может лежать и как `.la`, и как `.wav`:
-            // в списке он обязан быть один раз, под своим именем.
-            bool duplicate = false;
-            for (uint32_t index = 0; index < scan->count && !duplicate; ++index)
-            {
-                const wchar_t *existing = scan->entries[index].name;
-                uint32_t position = 0u;
-                while (existing[position] != 0 && existing[position] == childName[position])
-                {
-                    ++position;
-                }
-                duplicate = existing[position] == 0 && childName[position] == 0;
-            }
-            if (duplicate) continue;
-
-            for (uint32_t index = 0; index < AUDIO_PACK_NAME_MAX; ++index)
-            {
-                scan->entries[scan->count].name[index] = childName[index];
-                if (childName[index] == 0) break;
-            }
-            scan->entries[scan->count].active = false;
-        }
-        ++scan->count;
-    }
-
-    PlatformDirectoryClose(&scratch->iterator);
-    PlatformFree(scratch);
-    PlatformFree(childDirectory);
-    PlatformFree(childName);
-}
-
 bool AudioPackEnumerateSoundsFrom(LaiueContentCatalog *catalog, AudioPackList *outList)
 {
-    const LaiueContentServiceV1 *content = PackContent();
-    if (outList == NULL) return false;
-    outList->entries = NULL;
-    outList->count = 0u;
-    if (content == NULL) return false;
-    if (catalog == NULL)
-    {
-        if (content->defaultCatalog == NULL) return false;
-        catalog = content->defaultCatalog();
-    }
-
-    wchar_t *path = PlatformAllocate((size_t)LAIUE_CONTENT_PATH_CAPACITY * sizeof(wchar_t), false);
-    if (path == NULL) return false;
-    if (!BuildActivePackChildPath(catalog, NULL, path, LAIUE_CONTENT_PATH_CAPACITY, NULL))
-    {
-        PlatformFree(path);
-        // Активного пака нет — это пустой список, а не ошибка.
-        return true;
-    }
-
-    // Два прохода: сначала счёт, потом заполнение. Так список выделяется
-    // ровно один раз и не растёт перевыделениями во время обхода.
-    SoundScan scan;
-    scan.entries = NULL;
-    scan.capacity = 0u;
-    scan.count = 0u;
-    ScanSounds(path, L"", 0u, &scan);
-
-    if (scan.count == 0u)
-    {
-        PlatformFree(path);
-        return true;
-    }
-
-    AudioPackEntry *entries = PlatformAllocate((size_t)scan.count * sizeof(AudioPackEntry), true);
-    if (entries == NULL)
-    {
-        PlatformFree(path);
+    if (!outList)
         return false;
-    }
-
-    SoundScan fill;
-    fill.entries = entries;
-    fill.capacity = scan.count;
-    fill.count = 0u;
-    ScanSounds(path, L"", 0u, &fill);
-
-    PlatformFree(path);
+    void *entries;
+    bool ok =
+        PackEnumerateResources(PackContent(), catalog, LAIUE_CONTENT_SOUND_PACK, g_soundExtensions,
+                               sizeof(g_soundExtensions) / sizeof(g_soundExtensions[0]),
+                               sizeof(*outList->entries), &entries, &outList->count);
     outList->entries = entries;
-    outList->count = fill.count;
-    return true;
+    return ok;
 }
 
 bool AudioPackActivateIn(LaiueContentCatalog *catalog, const wchar_t *name)

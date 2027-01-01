@@ -33,6 +33,7 @@ typedef struct PosixDirectoryIterator
 {
     DIR *directory;
     char *path;
+    bool failed;
 } PosixDirectoryIterator;
 
 _Static_assert(sizeof(pthread_mutex_t) <= sizeof(PlatformMutex),
@@ -1180,7 +1181,11 @@ bool PlatformDirectoryNext(PlatformDirectoryIterator *iterator, PlatformDirector
         errno = 0;
         struct dirent *result = readdir(state->directory);
         if (result == NULL)
+        {
+            if (errno != 0)
+                state->failed = true;
             return false;
+        }
         if ((result->d_name[0] == '.' && result->d_name[1] == '\0') ||
             (result->d_name[0] == '.' && result->d_name[1] == '.' && result->d_name[2] == '\0'))
             continue;
@@ -1188,14 +1193,20 @@ bool PlatformDirectoryNext(PlatformDirectoryIterator *iterator, PlatformDirector
         size_t nameLength = strlen(result->d_name);
         char child[LAIUE_PLATFORM_PATH_CAPACITY * 4U];
         if (baseLength + nameLength + 2U > sizeof(child))
+        {
+            state->failed = true;
             continue;
+        }
         memcpy(child, state->path, baseLength);
         if (baseLength > 0 && child[baseLength - 1U] != '/')
             child[baseLength++] = '/';
         memcpy(child + baseLength, result->d_name, nameLength + 1U);
         struct stat status;
         if (lstat(child, &status) != 0)
+        {
+            state->failed = true;
             continue;
+        }
         memset(entry, 0, sizeof(*entry));
         if (!PlatformUtf8ToWide(result->d_name, (uint32_t)nameLength, entry->name,
                                 LAIUE_PLATFORM_PATH_CAPACITY, NULL))
@@ -1205,6 +1216,11 @@ bool PlatformDirectoryNext(PlatformDirectoryIterator *iterator, PlatformDirector
         entry->isSymbolicLink = S_ISLNK(status.st_mode);
         return true;
     }
+}
+
+bool PlatformDirectoryFailed(const PlatformDirectoryIterator *iterator)
+{
+    return ((const PosixDirectoryIterator *)iterator)->failed;
 }
 
 void PlatformDirectoryClose(PlatformDirectoryIterator *iterator)

@@ -104,8 +104,11 @@ LAIUE_TEST_ENTRY(AnimationPackTestEntryPoint)
                list.entries[0].active != 0u && SameWide(list.entries[0].name, L"Base.lkp"),
            "pack enumeration uses the content lifecycle");
     service->releaseList(&list);
+    Path(L"animations/Base.lkp/sub/ignored.LK");
+    Expect(PlatformWriteEntireFile(g_path, "x", 1u), "upper-case suffix fixture");
     Expect(service->enumerateClips(catalog, &list) != 0u && list.count == 2u,
            "clip enumeration includes subfolder");
+    Expect(PlatformDeleteFile(g_path), "remove upper-case suffix fixture");
     bool sawWave = false;
     for (uint32_t i = 0u; i < list.count; ++i)
         sawWave = sawWave || SameWide(list.entries[i].name, L"sub/wave");

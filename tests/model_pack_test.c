@@ -288,18 +288,25 @@ static void CheckPack(const LaiueModelServiceV1 *service, const LaiueContentServ
                status == LAIUE_MODEL_LOAD_INVALID_MODEL,
            "unsafe names are a program error");
 
+    static wchar_t dotted[LAIUE_PLATFORM_PATH_CAPACITY];
+    Expect(Join(dotted, g_paths.sub, L"hill.lo.obj") &&
+               PlatformWriteEntireFile(dotted, g_stoneObj, Length(g_stoneObj)),
+           "model whose name ends in a format suffix");
     LaiueModelListV1 models;
-    Expect(service->enumerateModels(catalog, &models) != 0u && models.count == 3u,
+    Expect(service->enumerateModels(catalog, &models) != 0u && models.count == 4u,
            "models are listed once each, including subfolders and cached sources");
     bool sawTree = false;
     bool sawRock = false;
     bool sawStone = false;
+    bool sawDotted = false;
     for (uint32_t index = 0u; index < models.count; ++index)
     {
         sawTree = sawTree || SameWide(models.entries[index].name, L"tree");
         sawRock = sawRock || SameWide(models.entries[index].name, L"rock");
         sawStone = sawStone || SameWide(models.entries[index].name, L"rocks/stone");
+        sawDotted = sawDotted || SameWide(models.entries[index].name, L"rocks/hill.lo");
     }
+    Expect(sawDotted && PlatformDeleteFile(dotted), "only caches lose a second extension");
     Expect(sawTree && sawRock && sawStone, "model names drop extensions and keep folders");
     service->releaseList(&models);
 
