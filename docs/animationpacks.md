@@ -14,7 +14,9 @@ L"humanoid/walk", &status)` читает `humanoid/walk.lk` активного �
 необязательный сервис содержимого `laiue.assets`. Пока существует только
 собственный формат `.lk`, отдельных исходных импортёров и кэша нет.
 
-Без provider-а остаются `loadMemory`, `loadFile`, sampling и skinning.
+Без каталога доступны `loadMemory`, `loadFile`, выборка и скиннинг.
+Для `loadMemory` входные байты должны оставаться неизменными до возврата
+из вызова. Затем их можно освободить или использовать повторно.
 Отсутствующий, повреждённый или невыбранный ресурс пака возвращает пустой
 нейтральный клип с `LAIUE_ANIMATION_FLAG_PLACEHOLDER` и причиной в `outStatus`.
 Небезопасное имя и нехватка памяти возвращают `NULL`. Явная загрузка из файла
@@ -141,16 +143,18 @@ float inverseBind[12]. Квадрат длины quaternion лежит в `[0.99
 Лимиты: 4096 channels, 1048576 keys, 1024 joints, 64 МиБ на файл. Пустой
 клип — допустимый заголовок с нулевыми counts; длительность может быть ноль.
 
-Общий внутренний `media/animation.[ch]` реализует
-`AnimationInspect → caller buffers → AnimationDecode` и обратный
-`AnimationEncodedBytes → AnimationEncode`. Inspect проверяет magic,
-версию, bounded counts, точный размер, offsets, всю иерархию и каждый ключ
-до allocation. Decode повторяет inspection, проверяет caller capacities
-и совпадение info, затем пишет записи. Перекрытие входного файла, metadata
-и выходных массивов отклоняется до записи; encode также не пишет поверх
-исходных records. Несовместимая версия явно возвращает
-`ANIMATION_UNSUPPORTED_VERSION`, частичный файл не становится клипом.
+Внутренний кодек `media/animation.h` проверяет заголовок, размеры, смещения,
+иерархию, уникальность каналов и все ключи до выделения памяти под клип.
+Загрузчик сразу копирует проверенные записи в собственные массивы.
+Если буферы предоставляет вызывающий код, `AnimationDecode` заново
+проверяет данные, сверяет результат с `AnimationInfo` и проверяет ёмкость
+массивов. При перекрытии входа, метаданных или выходных массивов декодер
+возвращает ошибку до записи. `AnimationEncode` сохраняет исходные записи.
+Для неизвестной версии кодек возвращает `ANIMATION_UNSUPPORTED_VERSION`.
 
-Проверки: `laiue.media.animation_codec`, `laiue.animation.sampling`,
-`laiue.animation.packs`; `laiue.fuzz.animation` прогоняет malformed и
-корректные corpus seeds под libFuzzer/ASan/UBSan, включая canonical round trip.
+Тесты `laiue.media.animation_codec`, `laiue.animation.sampling` и
+`laiue.animation.packs` проверяют формат, выборку и пак. Цель
+`laiue.fuzz.animation` запускает libFuzzer с ASan и UBSan.
+Стенд `laiue_animation_load_benchmark` измеряет полный цикл
+`loadMemory` и `release` без файлового ввода. Время одного вызова
+в наносекундах равно `total_ns / repetitions`.

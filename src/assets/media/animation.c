@@ -134,6 +134,29 @@ static AnimationJoint JointAt(const Records *r, uint32_t index)
                            : ReadJoint(r->joints + (size_t)index * LK_JOINT_BYTES);
 }
 
+/* Different targets can set the same bit. Only a matching kind and
+ * the complete 32-bit target can establish a duplicate. */
+static bool HasEarlierChannel(const Records *r, uint32_t count, const AnimationChannel *channel)
+{
+    if (r->data != NULL)
+    {
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            const AnimationChannel *other = &r->data->channels[i];
+            if (other->target == channel->target && other->kind == channel->kind)
+                return true;
+        }
+    }
+    else
+    {
+        const uint8_t *p = r->channels;
+        for (uint32_t i = 0u; i < count; ++i, p += LK_CHANNEL_BYTES)
+            if (ReadU32(p + 4) == channel->target && ReadU32(p) == channel->kind)
+                return true;
+    }
+    return false;
+}
+
 static AnimationStatus ValidateRecords(const AnimationInfo *info, const Records *r)
 {
     if (!Finite(info->duration) || info->duration < 0.0f)
@@ -148,6 +171,12 @@ static AnimationStatus ValidateRecords(const AnimationInfo *info, const Records 
             if (!Finite(joint.inverseBind[i]))
                 return ANIMATION_CORRUPT;
     }
+    /* For short clips a direct scan costs less than clearing the filter.
+     * Mix both IDs into the high 13 bits, including targets with a large stride. */
+    const bool filter = info->channelCount > 16u;
+    uint64_t seen[128];
+    if (filter)
+        memset(seen, 0, sizeof(seen));
     uint32_t cursor = 0u;
     for (uint32_t index = 0u; index < info->channelCount; ++index)
     {
@@ -158,12 +187,18 @@ static AnimationStatus ValidateRecords(const AnimationInfo *info, const Records 
             (channel.kind <= ANIMATION_SCALE && channel.target >= info->jointCount) ||
             (channel.kind == ANIMATION_TEXTURE_FRAME && channel.interpolation != ANIMATION_STEP))
             return ANIMATION_CORRUPT;
-        for (uint32_t earlier = 0u; earlier < index; ++earlier)
+        bool possible = true;
+        if (filter)
         {
-            const AnimationChannel other = ChannelAt(r, earlier);
-            if (other.kind == channel.kind && other.target == channel.target)
-                return ANIMATION_CORRUPT;
+            const uint32_t hash = (uint32_t)(channel.target * UINT64_C(2654435769) +
+                                             channel.kind * UINT64_C(2246822519));
+            const uint32_t slot = hash >> 19u;
+            const uint64_t bit = UINT64_C(1) << (slot % 64u);
+            possible = (seen[slot / 64u] & bit) != 0u;
+            seen[slot / 64u] |= bit;
         }
+        if (possible && HasEarlierChannel(r, index, &channel))
+            return ANIMATION_CORRUPT;
         float previous = -1.0f;
         for (uint32_t offset = 0u; offset < channel.keyCount; ++offset)
         {
@@ -274,35 +309,39 @@ AnimationStatus AnimationDecode(const void *bytes, uint32_t sizeBytes, const Ani
         (actual.keyCount != 0u && inOutData->keys == NULL) ||
         (actual.jointCount != 0u && inOutData->joints == NULL))
         return ANIMATION_INVALID_ARGUMENT;
-    const size_t channelBytes = (size_t)actual.channelCount * sizeof(AnimationChannel);
-    const size_t keyBytes = (size_t)actual.keyCount * sizeof(AnimationKey);
-    const size_t jointBytes = (size_t)actual.jointCount * sizeof(AnimationJoint);
-    if (Overlap(bytes, sizeBytes, inOutData, sizeof(*inOutData)) ||
-        Overlap(bytes, sizeBytes, inOutData->channels, channelBytes) ||
-        Overlap(bytes, sizeBytes, inOutData->keys, keyBytes) ||
-        Overlap(bytes, sizeBytes, inOutData->joints, jointBytes) ||
-        Overlap(inOutData, sizeof(*inOutData), inOutData->channels, channelBytes) ||
-        Overlap(inOutData, sizeof(*inOutData), inOutData->keys, keyBytes) ||
-        Overlap(inOutData, sizeof(*inOutData), inOutData->joints, jointBytes) ||
-        Overlap(inOutData->channels, channelBytes, inOutData->keys, keyBytes) ||
-        Overlap(inOutData->channels, channelBytes, inOutData->joints, jointBytes) ||
-        Overlap(inOutData->keys, keyBytes, inOutData->joints, jointBytes))
-        return ANIMATION_INVALID_ARGUMENT;
-    const uint8_t *p = (const uint8_t *)bytes;
-    const uint32_t channelOffset = ReadU32(p + 32);
-    const uint32_t keyOffset = ReadU32(p + 36);
-    const uint32_t jointOffset = ReadU32(p + 40);
-    for (uint32_t i = 0u; i < actual.channelCount; ++i)
-        inOutData->channels[i] = ReadChannel(p + channelOffset + (size_t)i * LK_CHANNEL_BYTES);
-    for (uint32_t i = 0u; i < actual.keyCount; ++i)
-        inOutData->keys[i] = ReadKey(p + keyOffset + (size_t)i * LK_KEY_BYTES);
-    for (uint32_t i = 0u; i < actual.jointCount; ++i)
-        inOutData->joints[i] = ReadJoint(p + jointOffset + (size_t)i * LK_JOINT_BYTES);
-    inOutData->channelCount = actual.channelCount;
-    inOutData->keyCount = actual.keyCount;
-    inOutData->jointCount = actual.jointCount;
-    inOutData->duration = actual.duration;
+    const struct
+    {
+        const void *address;
+        size_t size;
+    } regions[] = {
+        {bytes, sizeBytes},
+        {info, sizeof(*info)},
+        {inOutData, sizeof(*inOutData)},
+        {inOutData->channels, (size_t)actual.channelCount * sizeof(AnimationChannel)},
+        {inOutData->keys, (size_t)actual.keyCount * sizeof(AnimationKey)},
+        {inOutData->joints, (size_t)actual.jointCount * sizeof(AnimationJoint)},
+    };
+    for (size_t i = 1u; i < sizeof(regions) / sizeof(regions[0]); ++i)
+        for (size_t j = 0u; j < i; ++j)
+            if (Overlap(regions[i].address, regions[i].size, regions[j].address, regions[j].size))
+                return ANIMATION_INVALID_ARGUMENT;
+    AnimationCopyInspected(bytes, &actual, inOutData);
     return ANIMATION_OK;
+}
+
+void AnimationCopyInspected(const void *bytes, const AnimationInfo *info, AnimationData *out)
+{
+    const uint8_t *p = (const uint8_t *)bytes + ANIMATION_LK_HEADER_BYTES;
+    for (uint32_t i = 0u; i < info->channelCount; ++i, p += LK_CHANNEL_BYTES)
+        out->channels[i] = ReadChannel(p);
+    for (uint32_t i = 0u; i < info->keyCount; ++i, p += LK_KEY_BYTES)
+        out->keys[i] = ReadKey(p);
+    for (uint32_t i = 0u; i < info->jointCount; ++i, p += LK_JOINT_BYTES)
+        out->joints[i] = ReadJoint(p);
+    out->channelCount = info->channelCount;
+    out->keyCount = info->keyCount;
+    out->jointCount = info->jointCount;
+    out->duration = info->duration;
 }
 
 AnimationStatus AnimationEncodedBytes(const AnimationData *data, uint32_t *outBytes)

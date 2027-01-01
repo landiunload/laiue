@@ -129,6 +129,8 @@ endif()
 if(TARGET laiue_animation)
     laiue_add_harness(laiue_animation_benchmark AnimationBenchmarkEntryPoint animation_benchmark.c
         PRECISE_FP LIBRARIES laiue_animation)
+    laiue_add_harness(laiue_animation_load_benchmark AnimationLoadBenchmarkEntryPoint
+        animation_load_benchmark.c PRECISE_FP LIBRARIES laiue_animation laiue::media_support)
 endif()
 if(TARGET laiue_media_support)
     laiue_add_harness(laiue_image_benchmark ImageBenchmarkEntryPoint image_benchmark.c
