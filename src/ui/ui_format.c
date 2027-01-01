@@ -95,14 +95,26 @@ void UiFormatDegrees(wchar_t* destination, uint32_t capacity, int32_t value)
 void UiFormatClock(wchar_t* destination, uint32_t capacity,
     uint32_t timeMinutes)
 {
-    uint32_t hours = (timeMinutes / 60u) % 24u;
-    uint32_t minutes = timeMinutes % 60u;
+    if (destination == NULL || capacity == 0u)
+        return;
 
-    UiTextBuilder builder;
-    UiTextBuilderInit(&builder, destination, capacity);
-    UiTextBuilderAppendChar(&builder, (wchar_t)(L'0' + hours / 10u));
-    UiTextBuilderAppendChar(&builder, (wchar_t)(L'0' + hours % 10u));
-    UiTextBuilderAppendChar(&builder, L':');
-    UiTextBuilderAppendChar(&builder, (wchar_t)(L'0' + minutes / 10u));
-    UiTextBuilderAppendChar(&builder, (wchar_t)(L'0' + minutes % 10u));
+    // HH:MM has five characters. Terminate once and write only the prefix that fits.
+    const uint32_t count = capacity > 5u ? 5u : capacity - 1u;
+    destination[count] = L'\0';
+    if (count == 0u)
+        return;
+
+    const uint32_t hours = (timeMinutes / 60u) % 24u;
+    destination[0] = (wchar_t)(L'0' + hours / 10u);
+    if (count >= 2u)
+        destination[1] = (wchar_t)(L'0' + hours % 10u);
+    if (count >= 3u)
+        destination[2] = L':';
+    if (count >= 4u)
+    {
+        const uint32_t minutes = timeMinutes % 60u;
+        destination[3] = (wchar_t)(L'0' + minutes / 10u);
+        if (count >= 5u)
+            destination[4] = (wchar_t)(L'0' + minutes % 10u);
+    }
 }
