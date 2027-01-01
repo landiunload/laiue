@@ -250,13 +250,14 @@ static void TestRebaseAndFormatting(void)
     WorldFormatAbsoluteBlockCoordinate(world, 0, original[0], before, 32U);
     ProviderExpect(WideEquals(before, L"5"), "initial coordinate formatting is wrong");
 
-    ProviderExpect(WorldRebase(world, CHUNK_SIZE, -2 * CHUNK_SIZE, 3 * CHUNK_SIZE) &&
-                       context.rebaseCalls == 1U,
-                   "chunk-aligned rebase failed");
+    ProviderExpect(
+        WorldRebase(world, CHUNK_SIZE, -INT64_C(2) * CHUNK_SIZE, INT64_C(3) * CHUNK_SIZE) &&
+            context.rebaseCalls == 1U,
+        "chunk-aligned rebase failed");
     const int64_t rebased[3] = {
         original[0] - CHUNK_SIZE,
-        original[1] + 2 * CHUNK_SIZE,
-        original[2] - 3 * CHUNK_SIZE,
+        original[1] + INT64_C(2) * CHUNK_SIZE,
+        original[2] - INT64_C(3) * CHUNK_SIZE,
     };
     ProviderExpect(WorldGetBlock(world, rebased[0], rebased[1], rebased[2]) == (BlockType)42U,
                    "override did not retain its absolute coordinate");
@@ -598,7 +599,7 @@ static void TestHaloRegionsWithPattern(void)
 
     // Три чанка подряд по каждой оси, начиная с отрицательных координат:
     // регион ниже будет резать их по граням, рёбрам и углам.
-    HaloFill(world, -CHUNK_SIZE, 2 * CHUNK_SIZE);
+    HaloFill(world, -CHUNK_SIZE, INT64_C(2) * CHUNK_SIZE);
 
     // Узкие регионы всех форм: слой, брусок и одиночная ячейка, каждый —
     // на границе чанков и со сдвигом внутрь и наружу.
@@ -696,6 +697,73 @@ static void TestWholeChunkRuns(void)
 
     HaloCompare(world, 0, 0, 0, CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE, cells);
     HaloCompare(world, -1, -1, -1, CHUNK_SIZE + 2, CHUNK_SIZE + 2, CHUNK_SIZE + 2, cells);
+    WorldDestroy(world);
+}
+
+static bool CountOverride(void *context, int64_t x, int64_t y, int64_t z, BlockType block)
+{
+    (void)x;
+    (void)y;
+    (void)z;
+    (void)block;
+    ++*(uint32_t *)context;
+    return true;
+}
+
+static void TestRebasedEnumeration(void)
+{
+    World *world = WorldCreate(NULL);
+    ProviderExpect(world != NULL && WorldTrySetBlock(world, 1, 0, 0, 5U) &&
+                       WorldRebase(world, 64, -128, 192) && WorldTrySetBlock(world, 1, 0, 0, 6U),
+                   "rebased enumeration setup failed");
+    uint32_t seen = 0U;
+    ProviderExpect(
+        WorldEnumerateOverrides(world, -63, 128, -192, -63, 128, -192, CountOverride, &seen) &&
+            seen == 1U && WorldGetBlock(world, -63, 128, -192) == 5U,
+        "old chunk was not enumerated relative to the current origin");
+    seen = 0U;
+    ProviderExpect(WorldEnumerateOverrides(world, 1, 0, 0, 1, 0, 0, CountOverride, &seen) &&
+                       seen == 1U && WorldGetBlock(world, 1, 0, 0) == 6U,
+                   "two coordinate frames were enumerated at the same local position");
+    ProviderExpect(WorldRebase(world, INT64_MIN, 0, 0), "wide origin shift failed");
+    seen = 0U;
+    ProviderExpect(WorldEnumerateOverrides(world, INT64_MIN, INT64_MIN, INT64_MIN, INT64_MAX,
+                                           INT64_MAX, INT64_MAX, CountOverride, &seen) &&
+                       seen == 1U && WorldGetBlock(world, INT64_MAX - 62, 128, -192) == 5U,
+                   "rebase lost a representable override or wrapped an out-of-range one");
+    ProviderExpect(WorldRebase(world, INT64_MAX - 63, 0, 0), "return origin shift failed");
+    seen = 0U;
+    ProviderExpect(WorldEnumerateOverrides(world, 1, 0, -192, 65, 128, 0, CountOverride, &seen) &&
+                       seen == 2U,
+                   "returning to range lost an override");
+    WorldDestroy(world);
+}
+
+static void TestNegativeBatchCoordinates(void)
+{
+    World *world = WorldCreate(NULL);
+    ProviderExpect(world != NULL, "negative batch world was not created");
+    const WorldBlockMutation batch[] = {
+        {{-63, -64, -64}, BLOCK_AIR, 165U},
+        {{-64, -63, -64}, BLOCK_AIR, 166U},
+        {{-64, -64, -63}, BLOCK_AIR, 167U},
+        {{-65, -64, -64}, BLOCK_AIR, 168U},
+        {{INT64_MIN + 1, INT64_MIN, INT64_MIN + 63}, BLOCK_AIR, 169U},
+        {{INT64_MAX, INT64_MAX, INT64_MAX}, BLOCK_AIR, 170U},
+    };
+    const uint32_t count = (uint32_t)(sizeof(batch) / sizeof(batch[0]));
+    ProviderExpect(WorldApplyBlockBatch(world, batch, count), "negative batch failed");
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const int64_t *p = batch[i].block;
+        uint32_t seen = 0U;
+        ProviderExpect(WorldGetBlock(world, p[0], p[1], p[2]) == batch[i].replacement,
+                       "batch wrote a different coordinate");
+        ProviderExpect(WorldEnumerateOverrides(world, p[0], p[1], p[2], p[0], p[1], p[2],
+                                               CountOverride, &seen) &&
+                           seen == 1U,
+                       "override missing at coordinate limit");
+    }
     WorldDestroy(world);
 }
 
@@ -1321,6 +1389,54 @@ static void TestBatchLimitsAndDuplicates(void)
     WorldDestroy(world);
 }
 
+static void TestDenseMixedBatch(void)
+{
+    World *world = WorldCreate(NULL);
+    ProviderExpect(world != NULL, "dense batch world was not created");
+
+    // Ряды по диагонали от первого до последнего блока чанка. В каждой
+    // четвёрке вставляем, заменяем, пропускаем соседа и удаляем.
+    _Static_assert(CHUNK_SIZE * CHUNK_SIZE <= WORLD_MAX_ATOMIC_BLOCK_MUTATIONS,
+                   "dense batch exceeds test storage");
+    const uint32_t cells = CHUNK_SIZE * CHUNK_SIZE;
+    const uint32_t count = cells / 4U * 3U;
+    uint32_t slot = 0U;
+    for (uint32_t index = 0U; index < cells; ++index)
+    {
+        int64_t row = index / CHUNK_SIZE;
+        int64_t z = index % CHUNK_SIZE;
+        uint32_t lane = index % 4U;
+        BlockType before = lane == 0U ? BLOCK_AIR : (BlockType)(1U + index % 127U);
+        BlockType after = lane == 3U ? BLOCK_AIR : (BlockType)(128U + index % 127U);
+        ProviderExpect(WorldTrySetBlock(world, row, row, z, before), "dense batch seed failed");
+        limitBatch[index] = (WorldBlockMutation){
+            .block = {row, row, z}, .expected = before, .replacement = lane == 2U ? before : after};
+        if (lane != 2U)
+        {
+            duplicateBatch[slot] = limitBatch[index];
+            slot = (slot + 5U) % count; // Шаг взаимно прост с числом правок.
+        }
+    }
+
+    uint64_t revision = WorldGetRevision(world);
+    BlockType last = duplicateBatch[count - 1U].expected;
+    for (uint32_t pass = 0U; pass < 2U; ++pass)
+    {
+        duplicateBatch[count - 1U].expected = pass == 0U ? (BlockType)255U : last;
+        ProviderExpect(WorldApplyBlockBatch(world, duplicateBatch, count) == (pass != 0U) &&
+                           WorldGetRevision(world) == revision + (uint64_t)pass * count,
+                       "dense batch conflict or revision is wrong");
+        for (uint32_t index = 0U; index < cells; ++index)
+        {
+            const WorldBlockMutation *cell = &limitBatch[index];
+            BlockType value = pass == 0U ? cell->expected : cell->replacement;
+            ProviderExpect(WorldGetBlock(world, cell->block[0], cell->block[1], cell->block[2]) ==
+                               value,
+                           "dense batch changed an unexpected block");
+        }
+    }
+    WorldDestroy(world);
+}
 
 // === Переиспользование позиции дельты при записи ===
 //
@@ -1328,7 +1444,7 @@ static void TestBatchLimitsAndDuplicates(void)
 // перезаписи и удаления. Проверяются все три случая в одном чанке: вставка
 // между существующими дельтами (позиция найдена, дельты нет), перезапись
 // существующей дельты без сдвига и удаление из середины. Те же операции
-// выполняются пакетом, где позиция живёт в промежуточном буфере.
+// выполняются пакетом, где позиция относится к исходному списку дельт.
 
 static void TestDeltaPositionReuse(void)
 {
@@ -1406,15 +1522,28 @@ typedef struct TestWorldAllocationHeader
 typedef struct TestWorldAllocationStats
 {
     uint64_t liveBytes;
+    uint32_t failAfter;
+    volatile uint32_t *pulse;
 } TestWorldAllocationStats;
+
+static bool TestWorldShouldFail(TestWorldAllocationStats *stats)
+{
+    if (stats->failAfter == 0U)
+        return false;
+    --stats->failAfter;
+    return stats->failAfter == 0U;
+}
 
 static void *TestWorldAllocate(void *context, uint64_t size)
 {
+    TestWorldAllocationStats *stats = context;
+    if (TestWorldShouldFail(stats))
+        return NULL;
     TestWorldAllocationHeader *header = (TestWorldAllocationHeader *)PlatformAllocate(
         sizeof(*header) + (size_t)size, false);
     if (header == NULL) return NULL;
     header->size = size;
-    ((TestWorldAllocationStats *)context)->liveBytes += size;
+    stats->liveBytes += size;
     return header + 1;
 }
 
@@ -1422,12 +1551,14 @@ static void *TestWorldReallocate(void *context, void *memory, uint64_t size)
 {
     if (memory == NULL) return TestWorldAllocate(context, size);
     TestWorldAllocationHeader *header = (TestWorldAllocationHeader *)memory - 1;
+    TestWorldAllocationStats *stats = context;
+    if (TestWorldShouldFail(stats))
+        return NULL;
     uint64_t oldSize = header->size;
     TestWorldAllocationHeader *resized = (TestWorldAllocationHeader *)PlatformReallocate(
         header, sizeof(*header) + (size_t)size, false);
     if (resized == NULL) return NULL;
     resized->size = size;
-    TestWorldAllocationStats *stats = (TestWorldAllocationStats *)context;
     stats->liveBytes = stats->liveBytes - oldSize + size;
     return resized + 1;
 }
@@ -1436,8 +1567,146 @@ static void TestWorldFree(void *context, void *memory)
 {
     if (memory == NULL) return;
     TestWorldAllocationHeader *header = (TestWorldAllocationHeader *)memory - 1;
-    ((TestWorldAllocationStats *)context)->liveBytes -= header->size;
+    TestWorldAllocationStats *stats = context;
+    stats->liveBytes -= header->size;
     PlatformFree(header);
+    if (stats->pulse != NULL)
+        PlatformAtomicIncrementU32(stats->pulse);
+}
+
+typedef struct BatchReader
+{
+    World *world;
+    volatile uint32_t stop;
+    volatile uint32_t started;
+    volatile uint32_t pulse;
+    bool partial;
+} BatchReader;
+
+static uint32_t ReadMovingBlock(void *context)
+{
+    BatchReader *reader = context;
+    BlockType pair[2];
+    uint32_t observed = 0U;
+    PlatformAtomicStoreU32Release(&reader->started, 1U);
+    for (;;)
+    {
+        uint32_t pulse = PlatformAtomicLoadU32Acquire(&reader->pulse);
+        if (pulse == observed)
+        {
+            if (PlatformAtomicLoadU32Acquire(&reader->stop) != 0U)
+                break;
+            continue;
+        }
+        observed = pulse;
+        WorldFillRegion(reader->world, CHUNK_SIZE - 1, 0, 0, 2, 1, 1, pair);
+        if (!((pair[0] == 7U && pair[1] == BLOCK_AIR) || (pair[0] == BLOCK_AIR && pair[1] == 7U)))
+        {
+            reader->partial = true;
+        }
+    }
+    return 0U;
+}
+
+static void TestBatchVisibility(void)
+{
+    TestWorldAllocationStats stats = {0};
+    WorldAllocator allocator = {&stats, TestWorldAllocate, TestWorldReallocate, TestWorldFree};
+    World *world = WorldCreateWithNumericServiceAndAllocator(NULL, LaiueNumericGetStaticServiceV1(),
+                                                             &allocator);
+    ProviderExpect(world != NULL && WorldTrySetBlock(world, CHUNK_SIZE - 1, 0, 0, 7U),
+                   "batch visibility setup failed");
+    // Удаляем последний чанк и добавляем новый одним пакетом. Между
+    // правками проверяем ожидаемые значения в соседних пустых чанках.
+    const uint32_t count = WORLD_MAX_ATOMIC_BLOCK_MUTATIONS;
+    for (uint32_t i = 1U; i + 1U < count; ++i)
+    {
+        limitBatch[i] = (WorldBlockMutation){{0, (int64_t)i * CHUNK_SIZE, 0}, BLOCK_AIR, BLOCK_AIR};
+    }
+    BatchReader reader = {.world = world};
+    // Читатель начинает снимок при освобождении старых данных. Писатель
+    // не ждёт читателя под блокировкой, точное число освобождений не важно.
+    stats.pulse = &reader.pulse;
+    PlatformThread thread;
+    ProviderExpect(PlatformThreadStart(&thread, ReadMovingBlock, &reader),
+                   "batch reader did not start");
+    while (PlatformAtomicLoadU32Acquire(&reader.started) == 0U)
+    {
+        PlatformSleepMilliseconds(1U);
+    }
+    for (uint32_t round = 0U; round < 96U; ++round)
+    {
+        int64_t side = round & 1U;
+        limitBatch[0] = (WorldBlockMutation){{CHUNK_SIZE - 1 + side, 0, 0}, 7U, BLOCK_AIR};
+        limitBatch[count - 1U] = (WorldBlockMutation){{CHUNK_SIZE - side, 0, 0}, BLOCK_AIR, 7U};
+        ProviderExpect(WorldApplyBlockBatch(world, limitBatch, count), "batch move failed");
+    }
+    PlatformAtomicStoreU32Release(&reader.stop, 1U);
+    PlatformThreadJoin(&thread);
+    ProviderExpect(!reader.partial, "reader saw a partially applied batch");
+    WorldDestroy(world);
+}
+
+static void TestBatchAllocationFailure(void)
+{
+    TestWorldAllocationStats stats = {0};
+    WorldAllocator allocator = {&stats, TestWorldAllocate, TestWorldReallocate, TestWorldFree};
+    World *world = WorldCreateWithNumericServiceAndAllocator(NULL, LaiueNumericGetStaticServiceV1(),
+                                                             &allocator);
+    ProviderExpect(world != NULL && WorldTrySetBlock(world, 0, 0, 0, 1U) &&
+                       WorldTrySetBlock(world, -1, 0, 0, 2U),
+                   "batch allocation setup failed");
+
+    // Замена на месте и удаление чанка должны дождаться всех выделений
+    // памяти для обоих новых чанков, включая отказ после подготовки первого ключа.
+    const WorldBlockMutation batch[] = {{{0, 0, 0}, 1U, 3U},
+                                        {{-1, 0, 0}, 2U, BLOCK_AIR},
+                                        {{64, 0, 0}, BLOCK_AIR, 4U},
+                                        {{128, 0, 0}, BLOCK_AIR, 5U}};
+    uint64_t before = stats.liveBytes;
+    uint64_t revision = WorldGetRevision(world);
+    for (uint32_t attempt = 1U;; ++attempt)
+    {
+        stats.failAfter = attempt;
+        if (WorldApplyBlockBatch(world, batch, 4U))
+        {
+            ProviderExpect(attempt > 1U && WorldGetRevision(world) == revision + 4U &&
+                               WorldGetBlock(world, 0, 0, 0) == 3U &&
+                               WorldGetBlock(world, -1, 0, 0) == BLOCK_AIR &&
+                               WorldGetBlock(world, 64, 0, 0) == 4U &&
+                               WorldGetBlock(world, 128, 0, 0) == 5U,
+                           "batch retry failed");
+            break;
+        }
+        ProviderExpect(stats.failAfter == 0U && stats.liveBytes == before &&
+                           WorldGetRevision(world) == revision &&
+                           WorldGetBlock(world, 0, 0, 0) == 1U &&
+                           WorldGetBlock(world, -1, 0, 0) == 2U &&
+                           WorldGetBlock(world, 64, 0, 0) == BLOCK_AIR &&
+                           WorldGetBlock(world, 128, 0, 0) == BLOCK_AIR,
+                       "failed batch leaked memory or published a partial edit");
+    }
+    stats.failAfter = 0U;
+    // Отрезаем хвост, затем вставляем обратно в освободившееся место.
+    for (uint32_t i = 1U; i < 16U; ++i)
+        ProviderExpect(WorldTrySetBlock(world, 0, 0, i, 3U), "tail setup failed");
+    uint64_t full = stats.liveBytes;
+    const WorldBlockMutation trim[] = {
+        {{0, 0, 14}, 3U, BLOCK_AIR}, {{0, 0, 15}, 3U, BLOCK_AIR}, {{192, 0, 0}, BLOCK_AIR, 8U}};
+    stats.failAfter = 2U;
+    revision = WorldGetRevision(world);
+    ProviderExpect(!WorldApplyBlockBatch(world, trim, 3U) && WorldGetRevision(world) == revision &&
+                       WorldGetBlock(world, 0, 0, 15) == 3U && stats.liveBytes == full,
+                   "failed batch truncated a live chunk");
+    stats.failAfter = 0U;
+    ProviderExpect(WorldApplyBlockBatch(world, trim, 2U) && WorldGetBlock(world, 0, 0, 13) == 3U &&
+                       WorldGetBlock(world, 0, 0, 14) == BLOCK_AIR &&
+                       WorldGetBlock(world, 0, 0, 15) == BLOCK_AIR &&
+                       WorldTrySetBlock(world, 0, 0, 15, 5U) &&
+                       WorldGetBlock(world, 0, 0, 15) == 5U && stats.liveBytes == full,
+                   "tail removal or reuse of the remaining capacity failed");
+    WorldDestroy(world);
+    ProviderExpect(stats.liveBytes == 0U, "batch leaked tracked allocations");
 }
 
 static void TestSparseChunkReleasesDeltaCapacity(void)
@@ -1492,6 +1761,9 @@ LAIUE_TEST_ENTRY(WorldProviderTestEntryPoint)
     TestHaloRegions();
     TestWholeChunkRuns();
     TestRegionCoordinateLimits();
+    TestBatchVisibility();
+    TestNegativeBatchCoordinates();
+    TestRebasedEnumeration();
     TestFastPathAfterEmpty();
     TestRegionEmptyOverrideFastPath();
     TestRegionNoLocalOverridesFastPath();
@@ -1499,6 +1771,8 @@ LAIUE_TEST_ENTRY(WorldProviderTestEntryPoint)
     TestDeltaPositionReuse();
     TestSparseChunkReleasesDeltaCapacity();
     TestBatchLimitsAndDuplicates();
+    TestDenseMixedBatch();
+    TestBatchAllocationFailure();
     LaiueTestRuntimeWrite("World provider tests passed.\r\n");
     LAIUE_TEST_SUCCESS();
 }

@@ -9,11 +9,12 @@
 //   batch_small   — 8 мутаций на 2 чанка (накладные расходы мелкого пакета);
 //   batch_few     — 4096 мутаций на 4 чанка (1024 дельты на чанк);
 //   batch_wide    — 4096 мутаций на 4096 разных чанков (по одной дельте);
-//   batch_cancel  — 4096 мутаций на 64 чанка, полный откат и повторная правка.
+//   batch_cancel  — 4096 мутаций на 64 чанка, полный откат и повторная правка;
+//   batch_dense   — удаление и вставка первых 4096 из 65536 дельт одного чанка.
 //
 // Мутации заранее разложены в два массива (A и B), поэтому время внутри
 // цикла — это только вызовы движка, без подготовки данных. Значения дельт
-// переключаются 1 <-> 2 (база 0), так что каждый пакет реально работает и
+// переключаются 1 <-> 2 или 1 <-> 0 (база 0), так что каждый пакет реально работает и
 // не является no-op.
 //
 // Режим одиночного сценария включается переменной окружения
@@ -547,14 +548,41 @@ static void RunSingleUpdate(const char* name, uint32_t perChunk,
 
 // === Сценарий: пакеты ===
 
-// mode = false: обновление существующих дельт (1<->2);
-// mode = true:  полный откат (1->0) и повторная правка (0->1).
-static void RunBatch(const char* name, uint32_t perChunk, uint32_t chunkCount,
-    uint32_t rounds, bool cancelMode)
+typedef enum BatchPattern
+{
+    BATCH_UPDATE,
+    BATCH_CANCEL,
+    BATCH_DENSE
+} BatchPattern;
+
+// Первый слой X удаляется и возвращается. Остальные 15 слоёв должны
+// пережить все сдвиги. Заполнение и проверка целиком вне замера.
+static bool DenseLayers(World *world, const WorldBlockMutation *plane, bool create)
+{
+    const uint32_t count = CHUNK_SIZE * CHUNK_SIZE;
+    for (uint32_t x = 0u; x < 16u; ++x)
+    {
+        for (uint32_t index = 0u; index < count; ++index)
+        {
+            const int64_t *block = plane[index].block;
+            BlockType value = (BlockType)(x == 0u ? 1u : 2u + (x * count + index) % 254u);
+            if (create ? !WorldTrySetBlock(world, block[0] + x, block[1], block[2], value)
+                       : WorldGetBlock(world, block[0] + x, block[1], block[2]) != value)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void RunBatch(const char *name, uint32_t perChunk, uint32_t chunkCount, uint32_t rounds,
+                     BatchPattern pattern)
 {
     uint32_t count = perChunk * chunkCount;
-    if (count == 0u || count > WORLD_BENCH_MAX_MUTATIONS
-        || (4096u % perChunk) != 0u)
+    if (count == 0u || count > WORLD_BENCH_MAX_MUTATIONS ||
+        (pattern == BATCH_DENSE && (perChunk != CHUNK_SIZE * CHUNK_SIZE || chunkCount != 1u)) ||
+        (4096u % perChunk) != 0u)
     {
         WriteText("RESULT ");
         WriteText(name);
@@ -578,7 +606,7 @@ static void RunBatch(const char* name, uint32_t perChunk, uint32_t chunkCount,
         return;
     }
 
-    if (cancelMode)
+    if (pattern != BATCH_UPDATE)
     {
         FillMutations(even, count, perChunk, (BlockType)1u, BLOCK_AIR, 3);
         FillMutations(odd, count, perChunk, BLOCK_AIR, (BlockType)1u, 3);
@@ -589,7 +617,8 @@ static void RunBatch(const char* name, uint32_t perChunk, uint32_t chunkCount,
         FillMutations(odd, count, perChunk, (BlockType)2u, (BlockType)1u, 3);
     }
 
-    if (!PrecreateMutations(world, even, count, (BlockType)1u))
+    if (pattern == BATCH_DENSE ? !DenseLayers(world, even, true)
+                               : !PrecreateMutations(world, even, count, (BlockType)1u))
     {
         WriteText("RESULT ");
         WriteText(name);
@@ -608,6 +637,11 @@ static void RunBatch(const char* name, uint32_t perChunk, uint32_t chunkCount,
         samples[sample] = TimeAlternating(world, even, odd, count, rounds,
             &checksum);
     }
+    if (pattern == BATCH_DENSE && !DenseLayers(world, even, false))
+    {
+        WriteText("ERROR batch_dense result\n");
+        ++worldBenchFailures;
+    }
     uint64_t finalChecksum = SampleChecksum(world, even, count);
     ReportScenario(name, samples, (uint64_t)rounds * count, finalChecksum);
 
@@ -622,10 +656,11 @@ static void RunAll(void)
     RunDeltaHighwaterSparse();
     RunSingleUpdate("single_update_dense", 2048u, 1u, 200u);
     RunSingleUpdate("single_update_sparse", 1u, 4096u, 50u);
-    RunBatch("batch_small", 4u, 2u, 20000u, false);
-    RunBatch("batch_few", 1024u, 4u, 30u, false);
-    RunBatch("batch_wide", 1u, 4096u, 20u, false);
-    RunBatch("batch_cancel", 64u, 64u, 20u, true);
+    RunBatch("batch_small", 4u, 2u, 20000u, BATCH_UPDATE);
+    RunBatch("batch_few", 1024u, 4u, 30u, BATCH_UPDATE);
+    RunBatch("batch_wide", 1u, 4096u, 20u, BATCH_UPDATE);
+    RunBatch("batch_cancel", 64u, 64u, 20u, BATCH_CANCEL);
+    RunBatch("batch_dense", 4096u, 1u, 2u, BATCH_DENSE);
 }
 
 static void RunOne(const char* name)
@@ -648,19 +683,23 @@ static void RunOne(const char* name)
     }
     else if (TextEquals(name, "batch_small"))
     {
-        RunBatch("batch_small", 4u, 2u, 4000u, false);
+        RunBatch("batch_small", 4u, 2u, 4000u, BATCH_UPDATE);
     }
     else if (TextEquals(name, "batch_few"))
     {
-        RunBatch("batch_few", 1024u, 4u, 8u, false);
+        RunBatch("batch_few", 1024u, 4u, 8u, BATCH_UPDATE);
     }
     else if (TextEquals(name, "batch_wide"))
     {
-        RunBatch("batch_wide", 1u, 4096u, 8u, false);
+        RunBatch("batch_wide", 1u, 4096u, 8u, BATCH_UPDATE);
     }
     else if (TextEquals(name, "batch_cancel"))
     {
-        RunBatch("batch_cancel", 64u, 64u, 8u, true);
+        RunBatch("batch_cancel", 64u, 64u, 8u, BATCH_CANCEL);
+    }
+    else if (TextEquals(name, "batch_dense"))
+    {
+        RunBatch("batch_dense", 4096u, 1u, 2u, BATCH_DENSE);
     }
     else
     {
