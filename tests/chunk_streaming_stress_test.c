@@ -1080,6 +1080,21 @@ static void RunSameCenterNoOpScenario(int32_t radius)
         "repeated identical center set advanced the center epoch");
 #endif
 
+    // На отрицательной границе перестраиваются чанк блока и его сосед.
+    StressChunkStreaming *streaming = (StressChunkStreaming *)handle;
+    int64_t left = StressFindIndex(streaming, -2, 0, 0);
+    int64_t right = StressFindIndex(streaming, -1, 0, 0);
+    int64_t other = StressFindIndex(streaming, 0, 0, 0);
+    EXPECT(left >= 0 && right >= 0 && other >= 0, "missing negative boundary chunks");
+    uint64_t beforeLeft = streaming->entries[left].revision;
+    uint64_t beforeRight = streaming->entries[right].revision;
+    uint64_t beforeOther = streaming->entries[other].revision;
+    ChunkStreamingInvalidateBlock(handle, -CHUNK_SIZE, 1, 1);
+    EXPECT(streaming->entries[left].revision != beforeLeft &&
+               streaming->entries[right].revision != beforeRight &&
+               streaming->entries[other].revision == beforeOther,
+           "wrong chunks invalidated at negative boundary");
+
     // Контроль чувствительности: реальная смена центра на соседний чанк
     // обязана увеличить накопительное число заявок.
     ChunkStreamingSetCenter(handle, centerX + 1, centerY, centerZ);
