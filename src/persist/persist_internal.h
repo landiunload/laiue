@@ -206,10 +206,17 @@ void PersistWriterInit(LaiuePersistSectionWriter *writer, PersistChunks *target)
 LaiuePersistStatus PersistReaderReadExact(LaiuePersistReader *reader, uint64_t offset, void *buffer,
                                           uint32_t count);
 const PersistEntry *PersistReaderEntry(const LaiuePersistReader *reader, uint32_t index);
-/* Start with NULL and free after the last section. Each concurrent caller
- * owns its own scratch buffer, even when sharing a reader. */
+/* A background job shares one buffer across its own reads. Its limit
+ * covers the largest stored LZ section in the job. Pass NULL for a
+ * single read with a section-local buffer. */
+typedef struct PersistReadBuffer
+{
+    uint8_t *bytes;
+    uint64_t limit;
+} PersistReadBuffer;
+
 LaiuePersistStatus PersistReadSection(LaiuePersistReader *reader, uint32_t index, void *buffer,
-                                      uint64_t capacity, uint8_t **scratch);
+                                      uint64_t capacity, PersistReadBuffer *scratch);
 
 LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePersistSaveDesc *desc,
                                   PersistProgressCounters *progress);

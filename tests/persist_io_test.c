@@ -4,15 +4,20 @@
 #define SECTIONS 1024u
 #define BYTES 64u
 
-static uint32_t writes, flushes, reads, shortWriteAt;
+static uint32_t writes, flushes, reads, lastReadSize, shortWriteAt;
 static size_t requested;
-static bool failFlush, failRead, shortRead, damageLast;
+static bool failFlush, failRead, shortRead, damageLast, failAllocation;
 static PersistProgressCounters *cancelAtFlush;
 static PersistProgressCounters *cancelOnRead;
 
 void *PersistIoAllocate(size_t size, bool zero)
 {
     requested += size;
+    if (failAllocation)
+    {
+        failAllocation = false;
+        return NULL;
+    }
     return PlatformAllocate(size, zero);
 }
 
@@ -48,6 +53,7 @@ bool PersistTestReadAt(PlatformReadFile *file, uint64_t offset, void *buffer, ui
                        uint32_t *outRead)
 {
     ++reads;
+    lastReadSize = count;
     if (failRead && offset == PERSIST_PROLOGUE_SIZE)
     {
         *outRead = 0u;
@@ -117,6 +123,65 @@ static LaiuePersistDocument *Document(uint32_t count, const uint8_t *data, size_
               "add section");
     }
     return document;
+}
+
+static void TestCompressedRead(const char *path)
+{
+    /* The directory alone fills a codec block. Only one section has data. */
+    static uint8_t input[8192], output[sizeof(input) + 2u];
+    for (size_t i = sizeof(input) / 2u; i < sizeof(input); i += sizeof(uint32_t))
+        PersistStoreU32(input + i, (uint32_t)i);
+    LaiuePersistDocument *document =
+        Document(LAIUE_PERSIST_LZ_BLOCK_SIZE / PERSIST_ENTRY_SIZE, NULL, 0u);
+    const LaiuePersistSectionDesc section = {.structSize = sizeof(section), .name = "first"};
+    const LaiuePersistSaveDesc save = {
+        .structSize = sizeof(save), .path = path, .codec = LAIUE_PERSIST_CODEC_LZ};
+    Check(LaiuePersistDocumentAddBorrowed(document, &section, input, sizeof(input)) ==
+                  LAIUE_PERSIST_OK &&
+              LaiuePersistSave(document, &save) == LAIUE_PERSIST_OK,
+          "save compressed section");
+    LaiuePersistDocumentDestroy(document);
+
+    const LaiuePersistOpenDesc open = {.structSize = sizeof(open), .path = path};
+    LaiuePersistReader *reader = NULL;
+    LaiuePersistSectionInfo info = {.structSize = sizeof(info)};
+    Check(LaiuePersistOpen(&open, &reader, NULL) == LAIUE_PERSIST_OK &&
+              LaiuePersistReaderGetSection(reader, 0u, &info) && info.rawSize == sizeof(input) &&
+              info.storedSize < sizeof(input),
+          "first section is compressed");
+    reads = 0u;
+    Check(LaiuePersistReaderRead(reader, 0u, output + 1, sizeof(input) - 1u) ==
+                  LAIUE_PERSIST_BUFFER_TOO_SMALL &&
+              !reads,
+          "reject short output before reading");
+    failRead = true;
+    Check(LaiuePersistReaderRead(reader, 0u, output + 1, sizeof(input)) == LAIUE_PERSIST_IO_ERROR,
+          "compressed read error");
+    failRead = false;
+    shortRead = true;
+    Check(LaiuePersistReaderRead(reader, 0u, output + 1, sizeof(input)) == LAIUE_PERSIST_CORRUPT,
+          "truncated compressed section");
+    shortRead = false;
+    failAllocation = true;
+    Check(LaiuePersistReaderRead(reader, 0u, output + 1, sizeof(input)) ==
+              LAIUE_PERSIST_OUT_OF_MEMORY,
+          "compressed read allocation failure");
+
+    memset(output, 0xa5, sizeof(output));
+    reads = 0u;
+    requested = 0u;
+    Check(LaiuePersistReaderRead(reader, 0u, output + 1, sizeof(input)) == LAIUE_PERSIST_OK &&
+              output[0] == 0xa5 && output[sizeof(output) - 1u] == 0xa5 &&
+              memcmp(output + 1, input, sizeof(input)) == 0,
+          "retry compressed read within bounds");
+    LaiuePersistClose(reader);
+    Check(PlatformFileDeleteUtf8(path), "cleanup compressed file");
+    PrintCount("persist_io lz_reads=", reads);
+    PrintCount(" lz_alloc_bytes=", requested);
+    PrintCount(" lz_stored_bytes=", (size_t)info.storedSize);
+    LaiueTestRuntimeWrite("\n");
+    Check(reads == 1u && lastReadSize == info.storedSize && requested <= info.storedSize,
+          "read and buffer only the compressed section");
 }
 
 LAIUE_TEST_ENTRY(PersistIoTestEntryPoint)
@@ -250,6 +315,7 @@ LAIUE_TEST_ENTRY(PersistIoTestEntryPoint)
     Check(PlatformFileDeleteUtf8(path) && PlatformFileDeleteUtf8(backup), "cleanup");
     Check(writeCount <= 19u && structure == 3u && full == 4u, "bounded section I/O");
     Check(boundedCopy, "bounded copy reads and allocations");
+    TestCompressedRead(path);
     open.verify = LAIUE_PERSIST_VERIFY_FULL;
 
     /* A small document uses both backup path slots before rotating files. */

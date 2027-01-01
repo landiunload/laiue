@@ -880,6 +880,7 @@ typedef struct LoadState
     uint32_t sections;
     uint64_t bytes;
     bool failAt;
+    bool includeTerrain;
 } LoadState;
 
 static bool SkipTerrain(void *context, const LaiuePersistSectionInfo *section)
@@ -892,7 +893,12 @@ static bool CountSection(void *context, const LaiuePersistSectionInfo *section,
                          const uint8_t *bytes, uint64_t size)
 {
     LoadState *state = context;
-    Expect(!SameText(section->name, "city/terrain"), "filtered section is not delivered");
+    if (SameText(section->name, "city/terrain"))
+    {
+        Expect(state->includeTerrain, "filtered section is not delivered");
+        Expect(size == BIG_SIZE && memcmp(bytes, bigData, BIG_SIZE) == 0,
+               "larger section after compact sections");
+    }
     if (SameText(section->name, "city/meta"))
         CheckPrimitives(bytes, size, 7u);
     ++state->sections;
@@ -927,7 +933,18 @@ static void TestLoadJob(void)
     Expect(state.sections == 3u, "three sections delivered");
     LaiuePersistJobDestroy(job);
 
+    const uint64_t filteredBytes = state.bytes;
     memset(&state, 0, sizeof(state));
+    state.includeTerrain = true;
+    desc.filter = NULL;
+    ExpectStatus(LaiuePersistLoadStart(&desc, &job), LAIUE_PERSIST_OK, "unfiltered load");
+    ExpectStatus(LaiuePersistJobWait(job), LAIUE_PERSIST_OK, "unfiltered load finished");
+    Expect(state.sections == 4u && state.bytes == filteredBytes + BIG_SIZE,
+           "deliver compact and streamed sections");
+    LaiuePersistJobDestroy(job);
+
+    memset(&state, 0, sizeof(state));
+    desc.filter = SkipTerrain;
     state.failAt = true;
     ExpectStatus(LaiuePersistLoadStart(&desc, &job), LAIUE_PERSIST_OK, "load start 2");
     do
@@ -1176,6 +1193,50 @@ static void UpdateDirectory(uint8_t *bytes, uint64_t size, uint8_t *directory)
     Expect(WriteWholeFile(savePath, bytes, size), "write changed directory with valid CRCs");
 }
 
+static void TestCompactLzBoundaries(void)
+{
+    /* A compressed full block followed by a one-byte uncompressed block. */
+    const uint32_t block = 256u * 1024u;
+    LaiuePersistDocument *document = NewDocument(1u);
+    LaiuePersistSectionDesc desc = Section("lz", 1u);
+    ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, bigData, block + 1u),
+                 LAIUE_PERSIST_OK, "add compact LZ section");
+    LaiuePersistSaveDesc save = SaveDesc(savePath, 0u, LAIUE_PERSIST_CODEC_LZ);
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "save compact LZ section");
+    LaiuePersistDocumentDestroy(document);
+
+    uint8_t *bytes = NULL;
+    uint64_t size = 0u;
+    Expect(ReadWholeFile(savePath, &bytes, &size) && size > 32u + 17u + 128u + 40u,
+           "read compact LZ file");
+    uint8_t *directory = bytes + size - 40u - 128u;
+    const uint64_t payload = size - 40u - 128u - 32u;
+    Expect(payload <= block, "both blocks fit in one read");
+    uint8_t *output = PlatformAllocate(block + 1u, false);
+    Expect(output != NULL, "compact LZ output");
+
+    /* The bytes remain in the file. Only the section ends early. Full
+     * verification sees a valid stored CRC even for the truncated cases. */
+    const uint8_t rawCrcByte = directory[116];
+    const char *reasons[] = {"wrong raw CRC", "missing final byte", "short final header"};
+    for (uint32_t cut = 0u; cut <= 2u; ++cut)
+    {
+        const uint64_t stored = payload - cut;
+        for (uint32_t i = 0u; i < 8u; ++i)
+            directory[88u + i] = (uint8_t)(stored >> (8u * i));
+        StoreReferenceCrc(directory + 112u, bytes + 32u, stored);
+        directory[116] = (uint8_t)(rawCrcByte ^ (cut == 0u ? 1u : 0u));
+        UpdateDirectory(bytes, size, directory);
+        LaiuePersistReader *reader =
+            OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+        ExpectStatus(LaiuePersistReaderRead(reader, 0u, output, block + 1u), LAIUE_PERSIST_CORRUPT,
+                     reasons[cut]);
+        LaiuePersistClose(reader);
+    }
+    PlatformFree(output);
+    PlatformFree(bytes);
+}
+
 static void TestVerificationWindows(void)
 {
     /* A full window split by an empty section, then one exact window, one
@@ -1356,6 +1417,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     TestSectionBatches(&executor);
     TestMixedCopies();
     TestVerificationWindows();
+    TestCompactLzBoundaries();
     TestLzDictionaryReuse();
 
     LaiueTaskPoolDestroy(pool);
