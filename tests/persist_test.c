@@ -958,6 +958,65 @@ static void ReverseRanges(void *context, uint32_t count, uint32_t grain,
     }
 }
 
+static void ExpectSaveBytes(const uint8_t *expected, uint64_t size, const char *message)
+{
+    uint8_t *bytes = NULL;
+    uint64_t length = 0u;
+    Expect(ReadWholeFile(savePath, &bytes, &length) && length == size &&
+               memcmp(bytes, expected, (size_t)size) == 0,
+           message);
+    PlatformFree(bytes);
+}
+
+static const char *TinyBlock(uint32_t index)
+{
+    /* Revisit otherwise untouched slots when 32-bit block positions wrap. */
+    if (index == 0u || index == 8192u)
+        return "wxyzwxyzwxyzwxyzwxyzwxyzwxyzwxyz";
+    return index % 2u ? "abcdefghijklmnopqrstuvwxyz012345" : "abcdabcdabcdabcdabcdabcdabcdabcd";
+}
+
+static void TestLzDictionaryReuse(void)
+{
+    /* Just over 256 KiB. Serial encoding wraps its position counter while
+     * the two reverse-order slots each process only half the blocks. */
+    const uint32_t count = 8200u;
+    LaiuePersistDocument *document = NewDocument(1u);
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const char name[] = {(char)('a' + i / 676u), (char)('a' + i / 26u % 26u),
+                             (char)('a' + i % 26u), '\0'};
+        LaiuePersistSectionDesc desc = Section(name, 1u);
+        ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, TinyBlock(i), 32u),
+                     LAIUE_PERSIST_OK, "add tiny block");
+    }
+    LaiuePersistSaveDesc save = SaveDesc(savePath, 0u, LAIUE_PERSIST_CODEC_LZ);
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "reuse one dictionary");
+    uint8_t *serial = NULL;
+    uint64_t size = 0u;
+    Expect(ReadWholeFile(savePath, &serial, &size), "single dictionary file");
+    uint32_t dispatched = 0u;
+    LaiueTaskExecutor executor = {sizeof(executor), &dispatched, ReverseRanges};
+    save.executor = &executor;
+    ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "reuse paired dictionaries");
+    LaiuePersistDocumentDestroy(document);
+    Expect(dispatched == count, "all tiny blocks dispatched");
+    ExpectSaveBytes(serial, size, "dictionary reuse preserves the exact file");
+    PlatformFree(serial);
+
+    LaiuePersistReader *reader =
+        OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_OK);
+    const uint32_t samples[] = {0u, 1u, 8191u, 8192u, 8193u, count - 1u};
+    for (uint32_t i = 0u; i < sizeof(samples) / sizeof(*samples); ++i)
+    {
+        uint8_t bytes[32];
+        ExpectStatus(LaiuePersistReaderRead(reader, samples[i], bytes, sizeof(bytes)),
+                     LAIUE_PERSIST_OK, "read independent tiny block");
+        Expect(memcmp(bytes, TinyBlock(samples[i]), sizeof(bytes)) == 0, "tiny block round trip");
+    }
+    LaiuePersistClose(reader);
+}
+
 static void TestSectionBatches(const LaiueTaskExecutor *pool)
 {
     /* A copied city section and an empty section interrupt the batch.
@@ -976,8 +1035,9 @@ static void TestSectionBatches(const LaiueTaskExecutor *pool)
         name[5] = (char)('0' + n % 10u);
         LaiuePersistSectionDesc desc = Section(name, 1u);
         const uint32_t size = n == 7u ? 0u : 65536u + n;
-        ExpectStatus(LaiuePersistDocumentAddBorrowed(document, &desc, bigData + 70000u * n, size),
-                     LAIUE_PERSIST_OK, "add single-block region");
+        ExpectStatus(
+            LaiuePersistDocumentAddBorrowed(document, &desc, bigData + (size_t)n * 70000u, size),
+            LAIUE_PERSIST_OK, "add single-block region");
     }
     /* Keep the open source in the backup chain through both replacements. */
     LaiuePersistSaveDesc save = SaveDesc(savePath, 2u, LAIUE_PERSIST_CODEC_LZ);
@@ -989,24 +1049,14 @@ static void TestSectionBatches(const LaiueTaskExecutor *pool)
     inactive.context = NULL;
     save.executor = &inactive;
     ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "inactive executor");
-    uint8_t *fallback = NULL;
-    uint64_t fallbackSize = 0u;
-    Expect(ReadWholeFile(savePath, &fallback, &fallbackSize) && serialSize == fallbackSize &&
-               memcmp(serial, fallback, (size_t)serialSize) == 0,
-           "inactive executor preserves serial compression");
-    PlatformFree(fallback);
+    ExpectSaveBytes(serial, serialSize, "inactive executor preserves serial compression");
     uint32_t dispatchedBlocks = 0u;
     LaiueTaskExecutor executor = {sizeof(executor), &dispatchedBlocks, ReverseRanges};
     save.executor = &executor;
     ExpectStatus(LaiuePersistSave(document, &save), LAIUE_PERSIST_OK, "batched regions");
     LaiuePersistDocumentDestroy(document);
     LaiuePersistClose(source);
-    uint8_t *batched = NULL;
-    uint64_t batchedSize = 0u;
-    Expect(ReadWholeFile(savePath, &batched, &batchedSize) && serialSize == batchedSize &&
-               memcmp(serial, batched, (size_t)serialSize) == 0,
-           "batching preserves the exact file");
-    PlatformFree(batched);
+    ExpectSaveBytes(serial, serialSize, "batching preserves the exact file");
     PlatformFree(serial);
     Expect(dispatchedBlocks == 35u, "single-block regions reach the executor");
 
@@ -1165,7 +1215,7 @@ static void TestVerificationWindows(void)
            "raw sections remain contiguous and byte exact after copying");
     uint8_t *directory = bytes + 32u + payload;
     /* A valid directory CRC must not hide contradictory metadata. */
-    uint8_t *one = directory + 2u * 128u;
+    uint8_t *one = directory + (size_t)2u * 128u;
     one[116] ^= 1u;
     UpdateDirectory(bytes, size, directory);
     OpenSave(savePath, 0u, LAIUE_PERSIST_VERIFY_FULL, NULL, LAIUE_PERSIST_CORRUPT);
@@ -1197,7 +1247,7 @@ static void TestVerificationWindows(void)
     /* V1 sorts directory names only. Swap two payload references to force
      * a forward gap followed by a backwards seek, keeping all data covered. */
     directory[-1] ^= 1u;
-    uint8_t *epilogue = directory + count * 128u;
+    uint8_t *epilogue = directory + (size_t)count * 128u;
     uint8_t *last = epilogue - 128u + LAIUE_PERSIST_SECTION_NAME_CAPACITY;
     uint8_t metadata[128u - LAIUE_PERSIST_SECTION_NAME_CAPACITY];
     memcpy(metadata, last, sizeof(metadata));
@@ -1306,6 +1356,7 @@ LAIUE_TEST_ENTRY(PersistTestEntryPoint)
     TestSectionBatches(&executor);
     TestMixedCopies();
     TestVerificationWindows();
+    TestLzDictionaryReuse();
 
     LaiueTaskPoolDestroy(pool);
     PlatformFree(bigData);

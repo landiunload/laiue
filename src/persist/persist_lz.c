@@ -7,6 +7,10 @@
 #define LZ_MAXIMUM_OFFSET 65535u
 #define LZ_HASH_BITS 16u
 
+_Static_assert(LAIUE_PERSIST_LZ_BLOCK_SIZE > LZ_MAXIMUM_OFFSET &&
+                   (LAIUE_PERSIST_LZ_BLOCK_SIZE & (LAIUE_PERSIST_LZ_BLOCK_SIZE - 1u)) == 0u,
+               "LZ dictionary ranges require a power of two wider than any match offset");
+
 static uint32_t Read32(const uint8_t *bytes)
 {
     uint32_t value;
@@ -50,7 +54,9 @@ static bool EmitSequence(uint8_t **cursor, const uint8_t *end, const uint8_t *li
                        (matchCode < 15u ? matchCode : 15u));
     if (!WriteLength(cursor, end, literalCount) || (uint64_t)(end - *cursor) < literalCount)
         return false;
-    if (literalCount != 0u)
+    if (literalCount == 1u)
+        **cursor = *literals;
+    else if (literalCount != 0u)
         memcpy(*cursor, literals, literalCount);
     *cursor += literalCount;
     if (matchLength == 0u)
@@ -63,12 +69,17 @@ static bool EmitSequence(uint8_t **cursor, const uint8_t *end, const uint8_t *li
 }
 
 uint32_t LaiuePersistLzCompress(const uint8_t *input, uint32_t inputSize, uint8_t *output,
-                                uint32_t outputCapacity, uint32_t *scratch)
+                                uint32_t outputCapacity, uint32_t *scratch, uint64_t batch)
 {
     if (input == NULL || output == NULL || scratch == NULL || inputSize == 0u ||
         inputSize > LAIUE_PERSIST_LZ_BLOCK_SIZE)
         return 0u;
-    memset(scratch, 0, LAIUE_PERSIST_LZ_SCRATCH_BYTES);
+    /* Leave a whole block between position ranges. Empty and stale slots
+     * are then too distant for a match. Allocation supplies the initial
+     * zeros. Clear again only when the 32-bit position ranges wrap. */
+    const uint32_t base = (2u * (uint32_t)batch + 1u) * LAIUE_PERSIST_LZ_BLOCK_SIZE;
+    if (batch != 0u && base == LAIUE_PERSIST_LZ_BLOCK_SIZE)
+        memset(scratch, 0, LAIUE_PERSIST_LZ_SCRATCH_BYTES);
     uint8_t *cursor = output;
     const uint8_t *const end = output + outputCapacity;
     uint32_t anchor = 0u;
@@ -78,23 +89,27 @@ uint32_t LaiuePersistLzCompress(const uint8_t *input, uint32_t inputSize, uint8_
         const uint32_t value = Read32(input + position);
         const uint32_t slot = Hash(value);
         const uint32_t stored = scratch[slot];
-        scratch[slot] = position + 1u;
-        if (stored != 0u)
+        scratch[slot] = base + position;
+        const uint32_t distance = base + position - stored;
+        if (distance <= LZ_MAXIMUM_OFFSET)
         {
-            uint32_t candidate = stored - 1u;
-            if (position - candidate <= LZ_MAXIMUM_OFFSET && Read32(input + candidate) == value)
+            uint32_t candidate = stored - base;
+            if (Read32(input + candidate) == value)
             {
                 uint32_t start = position;
                 uint32_t length = LZ_MINIMUM_MATCH;
-                while (inputSize - start - length >= sizeof(uint64_t))
+                /* Most matches end early. Probe eight bytes before taking
+                 * wide steps, then narrow again for the last partial step. */
+                if (inputSize - start - length >= 8u &&
+                    memcmp(input + start + length, input + candidate + length, 8u) == 0)
                 {
-                    uint64_t left;
-                    uint64_t right;
-                    memcpy(&left, input + start + length, sizeof(left));
-                    memcpy(&right, input + candidate + length, sizeof(right));
-                    if (left != right)
-                        break;
                     length += 8u;
+                    while (inputSize - start - length >= 32u &&
+                           memcmp(input + start + length, input + candidate + length, 32u) == 0)
+                        length += 32u;
+                    while (inputSize - start - length >= 8u &&
+                           memcmp(input + start + length, input + candidate + length, 8u) == 0)
+                        length += 8u;
                 }
                 while (start + length < inputSize &&
                        input[start + length] == input[candidate + length])
@@ -106,21 +121,23 @@ uint32_t LaiuePersistLzCompress(const uint8_t *input, uint32_t inputSize, uint8_
                     --candidate;
                     ++length;
                 }
-                if (!EmitSequence(&cursor, end, input + anchor, start - anchor, start - candidate,
-                                  length))
+                if (!EmitSequence(&cursor, end, input + anchor, start - anchor, distance, length))
                     return 0u;
                 position = start + length;
                 anchor = position;
                 /* Соседняя позиция внутри совпадения помогает следующему поиску. */
                 if (position >= 2u && position - 2u <= inputSize - LZ_MINIMUM_MATCH)
-                    scratch[Hash(Read32(input + position - 2u))] = position - 1u;
+                    scratch[Hash(Read32(input + position - 2u))] = base + position - 2u;
                 continue;
             }
         }
         /* Несжимаемые участки проходятся всё более крупным шагом. */
         position += 1u + ((position - anchor) >> 6u);
     }
-    if (!EmitSequence(&cursor, end, input + anchor, inputSize - anchor, 0u, 0u))
+    /* A final run of literals cannot recover space. Skip copying the
+     * tail if the encoded prefix already costs as much as the input. */
+    if ((uint32_t)(cursor - output) >= anchor ||
+        !EmitSequence(&cursor, end, input + anchor, inputSize - anchor, 0u, 0u))
         return 0u;
     const uint32_t written = (uint32_t)(cursor - output);
     return written < inputSize ? written : 0u;
