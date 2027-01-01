@@ -1,6 +1,7 @@
 #include "animation/animation_internal.h"
 
 #include "content/content_service.h"
+#include "content/pack_scan.h"
 #include "platform/system.h"
 
 #include <stdbool.h>
@@ -231,148 +232,17 @@ static void ReleaseList(LaiueAnimationListV1 *list)
     list->count = 0u;
 }
 
-static bool Append(wchar_t *out, uint32_t capacity, const wchar_t *prefix, const wchar_t *name)
-{
-    uint32_t length = 0u;
-    for (uint32_t index = 0u; prefix[index] != 0; ++index)
-    {
-        if (length + 1u >= capacity)
-            return false;
-        out[length++] = prefix[index];
-    }
-    if (length != 0u)
-    {
-        if (length + 1u >= capacity)
-            return false;
-        out[length++] = L'/';
-    }
-    for (uint32_t index = 0u; name[index] != 0; ++index)
-    {
-        if (length + 1u >= capacity)
-            return false;
-        out[length++] = name[index];
-    }
-    out[length] = 0;
-    return true;
-}
-
-typedef struct ScanFrame
-{
-    PlatformDirectoryIterator iterator;
-    PlatformDirectoryEntry entry;
-    wchar_t directory[LAIUE_CONTENT_PATH_CAPACITY];
-    wchar_t name[LAIUE_CONTENT_NAME_CAPACITY];
-} ScanFrame;
-
-typedef struct Scan
-{
-    LaiueAnimationNameV1 *entries;
-    uint32_t capacity;
-    uint32_t count;
-    uint32_t failed;
-} Scan;
-
-static void ScanClips(const wchar_t *directory, const wchar_t *prefix, uint32_t depth, Scan *scan)
-{
-    if (depth >= LAIUE_CONTENT_PATH_SEGMENT_MAX || scan->failed != 0u)
-        return;
-    /* Heap frames keep no-CRT stacks below the __chkstk threshold. */
-    ScanFrame *frame = (ScanFrame *)PlatformAllocate(sizeof(*frame), false);
-    if (frame == NULL || !PlatformDirectoryOpen(&frame->iterator, directory))
-    {
-        scan->failed = 1u;
-        PlatformFree(frame);
-        return;
-    }
-    while (scan->failed == 0u && PlatformDirectoryNext(&frame->iterator, &frame->entry))
-    {
-        if (frame->entry.isSymbolicLink || g_content->nameIsSafe(frame->entry.name) == 0u)
-            continue;
-        if (!Append(frame->name, LAIUE_CONTENT_NAME_CAPACITY, prefix, frame->entry.name))
-            continue;
-        if (frame->entry.isDirectory)
-        {
-            if (Append(frame->directory, LAIUE_CONTENT_PATH_CAPACITY, directory, frame->entry.name))
-                ScanClips(frame->directory, frame->name, depth + 1u, scan);
-            continue;
-        }
-        uint32_t length = 0u;
-        while (frame->name[length] != 0)
-            ++length;
-        if (length <= 3u || frame->name[length - 3u] != L'.' || frame->name[length - 2u] != L'l' ||
-            frame->name[length - 1u] != L'k')
-            continue;
-        frame->name[length - 3u] = 0;
-        if (scan->entries != NULL)
-        {
-            if (scan->count >= scan->capacity)
-            {
-                scan->failed = 1u; /* tree grew between count/fill; no partial success */
-                break;
-            }
-            memcpy(scan->entries[scan->count].name, frame->name,
-                   sizeof(scan->entries[scan->count].name));
-            scan->entries[scan->count].active = 0u;
-        }
-        if (scan->count == UINT32_MAX)
-            scan->failed = 1u;
-        else
-            ++scan->count;
-    }
-    PlatformDirectoryClose(&frame->iterator);
-    PlatformFree(frame);
-}
-
 static uint32_t EnumerateClips(LaiueContentCatalog *catalog, LaiueAnimationListV1 *outList)
 {
-    if (outList == NULL)
-        return 0u;
-    outList->entries = NULL;
-    outList->count = 0u;
-    catalog = CatalogOrDefault(catalog);
-    if (g_content == NULL || catalog == NULL || g_content->getActivePack == NULL ||
-        g_content->buildPath == NULL || g_content->nameIsSafe == NULL)
-        return 0u;
-    wchar_t active[LAIUE_CONTENT_NAME_CAPACITY];
-    if (g_content->getActivePack(catalog, LAIUE_CONTENT_ANIMATION_PACK, active,
-                                 LAIUE_CONTENT_NAME_CAPACITY) == 0u)
-        return 1u;
-    wchar_t *root =
-        (wchar_t *)PlatformAllocate((size_t)LAIUE_CONTENT_PATH_CAPACITY * sizeof(wchar_t), false);
-    if (root == NULL)
-        return 0u;
-    uint32_t result = 0u;
-    if (g_content->buildPath(catalog, LAIUE_CONTENT_ANIMATION_PACK, active, NULL, root,
-                             LAIUE_CONTENT_PATH_CAPACITY) != 0u)
-    {
-        Scan count = {0};
-        ScanClips(root, L"", 0u, &count);
-        if (count.failed == 0u)
-        {
-            if (count.count == 0u)
-                result = 1u;
-            else
-            {
-                LaiueAnimationNameV1 *entries = (LaiueAnimationNameV1 *)PlatformAllocate(
-                    (size_t)count.count * sizeof(LaiueAnimationNameV1), true);
-                if (entries != NULL)
-                {
-                    Scan fill = {entries, count.count, 0u, 0u};
-                    ScanClips(root, L"", 0u, &fill);
-                    if (fill.failed == 0u)
-                    {
-                        outList->entries = entries;
-                        outList->count = fill.count;
-                        result = 1u;
-                    }
-                    else
-                        PlatformFree(entries);
-                }
-            }
-        }
-    }
-    PlatformFree(root);
-    return result;
+    if (!outList)
+        return false;
+    static const wchar_t *const formats[] = {L".lk"};
+    void *entries;
+    bool ok = PackEnumerateResources(g_content, catalog, LAIUE_CONTENT_ANIMATION_PACK, formats,
+                                     sizeof(formats) / sizeof(formats[0]),
+                                     sizeof(*outList->entries), &entries, &outList->count);
+    outList->entries = entries;
+    return ok;
 }
 
 static const LaiueAnimationServiceV1 g_service = {

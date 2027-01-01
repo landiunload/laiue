@@ -372,6 +372,63 @@ static bool NameEquals(const wchar_t *left, const wchar_t *right)
     return *left == *right;
 }
 
+static void ExpectSounds(LaiueContentCatalog *catalog, const wchar_t *const *names, uint32_t count)
+{
+    AudioPackList list;
+    Expect(AudioPackEnumerateSoundsFrom(catalog, &list), "sounds could not be enumerated");
+    Expect(list.count == count && (list.entries != NULL) == (count != 0u),
+           "the sound list must contain exactly the expected entries");
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        uint32_t matches = 0u;
+        for (uint32_t j = 0u; j < count; ++j)
+        {
+            if (NameEquals(list.entries[j].name, names[i]))
+                ++matches;
+        }
+        Expect(matches == 1u, "each relative sound name must appear exactly once");
+    }
+    AudioPackListRelease(&list);
+    Expect(list.entries == NULL && list.count == 0u, "releasing a sound list must clear it");
+}
+
+static void TestModSoundNames(LaiueContentCatalog *catalog, AudioPackTestPaths *paths)
+{
+    // Перечисление работает по именам даже до загрузки звуков. Один и тот же
+    // файл в трёх форматах и его кэш дают одно имя внутри своей папки.
+    static const wchar_t *const files[] = {
+        L"step.La",         L"step.WAV",  L"step.mp3",   L"step.wav.la",
+        L"Chime.v2.WaV",    L"Click.mP3", L"Done.LA",    L"Ready.WAV.La",
+        L"ignored.wav.bak", L"readme",    L"mix.la.wav", L"set.mp3.mp3",
+    };
+    static const wchar_t *const names[] = {
+        L"step",      L"Menu/step",  L"Menu/Chime.v2", L"Menu/Click",
+        L"Menu/Done", L"Menu/Ready", L"Menu/mix.la",   L"Menu/set.mp3",
+    };
+    Expect(Join(paths->stepsDirectory, LAIUE_PLATFORM_PATH_CAPACITY, paths->modPack, L"Menu") &&
+               PlatformCreateDirectory(paths->stepsDirectory),
+           "the mod subdirectory could not be created");
+    for (size_t i = 0u; i < sizeof(files) / sizeof(files[0]); ++i)
+    {
+        Expect(Join(paths->nestedSound, LAIUE_PLATFORM_PATH_CAPACITY, paths->stepsDirectory,
+                    files[i]) &&
+                   PlatformWriteEntireFile(paths->nestedSound, "x", 1u),
+               "the mod listing fixture could not be written");
+    }
+    ExpectSounds(catalog, names, sizeof(names) / sizeof(names[0]));
+    for (size_t i = 0u; i < sizeof(files) / sizeof(files[0]); ++i)
+    {
+        Expect(Join(paths->nestedSound, LAIUE_PLATFORM_PATH_CAPACITY, paths->stepsDirectory,
+                    files[i]) &&
+                   PlatformDeleteFile(paths->nestedSound),
+               "the mod listing fixture could not be removed");
+    }
+    ExpectSounds(catalog, names, 1u);
+    Expect(PlatformRemoveDirectory(paths->stepsDirectory) && PlatformDeleteFile(paths->modSound),
+           "the mod pack could not be emptied");
+    ExpectSounds(catalog, NULL, 0u);
+}
+
 // Канонический WAV: только `fmt ` и `data`, PCM16 моно. Полный разбор
 // проверяет laiue.tools.soundc; здесь нужен один настоящий файл, чтобы
 // увидеть, что пак его берёт.
@@ -396,10 +453,23 @@ static void BuildCanonicalWave(uint8_t *file, const int16_t *samples, uint32_t f
     WriteU16Le(file + 34, 16u);              // бит на сэмпл
     WriteU32Le(file + 40, dataBytes);
 
-    for (uint32_t index = 0; index < frameCount; ++index)
+    for (size_t index = 0; index < frameCount; ++index)
     {
         WriteU16Le(file + 44u + index * 2u, (uint32_t)(uint16_t)samples[index]);
     }
+}
+
+static float LeftPeak(const float *frames)
+{
+    float peak = 0.0f;
+    for (size_t i = 0; i < TEST_FRAMES; ++i)
+    {
+        const float left = frames[i * 2u];
+        const float value = left < 0.0f ? -left : left;
+        if (value > peak)
+            peak = value;
+    }
+    return peak;
 }
 
 static int32_t AbsoluteDifference(int32_t left, int32_t right)
@@ -450,7 +520,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     uint8_t *pcmFile = PlatformAllocate(LA_HEADER_SIZE + pcmPayload, false);
     Expect(pcmFile != NULL, "pcm file buffer could not be allocated");
     WriteHeader(pcmFile, 1u, LA_ENCODING_PCM16, TEST_SAMPLE_RATE, TEST_FRAMES, pcmPayload);
-    for (uint32_t index = 0; index < TEST_FRAMES; ++index)
+    for (size_t index = 0; index < TEST_FRAMES; ++index)
     {
         WriteU16Le(pcmFile + LA_HEADER_SIZE + index * 2u, (uint32_t)(uint16_t)reference[index]);
     }
@@ -481,7 +551,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     Expect(replacement != NULL, "replacement samples could not be allocated");
     for (uint32_t index = 0; index < TEST_FRAMES; ++index) replacement[index] = 4096;
     WriteHeader(pcmFile, 1u, LA_ENCODING_PCM16, TEST_SAMPLE_RATE, TEST_FRAMES, pcmPayload);
-    for (uint32_t index = 0; index < TEST_FRAMES; ++index)
+    for (size_t index = 0; index < TEST_FRAMES; ++index)
     {
         WriteU16Le(pcmFile + LA_HEADER_SIZE + index * 2u, (uint32_t)(uint16_t)replacement[index]);
     }
@@ -549,6 +619,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     // Каталог переживает прогон, поэтому выбор сбрасывается явно: иначе
     // второй запуск начинался бы с пака, выбранного первым.
     Expect(AudioPackActivateIn(catalog, NULL), "the active pack could not be cleared");
+    ExpectSounds(catalog, NULL, 0u);
 
     // Без активного пака звук не находится, но выдача не пуста: как
     // текстурпак подставляет нейтральный слой, так звукопак — тишину.
@@ -588,10 +659,10 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
         PlatformDeleteFile(paths->nestedSound);
     }
 
-    AudioPackList soundList;
-    Expect(AudioPackEnumerateSoundsFrom(catalog, &soundList), "sounds could not be enumerated");
-    Expect(soundList.count == 3u, "every sound in the pack must be listed");
-    AudioPackListRelease(&soundList);
+    static const wchar_t *const baseNames[] = {
+        L"step", L"music", L"broken", L"steps/stone", L"steps/wood", L"steps/gravel",
+    };
+    ExpectSounds(catalog, baseNames, 3u);
 
     // === Подпапки и исходный WAV ===
     // Звук адресуется именем, а имя вправе быть путём: пак делится на
@@ -625,22 +696,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     Expect(PlatformWriteEntireFile(paths->mp3Sound, MP3_SOUND_FILE, sizeof(MP3_SOUND_FILE)),
            "the mp3 sound could not be written");
 
-    AudioPackList nestedList;
-    Expect(AudioPackEnumerateSoundsFrom(catalog, &nestedList), "sounds could not be enumerated");
-    Expect(nestedList.count == 6u, "the listing must reach into subdirectories");
-    bool sawNested = false;
-    bool sawWave = false;
-    bool sawMp3 = false;
-    for (uint32_t index = 0; index < nestedList.count; ++index)
-    {
-        sawNested = sawNested || NameEquals(nestedList.entries[index].name, L"steps/stone");
-        sawWave = sawWave || NameEquals(nestedList.entries[index].name, L"steps/wood");
-        sawMp3 = sawMp3 || NameEquals(nestedList.entries[index].name, L"steps/gravel");
-    }
-    AudioPackListRelease(&nestedList);
-    Expect(sawNested, "a sound in a subdirectory must be listed by its path");
-    Expect(sawWave, "a wav sound must be listed under its own name");
-    Expect(sawMp3, "an mp3 sound must be listed under its own name");
+    ExpectSounds(catalog, baseNames, 6u);
 
     AudioClip *nested = AudioClipLoadFrom(device, catalog, L"steps/stone", &status);
     Expect(nested != NULL && status == AUDIO_PACK_LOAD_OK,
@@ -662,9 +718,8 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     // снята, а кадры разобраны все до одного.
     AudioClip *fromMp3 = AudioClipLoadFrom(device, catalog, L"steps/gravel", &status);
     Expect(fromMp3 != NULL && status == AUDIO_PACK_LOAD_OK, "an mp3 sound must load from the pack");
-    double mp3Seconds =
-        (double)(sizeof(MP3_SOUND_PCM) / sizeof(MP3_SOUND_PCM[0])) /
-        ((double)MP3_SOUND_CHANNELS * (double)MP3_SOUND_RATE);
+    const size_t sampleCount = sizeof(MP3_SOUND_PCM) / sizeof(MP3_SOUND_PCM[0]);
+    double mp3Seconds = (double)sampleCount / ((double)MP3_SOUND_CHANNELS * MP3_SOUND_RATE);
     double actualMp3Seconds = AudioClipDurationSeconds(fromMp3);
     Expect(actualMp3Seconds > mp3Seconds * 0.999 && actualMp3Seconds < mp3Seconds * 1.001,
            "the mp3 sound must keep the length the reference decoder gives");
@@ -714,16 +769,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     PlatformFree(cacheBytes);
 
     // Перечисление обязано остаться прежним: кэш — не отдельный звук.
-    AudioPackList cachedList;
-    Expect(AudioPackEnumerateSoundsFrom(catalog, &cachedList), "sounds could not be enumerated");
-    Expect(cachedList.count == 6u, "a cache file must not appear as a sound of its own");
-    bool sawCacheName = false;
-    for (uint32_t index = 0; index < cachedList.count; ++index)
-    {
-        sawCacheName = sawCacheName || NameEquals(cachedList.entries[index].name, L"steps/wood.wav");
-    }
-    AudioPackListRelease(&cachedList);
-    Expect(!sawCacheName, "a cache file must not be listed under the name of its source");
+    ExpectSounds(catalog, baseNames, 6u);
 
     // === Приоритет форматов ===
     // Свой `.la` — запасной путь, а не главный. Пока исходник жив и
@@ -745,12 +791,13 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     uint32_t authoredPayload = authoredFrames * 2u;
     double authoredSeconds = (double)authoredFrames / (double)TEST_SAMPLE_RATE;
     WriteHeader(pcmFile, 1u, LA_ENCODING_PCM16, TEST_SAMPLE_RATE, authoredFrames, authoredPayload);
-    for (uint32_t index = 0; index < authoredFrames; ++index)
+    for (size_t index = 0; index < authoredFrames; ++index)
     {
         WriteU16Le(pcmFile + LA_HEADER_SIZE + index * 2u, (uint32_t)(uint16_t)reference[index]);
     }
     Expect(PlatformWriteEntireFile(authoredPath, pcmFile, LA_HEADER_SIZE + authoredPayload),
            "the authored sound could not be written");
+    ExpectSounds(catalog, baseNames, 6u);
 
     AudioClip *preferred = AudioClipLoadFrom(device, catalog, L"steps/wood", &status);
     Expect(preferred != NULL && status == AUDIO_PACK_LOAD_OK, "the wav sound must still load");
@@ -827,6 +874,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     // Исходник пропал — звук остаётся: собранный `.la` его переживает.
     Expect(PlatformDeleteFile(paths->waveSound) && PlatformDeleteFile(paths->mp3Sound),
            "the source sounds could not be removed");
+    ExpectSounds(catalog, baseNames, 6u);
     AudioClip *survivedWave = AudioClipLoadFrom(device, catalog, L"steps/wood", &status);
     Expect(survivedWave != NULL && status == AUDIO_PACK_LOAD_OK,
            "a sound must survive the loss of its source");
@@ -879,24 +927,20 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     PlatformDeleteFile(paths->waveCache);
     PlatformDeleteFile(paths->mp3Cache);
     PlatformRemoveDirectory(paths->stepsDirectory);
+    ExpectSounds(catalog, baseNames, 3u);
 
     // === PCM16 загружается точно ===
     AudioClip *clip = AudioClipLoadFrom(device, catalog, L"step", &status);
     Expect(clip != NULL && status == AUDIO_PACK_LOAD_OK, "the base sound could not be loaded");
     Expect(AudioClipDurationSeconds(clip) > 0.0, "the clip must report a duration");
 
-    float *frames = PlatformAllocate(TEST_FRAMES * 2u * sizeof(float), true);
+    float *frames = PlatformAllocate(sizeof(float) * 2u * TEST_FRAMES, true);
     Expect(frames != NULL, "mix buffer could not be allocated");
     Expect(AudioVoicePlay(device, clip, NULL) != AUDIO_VOICE_NONE, "the clip must be playable");
     Expect(AudioDeviceRenderFrames(device, frames, TEST_FRAMES), "rendering must succeed");
 
     // Пик исходной волны — 8192 из 32768, то есть четверть шкалы.
-    float peak = 0.0f;
-    for (uint32_t index = 0; index < TEST_FRAMES; ++index)
-    {
-        float value = frames[index * 2u] < 0.0f ? -frames[index * 2u] : frames[index * 2u];
-        if (value > peak) peak = value;
-    }
+    float peak = LeftPeak(frames);
     // Исходный пик 8192 из 32768 — четверть шкалы, ослабленная панорамой.
     float expectedPeak = 0.25f * CENTRE_GAIN;
     Expect(peak > expectedPeak * 0.9f && peak < expectedPeak * 1.1f,
@@ -915,7 +959,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     // Сравнение с исходником: ADPCM с потерями, но ошибка обязана
     // оставаться малой долей шкалы, иначе таблицы шага разошлись.
     int32_t worstError = 0;
-    for (uint32_t index = 0; index < TEST_FRAMES; ++index)
+    for (size_t index = 0; index < TEST_FRAMES; ++index)
     {
         int32_t decoded = (int32_t)(frames[index * 2u] / CENTRE_GAIN * 32768.0f);
         int32_t error = AbsoluteDifference(decoded, reference[index]);
@@ -937,12 +981,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     Expect(!AudioVoiceIsActive(device, musicVoice),
            "destroying a clip must stop the voices reading it");
     Expect(AudioDeviceRenderFrames(device, frames, TEST_FRAMES), "rendering must succeed");
-    float residual = 0.0f;
-    for (uint32_t index = 0; index < TEST_FRAMES; ++index)
-    {
-        float value = frames[index * 2u] < 0.0f ? -frames[index * 2u] : frames[index * 2u];
-        if (value > residual) residual = value;
-    }
+    float residual = LeftPeak(frames);
     Expect(residual == 0.0f, "no sound may remain after the clip is destroyed");
 
     // === Повреждённый и отсутствующий файл дают тишину ===
@@ -993,7 +1032,7 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
         Expect(AudioDeviceRenderFrames(device, frames, TEST_FRAMES), "rendering must succeed");
 
         int32_t viewWorst = 0;
-        for (uint32_t frame = 0; frame < TEST_FRAMES; ++frame)
+        for (size_t frame = 0; frame < TEST_FRAMES; ++frame)
         {
             int32_t expected = (int32_t)(frame % 64u) * 256 - 8192;
             int32_t decoded = (int32_t)(frames[frame * 2u] / CENTRE_GAIN * 32768.0f);
@@ -1021,17 +1060,13 @@ LAIUE_TEST_ENTRY(AudioPackTestEntryPoint)
     Expect(AudioDeviceRenderFrames(device, frames, TEST_FRAMES), "rendering must succeed");
 
     // Подменяющий звук — постоянный уровень 4096, то есть одна восьмая.
-    float replacedPeak = 0.0f;
-    for (uint32_t index = 0; index < TEST_FRAMES; ++index)
-    {
-        float value = frames[index * 2u] < 0.0f ? -frames[index * 2u] : frames[index * 2u];
-        if (value > replacedPeak) replacedPeak = value;
-    }
+    float replacedPeak = LeftPeak(frames);
     float expectedReplacedPeak = 0.125f * CENTRE_GAIN;
     Expect(replacedPeak > expectedReplacedPeak * 0.9f &&
                replacedPeak < expectedReplacedPeak * 1.1f,
            "the active pack must decide which sound plays");
     AudioClipDestroy(replaced);
+    TestModSoundNames(catalog, paths);
 
     PlatformFree(frames);
     PlatformFree(pcmFile);

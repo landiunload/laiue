@@ -859,6 +859,22 @@ laiue_add_harness(laiue_input_state_test InputStateTestEntryPoint
 laiue_add_harness(laiue_scalar_math_test ScalarMathTestEntryPoint scalar_math_test.c
     STATIC LIBRARIES laiue::math_support TEST laiue.math.scalar)
 
+if(TARGET laiue_audio_pack)
+    # Exercise the actual pack API with deterministic directory and allocation failures.
+    configure_file("${laiue_src}/audio/audio_pack.c"
+        "${CMAKE_CURRENT_BINARY_DIR}/pack_scan_subject.c" COPYONLY)
+    add_library(laiue_pack_scan_subject OBJECT "${CMAKE_CURRENT_BINARY_DIR}/pack_scan_subject.c")
+    target_link_libraries(laiue_pack_scan_subject PRIVATE laiue_common)
+    target_compile_definitions(laiue_pack_scan_subject PRIVATE
+        LAIUE_STATIC=1 PlatformAllocate=ScanAllocate PlatformReallocate=ScanReallocate
+        PlatformFree=ScanFree PlatformDirectoryOpen=ScanOpen PlatformDirectoryNext=ScanNext
+        PlatformDirectoryFailed=ScanFailed PlatformDirectoryClose=ScanClose)
+    laiue_add_harness(laiue_pack_scan_test PackScanFailureEntry pack_scan_test.c
+        "${laiue_src}/audio/audio_pack_runtime.c" $<TARGET_OBJECTS:laiue_pack_scan_subject>
+        STATIC LIBRARIES laiue::media_support laiue::math_support laiue::platform_support
+        TEST laiue.audio.pack_scan)
+endif()
+
 # Audio. The offscreen backend needs no sound device.
 if(TARGET laiue_audio)
     laiue_add_harness(laiue_audio_api_test AudioApiTestEntryPoint audio_api_test.c

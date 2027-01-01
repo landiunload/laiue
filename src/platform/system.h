@@ -216,6 +216,9 @@ bool PlatformDirectoryOpen(
     PlatformDirectoryIterator* iterator, const wchar_t* path);
 bool PlatformDirectoryNext(
     PlatformDirectoryIterator* iterator, PlatformDirectoryEntry* entry);
+/* Query after Next returns false and before Close to distinguish a complete
+ * listing from a read failure. */
+bool PlatformDirectoryFailed(const PlatformDirectoryIterator *iterator);
 void PlatformDirectoryClose(PlatformDirectoryIterator* iterator);
 
 bool PlatformSha256(const void* bytes, uint64_t size, uint8_t output[32]);
