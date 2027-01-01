@@ -901,6 +901,14 @@ if(TARGET laiue_media_support)
         animation_codec_test.c LIBRARIES ${laiue_media} TEST laiue.media.animation_codec)
     laiue_add_harness(laiue_texc_test TexcTestEntryPoint texc_test.c texc_fixtures.h
         LIBRARIES ${laiue_media} TEST laiue.tools.texc)
+    if(TARGET laiue_texc)
+        add_test(NAME laiue.tools.texc_cli
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEXC=$<TARGET_FILE:laiue_texc>"
+                "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/image"
+                "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/texc_test"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/run_texc_test.cmake")
+    endif()
     laiue_add_harness(laiue_soundc_test SoundcTestEntryPoint soundc_test.c
         LIBRARIES ${laiue_media} TEST laiue.tools.soundc)
     if(TARGET laiue_modelc)

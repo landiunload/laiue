@@ -83,7 +83,7 @@ static void ReportUsage(void)
         "\n"
         "  texc [options] <input.png|input.gif|input.jpg> <output.lt>\n"
         "\n"
-        "  --size N            resample to N x N before writing\n"
+        "  --size N            resample to N x N before writing (1 to 4096)\n"
         "  --normal <file>     add a normal and AO map to the same file\n"
         "  --help              show this text\n"
         "\n"
@@ -106,17 +106,20 @@ static bool WideEquals(const wchar_t *left, const wchar_t *right)
     return *left == *right;
 }
 
-static bool ParseNumber(const wchar_t *text, uint32_t *outValue)
+static bool ParseSize(const wchar_t *text, uint32_t *outValue)
 {
     uint32_t value = 0u;
-    if (*text == 0) return false;
     while (*text != 0)
     {
-        if (*text < L'0' || *text > L'9') return false;
-        if (value > 0xFFFFFFFFu / 10u) return false;
+        if (*text < L'0' || *text > L'9')
+            return false;
         value = value * 10u + (uint32_t)(*text - L'0');
+        if (value > LT_MAX_SIZE)
+            return false;
         ++text;
     }
+    if (!value)
+        return false;
     *outValue = value;
     return true;
 }
@@ -203,7 +206,19 @@ static int Convert(const wchar_t *inputPath, const wchar_t *normalPath, const wc
         Report(ImageStatusText(status));
         return 1;
     }
-    if (requestedSize != 0u && !ResizeImage(&albedo, requestedSize, requestedSize))
+    // Check both layers and all frames before allocating any resized pixels.
+    const uint32_t width = requestedSize ? requestedSize : albedo.width;
+    const uint32_t height = requestedSize ? requestedSize : albedo.height;
+    uint32_t encodedBytes = 0u;
+    LtStatus ltStatus =
+        LtEncodedBytes(width, height, albedo.frameCount, normalPath != NULL, &encodedBytes);
+    if (ltStatus != LT_OK)
+    {
+        Report(LtStatusText(ltStatus));
+        PlatformFree(albedo.pixels);
+        return 1;
+    }
+    if (!ResizeImage(&albedo, width, height))
     {
         Report("the resized texture does not fit in memory");
         PlatformFree(albedo.pixels);
@@ -222,25 +237,15 @@ static int Convert(const wchar_t *inputPath, const wchar_t *normalPath, const wc
         }
         // Карта нормалей приводится к геометрии albedo: у неё обязано
         // совпасть всё, кроме, может быть, исходного размера.
-        if (!ResizeImage(&normal, albedo.width, albedo.height) ||
-            normal.frameCount != albedo.frameCount)
+        if (normal.frameCount != albedo.frameCount || !ResizeImage(&normal, width, height))
         {
-            Report("the normal map must match its albedo in frame count");
+            Report(normal.frameCount != albedo.frameCount
+                       ? "the normal map must match its albedo in frame count"
+                       : "the resized normal map does not fit in memory");
             PlatformFree(albedo.pixels);
             PlatformFree(normal.pixels);
             return 1;
         }
-    }
-
-    uint32_t encodedBytes = 0u;
-    LtStatus ltStatus = LtEncodedBytes(albedo.width, albedo.height, albedo.frameCount,
-                                       normalPath != NULL, &encodedBytes);
-    if (ltStatus != LT_OK)
-    {
-        Report(LtStatusText(ltStatus));
-        PlatformFree(albedo.pixels);
-        PlatformFree(normal.pixels);
-        return 1;
     }
 
     uint8_t *encoded = PlatformAllocate(encodedBytes, false);
@@ -338,9 +343,9 @@ static int Run(uint32_t argumentCount, const wchar_t *const *arguments)
             const wchar_t *value = arguments[++index];
             if (wantsSize)
             {
-                if (!ParseNumber(value, &requestedSize) || requestedSize == 0u)
+                if (!ParseSize(value, &requestedSize))
                 {
-                    Report("--size needs a positive number");
+                    Report(LtStatusText(LT_BAD_SIZE));
                     return 2;
                 }
             }
@@ -388,7 +393,7 @@ void TexcEntryPoint(void)
     }
 
     int code = Run((uint32_t)argumentCount, (const wchar_t *const *)arguments);
-    LocalFree(arguments);
+    LocalFree((HLOCAL)arguments);
     ExitProcess((UINT)code);
 }
 
