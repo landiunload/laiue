@@ -1,6 +1,7 @@
 #include "scene/math.h"
 #include "test_runtime.h"
 
+#include <float.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -321,6 +322,13 @@ static void TestInvertRepresentableResult(void)
     Expect(Matrix4Invert(finite, out), "large representable inverse builds");
     for (int i = 0; i < 16; ++i)
         Expect(out[i] == expected[i], "large representable inverse is exact");
+
+    const float limit[16] = {1,FLT_MAX,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    const float limitProduct[16] = {1,FLT_MAX,0,0, 0,1,2,0, 0,0,1,0, 0,0,0,1};
+    Expect(Matrix4Invert(limit, out) && out[1] == -FLT_MAX,
+           "inverse coefficient at finite float limit is accepted");
+    Expect(!Matrix4Invert(limitProduct, out) && IsIdentity(out),
+           "inverse coefficient beyond finite float limit is rejected");
 }
 
 static void TestInvertRowPermutations(void)
