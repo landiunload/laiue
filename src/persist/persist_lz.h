@@ -20,9 +20,11 @@
 #define LAIUE_PERSIST_LZ_SCRATCH_BYTES (sizeof(uint32_t) * 65536u)
 
 /* Возвращает размер сжатого блока в output (ёмкость — BOUND(inputSize))
- * или 0, если сжатие не уменьшило блок: тогда блок пишется как есть. */
+ * или 0, если сжатие не уменьшило блок. Тогда блок пишется как есть.
+ * Для каждого scratch передавать номера пакетов подряд с нуля.
+ * Кодировщик сам очищает таблицу перед первым блоком и при обороте. */
 uint32_t LaiuePersistLzCompress(const uint8_t *input, uint32_t inputSize, uint8_t *output,
-                                uint32_t outputCapacity, uint32_t *scratch);
+                                uint32_t outputCapacity, uint32_t *scratch, uint32_t batch);
 
 /* Распаковывает ровно outputSize байт. Любое противоречие во входе —
  * выход за границы, смещение до начала, лишние байты — даёт false. */

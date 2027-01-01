@@ -30,6 +30,7 @@ typedef struct SaveState
     uint32_t stride;
     uint32_t ready;
     uint32_t next;
+    uint32_t batch;
     uint8_t *compressed;
     uint32_t *scratch;
     uint8_t *copyBuffer;
@@ -113,7 +114,8 @@ static void CompressRange(void *context, uint32_t begin, uint32_t end)
         const uint32_t capacity = state->stride;
         block->storedLength = LaiuePersistLzCompress(
             block->raw, block->rawLength, state->compressed + (size_t)index * capacity, capacity,
-            state->scratch + (size_t)index * (LAIUE_PERSIST_LZ_SCRATCH_BYTES / sizeof(uint32_t)));
+            state->scratch + (size_t)index * (LAIUE_PERSIST_LZ_SCRATCH_BYTES / sizeof(uint32_t)),
+            state->batch);
     }
 }
 
@@ -141,6 +143,9 @@ static void CompressBatch(SaveState *state, uint32_t position, uint64_t first)
         executor->run(executor->context, count, 1u, CompressRange, state);
     else
         CompressRange(state, 0u, count);
+    /* All but the last batch fill every slot. Advance only after all
+     * workers have finished with their own dictionary. */
+    ++state->batch;
     state->ready = count;
     state->next = 0u;
 }

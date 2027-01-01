@@ -15,7 +15,7 @@
 #include <string.h>
 
 #define REGIONS 1024u
-#define REGION_BYTES (256u * 1024u)
+#define REGION_BYTES (UINT64_C(256) * 1024u)
 
 static void WriteUnsigned(uint64_t value)
 {
@@ -266,12 +266,10 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
 {
     static char path[1000];
     wchar_t executable[512];
+    uint32_t length = 0u;
     if (!PlatformExecutableDirectory(executable, 512u) ||
-        !PlatformWideToUtf8(executable, path, 900u, NULL))
+        !PlatformWideToUtf8(executable, path, 900u, &length))
         Fail("executable directory", 0u);
-    size_t length = 0u;
-    while (path[length] != '\0')
-        ++length;
     char option[2] = {0};
     if (PlatformGetEnvironmentUtf8("LAIUE_PERSIST_IO", option, sizeof(option)) == 1u &&
         (option[0] == '1' || option[0] == '2'))
@@ -391,7 +389,7 @@ LAIUE_TEST_ENTRY(PersistBenchmarkEntryPoint)
         PlatformFree(buffer);
         Report("  load", readTime, total);
         LaiueTestRuntimeWrite("  file size ");
-        WriteUnsigned(info.fileSize / (1024u * 1024u));
+        WriteUnsigned(info.fileSize / (UINT64_C(1024) * 1024u));
         LaiueTestRuntimeWrite(" MiB, checksum ");
         WriteUnsigned(checksum);
         LaiueTestRuntimeWrite("\n");
