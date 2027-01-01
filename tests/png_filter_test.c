@@ -39,7 +39,7 @@ static const PixelLayout LAYOUTS[] = {
     {4u, 16u, 2u}, {2u, 8u, 3u}, {2u, 16u, 3u}, {6u, 8u, 4u}, {6u, 16u, 4u},
 };
 
-static const uint32_t WIDTHS[] = {1u, 2u, 3u, 4u, 5u, 8u, 17u, MAX_WIDTH - 1u, MAX_WIDTH};
+static const uint32_t WIDTHS[] = {1u, 2u, 3u, 4u, 5u, 8u, 15u, 16u, 17u, MAX_WIDTH - 1u, MAX_WIDTH};
 
 static uint8_t g_image[IMAGE_HEIGHT][MAX_ROW_BYTES];
 static uint8_t g_palette[256][3];
@@ -257,6 +257,13 @@ static void ExpectLayout(const PixelLayout *layout, uint32_t width)
     uint32_t fileBytes = BuildFile(layout, width, rowBytes, unit, FILTER_MODE_NONE, 0u, false);
     Expect(DecodeFile(fileBytes, g_reference, &pixelBytes) == IMAGE_OK,
            "an unfiltered picture must decode");
+
+    if (layout->colorType == 6u && layout->bitDepth == 8u)
+    {
+        for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+            Expect(memcmp(g_reference + (size_t)y * rowBytes, g_image[y], rowBytes) == 0,
+                   "unfiltered RGBA8 bytes");
+    }
 
     for (uint32_t mode = 1u; mode < FILTER_MODES; ++mode)
     {

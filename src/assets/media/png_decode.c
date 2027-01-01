@@ -431,6 +431,13 @@ static PNG_FORCE_INLINE void UnfilterPaeth(uint8_t *row, const uint8_t *previous
     }
 }
 
+// Смежные строки разделены байтом фильтра и никогда не перекрываются.
+static void UnfilterUp(uint8_t *restrict row, const uint8_t *restrict previous, uint32_t bytes)
+{
+    for (uint32_t i = 0u; i < bytes; ++i)
+        row[i] = (uint8_t)(row[i] + previous[i]);
+}
+
 static PNG_FORCE_INLINE bool UnfilterWithUnit(uint8_t *row, const uint8_t *previous,
                                               uint32_t rowBytes, uint32_t unit,
                                               uint32_t filterType)
@@ -440,11 +447,8 @@ static PNG_FORCE_INLINE bool UnfilterWithUnit(uint8_t *row, const uint8_t *previ
     case 0u: return true;
     case 1u: UnfilterSub(row, rowBytes, unit); return true;
     case 2u:
-        if (previous == NULL) return true;
-        for (uint32_t index = 0; index < rowBytes; ++index)
-        {
-            row[index] = (uint8_t)(row[index] + previous[index]);
-        }
+        if (previous)
+            UnfilterUp(row, previous, rowBytes);
         return true;
     case 3u: UnfilterAverage(row, previous, rowBytes, unit); return true;
     case 4u:
@@ -492,9 +496,6 @@ static bool Unfilter(uint8_t *row, const uint8_t *previous, uint32_t rowBytes, u
     }
 }
 
-// Значение канала, приведённое к 0..255. Глубины 1, 2 и 4 бита
-// растягиваются повторением, а не сдвигом: иначе белый перестал бы быть
-// белым.
 typedef struct DecodeContext
 {
     const PngHeader *header;
@@ -641,11 +642,6 @@ static void ExpandRow8Rgba(const DecodeContext *context, const uint8_t *row, uin
                            uint8_t *destination, uint32_t destinationStride)
 {
     (void)context;
-    if (destinationStride == 4u)
-    {
-        memcpy(destination, row, (size_t)rowWidth * 4u);
-        return;
-    }
     const size_t stride = destinationStride;
     uint32_t x = 0u;
     for (; x + 3u < rowWidth; x += 4u)
@@ -784,7 +780,8 @@ static ImageStatus DecodePass(const DecodeContext *context, uint8_t *raw, uint32
                               uint32_t xStep, uint32_t yStep, uint8_t *pixels)
 {
     const PngHeader *header = context->header;
-    uint32_t rowBytes = ScanlineBytes(header, passWidth);
+    const uint32_t rowBytes = ScanlineBytes(header, passWidth);
+    const bool direct = header->colorType == 6u && header->bitDepth == 8u && xStep == 1u;
     uint8_t *previous = NULL;
 
     for (uint32_t row = 0; row < passHeight; ++row)
@@ -792,12 +789,23 @@ static ImageStatus DecodePass(const DecodeContext *context, uint8_t *raw, uint32
         uint8_t *line = raw + (size_t)row * (rowBytes + 1u);
         uint32_t filterType = line[0];
         uint8_t *data = line + 1u;
-        if (!Unfilter(data, previous, rowBytes, header->filterUnit, filterType))
+        if (filterType && !Unfilter(data, previous, rowBytes, header->filterUnit, filterType))
             return IMAGE_CORRUPT;
 
         uint32_t targetRow = yOrigin + row * yStep;
         uint8_t *destination = pixels + ((size_t)targetRow * header->width + xOrigin) * 4u;
-        ExpandRow(context, data, passWidth, destination, xStep * 4u);
+        if (direct)
+        {
+            // Упакованный RGBA8 уже готов. Копии постоянного размера
+            // компилятор встраивает и в сборках без системной CRT.
+            size_t i = 0u;
+            for (; i + 64u <= rowBytes; i += 64u)
+                memcpy(destination + i, data + i, 64u);
+            if (i < rowBytes)
+                memcpy(destination + i, data + i, rowBytes - i);
+        }
+        else
+            ExpandRow(context, data, passWidth, destination, xStep * 4u);
         previous = data;
     }
     return IMAGE_OK;
