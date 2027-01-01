@@ -69,16 +69,16 @@ static bool EmitSequence(uint8_t **cursor, const uint8_t *end, const uint8_t *li
 }
 
 uint32_t LaiuePersistLzCompress(const uint8_t *input, uint32_t inputSize, uint8_t *output,
-                                uint32_t outputCapacity, uint32_t *scratch, uint64_t batch)
+                                uint32_t outputCapacity, uint32_t *scratch, uint32_t batch)
 {
     if (input == NULL || output == NULL || scratch == NULL || inputSize == 0u ||
         inputSize > LAIUE_PERSIST_LZ_BLOCK_SIZE)
         return 0u;
     /* Leave a whole block between position ranges. Empty and stale slots
-     * are then too distant for a match. Allocation supplies the initial
-     * zeros. Clear again only when the 32-bit position ranges wrap. */
-    const uint32_t base = (2u * (uint32_t)batch + 1u) * LAIUE_PERSIST_LZ_BLOCK_SIZE;
-    if (batch != 0u && base == LAIUE_PERSIST_LZ_BLOCK_SIZE)
+     * are then too distant for a match. Each encoder clears its own
+     * table on first use and whenever the position ranges wrap. */
+    const uint32_t base = (2u * batch + 1u) * LAIUE_PERSIST_LZ_BLOCK_SIZE;
+    if (base == LAIUE_PERSIST_LZ_BLOCK_SIZE)
         memset(scratch, 0, LAIUE_PERSIST_LZ_SCRATCH_BYTES);
     uint8_t *cursor = output;
     const uint8_t *const end = output + outputCapacity;

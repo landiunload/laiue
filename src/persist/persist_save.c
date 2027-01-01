@@ -30,7 +30,7 @@ typedef struct SaveState
     uint32_t stride;
     uint32_t ready;
     uint32_t next;
-    uint64_t batch;
+    uint32_t batch;
     uint8_t *compressed;
     uint32_t *scratch;
     uint8_t *copyBuffer;
@@ -527,7 +527,7 @@ LaiuePersistStatus PersistSaveRun(LaiuePersistDocument *document, const LaiuePer
     {
         state.compressed = PlatformAllocate((size_t)state.capacity * state.stride, false);
         state.scratch =
-            PlatformAllocate((size_t)state.capacity * LAIUE_PERSIST_LZ_SCRATCH_BYTES, true);
+            PlatformAllocate((size_t)state.capacity * LAIUE_PERSIST_LZ_SCRATCH_BYTES, false);
     }
     if ((copySize != 0u && state.copyBuffer == NULL) ||
         (state.capacity != 0u && (state.compressed == NULL || state.scratch == NULL)))
