@@ -314,6 +314,21 @@ static void TestClockBoundaries(void)
     for (uint32_t capacity = 0u; capacity <= 8u; ++capacity)
         if (!ClockCaseMatches(UINT32_MAX, capacity, L"04:15")) identical = false;
     CHECK(identical, "all 51849 clock cases match independent day, capacity and sentinel expectations");
+
+    uint32_t state = 240u;
+    identical = true;
+    for (uint32_t sample = 0u; sample < 4096u; ++sample)
+    {
+        state = state * 1664525u + 1013904223u;
+        const uint32_t minute = state % 1440u;
+        const wchar_t expected[6] = {(wchar_t)(L'0' + minute / 600u),
+            (wchar_t)(L'0' + (minute / 60u) % 10u), L':',
+            (wchar_t)(L'0' + (minute % 60u) / 10u), (wchar_t)(L'0' + minute % 10u), L'\0'};
+        for (uint32_t capacity = 0u; capacity <= 8u; ++capacity)
+            if (!ClockCaseMatches(state, capacity, expected)) identical = false;
+        UiFormatClock(NULL, sample % 9u, state);
+    }
+    CHECK(identical, "all 36864 sampled clock cases preserve capacity and sentinels");
 }
 
 static void TestUnsignedBuilderBoundaries(void)
