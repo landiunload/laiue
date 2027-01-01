@@ -64,17 +64,38 @@ static void VisitNullContext(void *context, uint32_t begin, uint32_t end)
 
 typedef struct LargeRangeState
 {
-    volatile uint32_t visits[2];
+    volatile uint32_t visits[32];
+    uint32_t grain;
 } LargeRangeState;
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 static void VisitLargeRange(void *context, uint32_t begin, uint32_t end)
 {
     LargeRangeState *state = context;
-    bool first = begin == 0u && end == UINT32_MAX - 1u;
-    bool second = begin == UINT32_MAX - 1u && end == UINT32_MAX;
-    Expect(first || second, "UINT32_MAX range arithmetic");
-    PlatformAtomicIncrementU32(&state->visits[first ? 0u : 1u]);
+    const uint32_t slot = begin / state->grain;
+    Expect(slot < 32u && begin % state->grain == 0u && begin < end, "UINT32_MAX range start");
+    Expect((uint64_t)begin + state->grain >= UINT32_MAX ? end == UINT32_MAX
+                                                        : end == begin + state->grain,
+           "UINT32_MAX range end");
+    PlatformAtomicIncrementU32(&state->visits[slot]);
+}
+
+static void TestLargeDispatch(const LaiueTaskExecutor *executor)
+{
+    // At 2, 4 and 8 participants one of these grains makes the claim
+    // divisor exactly 2^32. No index-sized allocation is needed.
+    const uint32_t grains[] = {UINT32_MAX - 1u, 1u << 30, 1u << 29, 1u << 28, 1u << 27};
+    for (size_t i = 0u; i < sizeof(grains) / sizeof(grains[0]); ++i)
+    {
+        LargeRangeState large = {.grain = grains[i]};
+        executor->run(executor->context, UINT32_MAX, large.grain, VisitLargeRange, &large);
+        for (uint32_t slot = 0u; slot < 32u; ++slot)
+        {
+            bool expected = (uint64_t)slot * large.grain < UINT32_MAX;
+            Expect(large.visits[slot] == (expected ? 1u : 0u),
+                   "large ranges complete exactly once");
+        }
+    }
 }
 
 typedef struct ConcurrentGate
@@ -195,9 +216,7 @@ static void TestDispatch(uint32_t threadCount)
     executor.run(executor.context, 31u, 2u, NULL, NULL);
     executor.run(executor.context, 0u, 2u, VisitNullContext, NULL);
     Expect(nullContextVisits == 31u, "invalid and empty dispatches are no-ops");
-    LargeRangeState large = {0};
-    executor.run(executor.context, UINT32_MAX, UINT32_MAX - 1u, VisitLargeRange, &large);
-    Expect(large.visits[0] == 1u && large.visits[1] == 1u, "large ranges complete exactly once");
+    TestLargeDispatch(&executor);
     LaiueTaskPoolDestroy(pool);
 }
 
@@ -237,6 +256,7 @@ LAIUE_TEST_ENTRY(TaskPoolTestEntryPoint)
     LaiueTaskPoolDestroy(NULL);
     TestDescriptor();
     TestDispatch(1u);
+    TestDispatch(2u);
     for (uint32_t repeat = 0u; repeat < 12u; ++repeat)
     {
         TestDispatch(4u);
