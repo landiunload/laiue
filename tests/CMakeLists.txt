@@ -877,7 +877,7 @@ if(TARGET laiue_media_support)
         image_resample_test.c LIBRARIES ${laiue_media} TEST laiue.media.resample)
     laiue_add_harness(laiue_image_resample_general_test ImageResampleGeneralTestEntryPoint
         image_resample_general_test.c LIBRARIES ${laiue_media}
-        TEST laiue.media.resample_general)
+        TEST laiue.media.resample_general TIMEOUT 180)
     laiue_add_harness(laiue_inflate_test InflateTestEntryPoint inflate_test.c inflate_fixtures.h
         LIBRARIES ${laiue_media} TEST laiue.media.inflate)
     laiue_add_harness(laiue_inflate_backref_test InflateBackrefTestEntryPoint
@@ -908,6 +908,7 @@ if(TARGET laiue_media_support)
                 "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/image"
                 "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/texc_test"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/run_texc_test.cmake")
+        set_tests_properties(laiue.tools.texc_cli PROPERTIES TIMEOUT 60)
     endif()
     laiue_add_harness(laiue_soundc_test SoundcTestEntryPoint soundc_test.c
         LIBRARIES ${laiue_media} TEST laiue.tools.soundc)
