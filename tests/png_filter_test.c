@@ -335,6 +335,21 @@ static void ExpectSamples(uint32_t width, uint32_t depth, uint32_t colors, bool 
     }
 }
 
+static void ExpectRgbKey(void)
+{
+    const PixelLayout layout = {2u, 8u, 3u};
+    static const uint8_t input[] = {0, 0, 1, 0, 1, 1, 0, 0, 1};
+    static const uint8_t expected[] = {0, 0, 1, 0, 0, 1, 1, 255, 0, 0, 1, 0};
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        memcpy(g_image[y], input, sizeof(input));
+    const uint32_t size = BuildFile(&layout, 3u, 9u, 3u, FILTER_MODE_MIXED, 0u, true);
+    uint32_t bytes = 0u;
+    Expect(DecodeFile(size, g_pixels, &bytes) == IMAGE_OK, "RGB8 transparency");
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        Expect(memcmp(g_pixels + y * sizeof(expected), expected, sizeof(expected)) == 0,
+               "RGB8 key at both ends of a row");
+}
+
 // Оба пикселя дают чёрный RGB8. Ключ прозрачности отличается лишь младшим битом.
 static void ExpectTransparency16(uint32_t channels)
 {
@@ -418,6 +433,7 @@ LAIUE_TEST_ENTRY(PngFilterTestEntryPoint)
             ExpectSamples(WIDTHS[i], depth, 0u, true);
         }
     }
+    ExpectRgbKey();
     ExpectTransparency16(1u);
     ExpectTransparency16(3u);
     ExpectChunkCrc();

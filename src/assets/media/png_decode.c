@@ -542,21 +542,28 @@ static void ExpandRow8Rgb(const DecodeContext *context, const uint8_t *row, uint
 {
     if (context->transparencySize >= 6u)
     {
-        uint8_t keyRed = context->transparency[1];
-        uint8_t keyGreen = context->transparency[3];
-        uint8_t keyBlue = context->transparency[5];
-        const uint8_t *source = row;
+        const uint8_t rgba[] = {context->transparency[1], context->transparency[3],
+                                context->transparency[5], 255u};
+        uint32_t key;
+        memcpy(&key, rgba, sizeof(key));
+        // Подменяем байт следующего пикселя альфой до сравнения с ключом.
+        const uint32_t mask = OpaqueAlpha();
         size_t offset = 0u;
-        for (uint32_t pixel = 0u; pixel < rowWidth; ++pixel, offset += destinationStride)
+        for (uint32_t x = 1u; x < rowWidth; ++x, offset += destinationStride)
         {
-            uint8_t *out = destination + offset;
-            out[0] = source[0];
-            out[1] = source[1];
-            out[2] = source[2];
-            out[3] =
-                source[0] == keyRed && source[1] == keyGreen && source[2] == keyBlue ? 0u : 255u;
-            source += 3u;
+            uint32_t word;
+            memcpy(&word, row, 4u);
+            word |= mask;
+            word ^= word == key ? mask : 0u;
+            memcpy(destination + offset, &word, 4u);
+            row += 3u;
         }
+        // В конце строки доступны только три байта.
+        uint32_t last = mask;
+        memcpy(&last, row, 3u);
+        if (last == key)
+            last ^= mask;
+        memcpy(destination + offset, &last, 4u);
         return;
     }
     // Слово за раз: четвёртый байт принадлежит следующему пикселю, и его
