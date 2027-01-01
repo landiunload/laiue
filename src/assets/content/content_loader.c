@@ -23,7 +23,14 @@ typedef struct ContentTicket
     ContentRead *read;
     uint64_t id;
     uint32_t priority;
+    /* slot is a permutation of all indices. The first count entries map
+     * live positions to stable tickets, the rest form a free stack.
+     * Each live ticket remembers its position for constant-time removal. */
+    uint16_t slot;
+    uint16_t position;
 } ContentTicket;
+
+_Static_assert(LAIUE_CONTENT_LOADER_MAX_CAPACITY <= UINT16_MAX, "ticket indices must fit");
 
 struct LaiueContentLoader
 {
@@ -33,6 +40,7 @@ struct LaiueContentLoader
     bool stopping;
     ContentTicket *tickets;
     uint32_t capacity;
+    uint32_t count;
     uint64_t sequence;
     uint64_t remaining;
     ContentRead *active;
@@ -53,15 +61,20 @@ static void DropRead(LaiueContentLoader *loader, ContentRead *read)
     PlatformFree(read);
 }
 
+static const ContentTicket *TicketAt(const LaiueContentLoader *loader, uint32_t position)
+{
+    return &loader->tickets[loader->tickets[position].slot];
+}
+
 /* Selection considers each ticket, so cancelling a high-priority duplicate
  * immediately restores the priority of the remaining callers. */
 static ContentRead *NextRead(const LaiueContentLoader *loader)
 {
     const ContentTicket *best = NULL;
-    for (uint32_t i = 0u; i < loader->capacity; ++i)
+    for (uint32_t i = 0u; i < loader->count; ++i)
     {
-        const ContentTicket *ticket = &loader->tickets[i];
-        if (ticket->read == NULL || ticket->read->status != LAIUE_CONTENT_LOAD_PENDING)
+        const ContentTicket *ticket = TicketAt(loader, i);
+        if (ticket->read->status != LAIUE_CONTENT_LOAD_PENDING)
             continue;
         if (best == NULL || ticket->priority > best->priority ||
             (ticket->priority == best->priority && ticket->read->order < best->read->order))
@@ -184,6 +197,8 @@ LaiueContentLoader *LaiueContentLoaderCreate(LaiueContentCatalog *catalog, uint3
     if (loader->tickets == NULL || loader->catalog == NULL ||
         !PlatformMutexInitialize(&loader->mutex))
         goto fail;
+    for (uint32_t i = 0u; i < capacity; ++i)
+        loader->tickets[i].slot = (uint16_t)i;
     if (PlatformConditionVariableInitialize(&loader->work))
     {
         if (PlatformThreadStart(&loader->thread, Reader, loader))
@@ -207,10 +222,10 @@ void LaiueContentLoaderDestroy(LaiueContentLoader *loader)
     PlatformConditionVariableWakeOne(&loader->work);
     PlatformMutexUnlock(&loader->mutex);
     PlatformThreadJoin(&loader->thread);
-    for (uint32_t i = 0u; i < loader->capacity; ++i)
+    for (uint32_t i = 0u; i < loader->count; ++i)
     {
-        ContentRead *read = loader->tickets[i].read;
-        if (read != NULL && --read->references == 0u)
+        ContentRead *read = TicketAt(loader, i)->read;
+        if (--read->references == 0u)
             DropRead(loader, read);
     }
     PlatformConditionVariableDestroy(&loader->work);
@@ -233,24 +248,18 @@ static uint32_t Enqueue(LaiueContentLoader *loader, LaiueContentType type, const
     if (!built || !PlatformWideToUtf8(loader->wide, loader->path, PATH_BYTES, &length))
         return LAIUE_CONTENT_LOAD_INVALID;
 
-    ContentTicket *slot = NULL;
-    ContentRead *read = NULL;
-    for (uint32_t i = 0u; i < loader->capacity; ++i)
-    {
-        ContentTicket *current = &loader->tickets[i];
-        if (current->read == NULL)
-        {
-            if (slot == NULL)
-                slot = current;
-        }
-        else if (read == NULL && current->read->pathLength == length &&
-                 memcmp(current->read + 1, loader->path, length) == 0)
-            read = current->read;
-        if (slot != NULL && read != NULL)
-            break;
-    }
-    if (slot == NULL)
+    if (loader->count == loader->capacity)
         return LAIUE_CONTENT_LOAD_FULL;
+    ContentRead *read = NULL;
+    for (uint32_t i = 0u; i < loader->count; ++i)
+    {
+        ContentRead *current = TicketAt(loader, i)->read;
+        if (current->pathLength == length && memcmp(current + 1, loader->path, length) == 0)
+        {
+            read = current;
+            break;
+        }
+    }
     if (read == NULL)
     {
         read = PlatformAllocate(sizeof(*read) + length + 1u, true);
@@ -262,13 +271,17 @@ static uint32_t Enqueue(LaiueContentLoader *loader, LaiueContentType type, const
         read->order = loader->sequence;
         PlatformConditionVariableWakeOne(&loader->work);
     }
+    const uint16_t index = loader->tickets[loader->count].slot;
+    ContentTicket *slot = &loader->tickets[index];
+    slot->position = (uint16_t)loader->count;
+    ++loader->count;
     ++read->references;
     slot->read = read;
     slot->priority = priority;
     loader->sequence += LAIUE_CONTENT_LOADER_MAX_CAPACITY;
     if (loader->sequence == 0u)
         loader->sequence = LAIUE_CONTENT_LOADER_MAX_CAPACITY;
-    slot->id = loader->sequence + (uint32_t)(slot - loader->tickets);
+    slot->id = loader->sequence + index;
     *ticket = slot->id;
     return LAIUE_CONTENT_LOAD_OK;
 }
@@ -325,6 +338,16 @@ uint32_t LaiueContentLoaderRelease(LaiueContentLoader *loader, uint64_t ticket)
     if (slot != NULL)
     {
         ContentRead *read = slot->read;
+        /* Only the index moves when filling a hole. All other ids stay valid. */
+        --loader->count;
+        if (slot->position != loader->count)
+        {
+            const uint16_t last = loader->tickets[loader->count].slot;
+            loader->tickets[slot->position].slot = last;
+            loader->tickets[last].position = slot->position;
+            loader->tickets[loader->count].slot =
+                (uint16_t)(ticket % LAIUE_CONTENT_LOADER_MAX_CAPACITY);
+        }
         slot->read = NULL;
         slot->id = 0u;
         if (--read->references == 0u && loader->active != read)

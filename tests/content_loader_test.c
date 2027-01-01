@@ -197,6 +197,60 @@ static void TestLastCancellation(LaiueContentLoader *loader)
     Release(loader, next);
 }
 
+static void TestMaximumCapacity(LaiueContentCatalog *catalog)
+{
+    static uint64_t tickets[LAIUE_CONTENT_LOADER_MAX_CAPACITY - 1u];
+    const uint32_t count = LAIUE_CONTENT_LOADER_MAX_CAPACITY - 1u;
+    const uint32_t before = openCount;
+    LaiueContentLoader *loader =
+        LaiueContentLoaderCreate(catalog, LAIUE_CONTENT_LOADER_MAX_CAPACITY, 1u);
+    Expect(loader != NULL, "create maximum capacity loader");
+    const uint64_t first = StartBlockedRead(loader);
+    tickets[0] = first;
+    for (uint32_t i = 1u; i < count; ++i)
+        tickets[i] = Submit(loader, L"z.lt", i);
+    const uint64_t kept = Submit(loader, L"a.lt", 0u);
+
+    /* Leave only the last request alive between waves. Cancel the queued
+     * work twice, then fill every other place with a completed duplicate. */
+    const uint8_t *shared = NULL;
+    for (uint32_t pass = 0u; pass < 2u; ++pass)
+    {
+        uint64_t extra;
+        Expect(LaiueContentLoaderRequest(loader, LAIUE_CONTENT_TEXTURE, L"a.lt", NULL, 0u,
+                                         &extra) == LAIUE_CONTENT_LOAD_FULL,
+               "no extra ticket at maximum capacity");
+        Expect(LaiueContentLoaderRequest(loader, LAIUE_CONTENT_TEXTURE, L"../a.lt", NULL, 0u,
+                                         &extra) == LAIUE_CONTENT_LOAD_INVALID,
+               "invalid paths are rejected even when full");
+        for (uint32_t i = 0u; i < count; ++i)
+            Release(loader, tickets[i]);
+        if (pass)
+        {
+            ResumeRead();
+            shared = Receive(loader, kept, LAIUE_CONTENT_LOAD_OK, 'a');
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            const uint64_t stale = tickets[i];
+            tickets[i] = Submit(loader, pass ? L"a.lt" : L"z.lt", i);
+            Expect(LaiueContentLoaderRelease(loader, stale) == LAIUE_CONTENT_LOAD_INVALID,
+                   "cancelled ticket cannot release another request");
+        }
+    }
+    Receive(loader, first, LAIUE_CONTENT_LOAD_INVALID, 0u);
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        Expect(Receive(loader, tickets[i], LAIUE_CONTENT_LOAD_OK, 'a') == shared,
+               "all duplicates share the retained result");
+        Release(loader, tickets[i]);
+    }
+    Expect(Receive(loader, kept, LAIUE_CONTENT_LOAD_OK, 'a') == shared, "last ticket survives");
+    Release(loader, kept);
+    LaiueContentLoaderDestroy(loader);
+    Expect(openCount == before + 2u, "only the active and retained files opened");
+}
+
 LAIUE_TEST_ENTRY(ContentLoaderTestEntryPoint)
 {
     Expect(PlatformMutexInitialize(&gate) && PlatformConditionVariableInitialize(&signalRead),
@@ -235,6 +289,7 @@ LAIUE_TEST_ENTRY(ContentLoaderTestEntryPoint)
         Release(loader, ticket);
     }
     LaiueContentLoaderDestroy(loader);
+    TestMaximumCapacity(catalog);
     Expect(closeCount + 1u == openCount, "all opened files were closed, one open failed");
     LaiueContentCatalogDestroy(catalog);
     PlatformConditionVariableDestroy(&signalRead);
