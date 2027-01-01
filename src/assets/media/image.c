@@ -366,6 +366,19 @@ static inline void UpscaleRow(const uint8_t *sourceLine, uint8_t *destinationLin
     }
 }
 
+// First output row that samples the next source row, rounded up to keep
+// floor(y * sourceHeight / destinationHeight) unchanged for uneven repeats.
+static uint32_t RepeatRow(uint8_t *line, size_t stride, uint32_t row, uint32_t nextSourceRow,
+                          uint32_t sourceHeight, uint32_t destinationHeight)
+{
+    const uint32_t end =
+        (uint32_t)(((uint64_t)nextSourceRow * destinationHeight + sourceHeight - 1u) /
+                   sourceHeight);
+    for (uint32_t i = 1u; i < end - row; ++i)
+        memcpy(line + (size_t)i * stride, line, stride);
+    return end;
+}
+
 void ImageResample(const uint8_t *source, uint32_t sourceWidth, uint32_t sourceHeight,
                  uint8_t *destination, uint32_t destinationWidth, uint32_t destinationHeight)
 {
@@ -484,15 +497,10 @@ void ImageResample(const uint8_t *source, uint32_t sourceWidth, uint32_t sourceH
             {
                 const uint8_t *sourceLine = source + (size_t)sourceRow * sourceWidth * 4u;
                 uint8_t *destinationLine = destination + (size_t)row * destinationStride;
-                uint32_t endRow = (uint32_t)(((uint64_t)(sourceRow + 1u) * destinationHeight +
-                                               sourceHeight - 1u) / sourceHeight);
                 UpscaleRow(sourceLine, destinationLine, destinationWidth, columnStep,
                            columnRemainderStep);
-                for (++row; row < endRow; ++row)
-                {
-                    memcpy(destination + (size_t)row * destinationStride, destinationLine,
-                           destinationStride);
-                }
+                row = RepeatRow(destinationLine, destinationStride, row, sourceRow + 1u,
+                                sourceHeight, destinationHeight);
             }
             return;
         }
@@ -508,40 +516,61 @@ void ImageResample(const uint8_t *source, uint32_t sourceWidth, uint32_t sourceH
         return;
     }
 
-    // Общий путь: уменьшение с произвольным коэффициентом и смешанный
-    // масштаб (одна ось вниз, другая вверх). Границы исходного
-    // прямоугольника считаются в целых числах: одна и та же формула даёт
-    // и усреднение при уменьшении, и ближайший пиксель при увеличении.
-    //
-    // Границы столбцов firstColumn(c) = floor(c·sourceWidth/destinationWidth)
-    // зависят только от номера столбца, поэтому ведутся накопительным
-    // счётчиком, как в пути увеличения: на выходной пиксель не приходится
-    // ни одного деления. Значения те же самые, что и у прямого деления.
-    uint32_t columnStep = sourceWidth / destinationWidth;
-    uint32_t columnRemainderStep = sourceWidth % destinationWidth;
-
-    for (uint32_t row = 0; row < destinationHeight; ++row)
+    // A taller output repeats complete filtered rows. Across columns a
+    // second pass pays off when every source column repeats at least twice.
+    // For smaller stretches keep the direct nearest-column mapping.
+    const uint32_t width = sourceWidth <= destinationWidth / 2u ? sourceWidth : destinationWidth;
+    const uint32_t height = sourceHeight < destinationHeight ? sourceHeight : destinationHeight;
+    const uint32_t columnStep = sourceWidth / width;
+    const uint32_t columnRemainderStep = sourceWidth % width;
+    const size_t stride = (size_t)destinationWidth * 4u;
+    uint32_t row = 0u;
+    uint32_t firstRow = 0u;
+    for (uint32_t y = 0u; y < height; ++y)
     {
-        uint32_t firstRow = (uint32_t)((uint64_t)row * sourceHeight / destinationHeight);
-        uint32_t lastRow = (uint32_t)(((uint64_t)row + 1u) * sourceHeight / destinationHeight);
-        if (lastRow <= firstRow) lastRow = firstRow + 1u;
-
+        const uint32_t lastRow = (uint32_t)((uint64_t)(y + 1u) * sourceHeight / height);
+        uint8_t *lineOut = destination + (size_t)row * stride;
+        // Expand left to right from the end of the same row, without scratch.
+        // For x < D, the input D - width + floor(x * width / D) is >= x,
+        // where D is destinationWidth. No store can clobber a future read.
+        uint8_t *filtered = lineOut + (size_t)(destinationWidth - width) * 4u;
         uint32_t columnBegin = 0u;
         uint32_t columnRemainder = 0u;
 
-        for (uint32_t column = 0; column < destinationWidth; ++column)
+        for (uint32_t column = 0; column < width; ++column)
         {
             uint32_t columnEnd = columnBegin + columnStep;
             columnRemainder += columnRemainderStep;
-            if (columnRemainder >= destinationWidth)
+            if (columnRemainder >= width)
             {
-                columnRemainder -= destinationWidth;
+                columnRemainder -= width;
                 ++columnEnd;
             }
-            uint32_t firstColumn = columnBegin;
-            uint32_t lastColumn = columnEnd;
-            if (lastColumn <= firstColumn) lastColumn = firstColumn + 1u;
+            const uint32_t firstColumn = columnBegin;
+            const uint32_t lastColumn = columnEnd > columnBegin ? columnEnd : columnBegin + 1u;
             columnBegin = columnEnd;
+
+            uint8_t *out = filtered + (size_t)column * 4u;
+            const uint64_t samples = (uint64_t)(lastRow - firstRow) * (lastColumn - firstColumn);
+            // Small boxes are common near 1:1 and when just one axis shrinks.
+            if (samples <= 1u)
+            {
+                memmove(out, source + ((size_t)firstRow * sourceWidth + firstColumn) * 4u, 4u);
+                continue;
+            }
+
+            if (samples == 2u)
+            {
+                const uint8_t *a = source + ((size_t)firstRow * sourceWidth + firstColumn) * 4u;
+                const uint8_t *b =
+                    a + (size_t)(lastColumn - firstColumn == 1u ? sourceWidth : 1u) * 4u;
+                const uint32_t sum = (uint32_t)a[3] + b[3];
+                for (uint32_t i = 0; i < 3u; ++i)
+                    out[i] = (uint8_t)(sum ? (a[i] * a[3] + b[i] * b[3] + sum / 2u) / sum
+                                           : (a[i] + b[i] + 1u) / 2u);
+                out[3] = (uint8_t)((sum + 1u) / 2u);
+                continue;
+            }
 
             uint64_t weightedRed = 0u;
             uint64_t weightedGreen = 0u;
@@ -550,7 +579,6 @@ void ImageResample(const uint8_t *source, uint32_t sourceWidth, uint32_t sourceH
             uint64_t plainGreen = 0u;
             uint64_t plainBlue = 0u;
             uint64_t alphaSum = 0u;
-            uint64_t samples = 0u;
 
             for (uint32_t sourceRow = firstRow; sourceRow < lastRow; ++sourceRow)
             {
@@ -567,11 +595,9 @@ void ImageResample(const uint8_t *source, uint32_t sourceWidth, uint32_t sourceH
                     plainGreen += texel[1];
                     plainBlue += texel[2];
                     alphaSum += alpha;
-                    ++samples;
                 }
             }
 
-            uint8_t *out = destination + ((size_t)row * destinationWidth + column) * 4u;
             if (alphaSum != 0u)
             {
                 out[0] = (uint8_t)((weightedRed + alphaSum / 2u) / alphaSum);
@@ -589,5 +615,12 @@ void ImageResample(const uint8_t *source, uint32_t sourceWidth, uint32_t sourceH
             }
             out[3] = (uint8_t)((alphaSum + samples / 2u) / samples);
         }
+        if (width < destinationWidth)
+            UpscaleRow(filtered, lineOut, destinationWidth, 0u, width);
+        firstRow = lastRow;
+        if (height < destinationHeight)
+            row = RepeatRow(lineOut, stride, row, lastRow, sourceHeight, destinationHeight);
+        else
+            ++row;
     }
 }

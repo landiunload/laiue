@@ -1085,14 +1085,18 @@ jobs:
         run: |
           cmake --preset "${{ env.LAIUE_CI_PRESET }}" \
             -DLAIUE_BUILD_GRAPHICS=OFF -DLAIUE_BUILD_EXAMPLES=ON
-      - name: Build and test Debug
-        run: |
-          cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-debug" --parallel
-          ctest --preset "${{ env.LAIUE_CI_PRESET }}-debug" --parallel --no-tests=error
-      - name: Build and test Release
-        run: |
-          cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-release" --parallel
-          ctest --preset "${{ env.LAIUE_CI_PRESET }}-release" --parallel --no-tests=error
+      - name: Build Debug
+        timeout-minutes: 15
+        run: cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-debug" --parallel
+      - name: Test Debug
+        timeout-minutes: 15
+        run: ctest --preset "${{ env.LAIUE_CI_PRESET }}-debug" --parallel --no-tests=error --timeout 300
+      - name: Build Release
+        timeout-minutes: 15
+        run: cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-release" --parallel
+      - name: Test Release
+        timeout-minutes: 15
+        run: ctest --preset "${{ env.LAIUE_CI_PRESET }}-release" --parallel --no-tests=error --timeout 300
       - name: Stage core SDK
         run: >
           cmake --build --preset "${{ env.LAIUE_CI_PRESET }}-release"
