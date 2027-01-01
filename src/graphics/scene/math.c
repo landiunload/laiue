@@ -126,39 +126,6 @@ bool Matrix4Perspective(float verticalFovRadians, float aspectRatio, float nearP
     return true;
 }
 
-static float Dot3(const float a[3], const float b[3])
-{
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-static bool Normalize3(float vector[3])
-{
-    const float lengthSquared = Dot3(vector, vector);
-    /* A finite binary32 direction can have an overflowing squared
-     * length. Keep ordinary directions on the existing path and widen
-     * large magnitudes before taking their norm. */
-    if (lengthSquared > 0x1p120f)
-    {
-        const double x = vector[0], y = vector[1], z = vector[2];
-        const double length = ScalarSqrtDouble(x * x + y * y + z * z);
-        if (!(length > 1e-20 && length <= 0x1p130))
-            return false;
-        vector[0] = (float)(x / length);
-        vector[1] = (float)(y / length);
-        vector[2] = (float)(z / length);
-        return true;
-    }
-    const float length = ScalarSqrt(lengthSquared);
-    if (!(length > 1e-20f))
-    {
-        return false;
-    }
-    vector[0] /= length;
-    vector[1] /= length;
-    vector[2] /= length;
-    return true;
-}
-
 bool Matrix4LookAt(const float eye[3], const float target[3], const float up[3], float out[16])
 {
     Matrix4Identity(out);
@@ -350,26 +317,6 @@ bool Matrix4Invert(const float matrix[16], float out[16])
     return true;
 }
 
-// Точка экрана на глубине depth обратно в пространство мира.
-static bool Unproject(const float inverse[16], float ndcX, float ndcY, float depth, float out[3])
-{
-    float point[4];
-    for (int32_t column = 0; column < 4; ++column)
-    {
-        point[column] = ndcX * inverse[column] + ndcY * inverse[4 + column] +
-                        depth * inverse[8 + column] + inverse[12 + column];
-    }
-    if (!(point[3] > 1e-20f || point[3] < -1e-20f))
-    {
-        return false;
-    }
-    for (int32_t axis = 0; axis < 3; ++axis)
-    {
-        out[axis] = point[axis] / point[3];
-    }
-    return true;
-}
-
 bool ViewRayThroughScreenPoint(const float viewProjection[16], float ndcX, float ndcY,
                                float outOrigin[3], float outDirection[3])
 {
@@ -381,26 +328,40 @@ bool ViewRayThroughScreenPoint(const float viewProjection[16], float ndcX, float
 bool ViewRayFromInverse(const float inverse[16], float ndcX, float ndcY, float outOrigin[3],
                         float outDirection[3])
 {
-    float nearPoint[3];
-    float deeperPoint[3];
-    // Вторая точка берётся на глубине 0.5, а не на дальней плоскости: при
-    // дальней плоскости в десятки километров глубина около 1 теряет точность
-    // во float, а направлению хватает любой второй точки луча.
-    if (!Unproject(inverse, ndcX, ndcY, 0.0f, nearPoint) ||
-        !Unproject(inverse, ndcX, ndcY, 0.5f, deeperPoint))
-    {
+    const double x = ndcX, y = ndcY;
+    const double aw = x * inverse[3] + y * inverse[7] + inverse[15];
+    const double bw = inverse[11], dw = aw + 0.5 * bw;
+    if (!(AbsDouble(aw) > 1e-20f && AbsDouble(dw) > 1e-20f))
         return false;
-    }
-    float direction[3] = {deeperPoint[0] - nearPoint[0], deeperPoint[1] - nearPoint[1],
-                          deeperPoint[2] - nearPoint[2]};
-    if (!Normalize3(direction))
-    {
-        return false;
-    }
+    const double invWeight = 1.0 / aw;
+    const bool axialWeights = inverse[3] == 0.0f && inverse[7] == 0.0f;
+    double origin[3], direction[3];
     for (int32_t axis = 0; axis < 3; ++axis)
     {
-        outOrigin[axis] = nearPoint[axis];
-        outDirection[axis] = direction[axis];
+        const double b = inverse[8 + axis];
+        // The homogeneous determinant is distributed over the input rows
+        // before summation, so a large translation cannot erase the ray.
+        const double screen = x * inverse[axis] + y * inverse[4 + axis];
+        origin[axis] = (screen + inverse[12 + axis]) * invWeight;
+        const double constant = b * inverse[15] - bw * inverse[12 + axis];
+        direction[axis] = axialWeights ? constant - bw * screen :
+            x * (b * inverse[3] - bw * inverse[axis]) +
+            y * (b * inverse[7] - bw * inverse[4 + axis]) + constant;
+    }
+    if (!(origin[0] >= -FLT_MAX && origin[0] <= FLT_MAX &&
+          origin[1] >= -FLT_MAX && origin[1] <= FLT_MAX &&
+          origin[2] >= -FLT_MAX && origin[2] <= FLT_MAX))
+        return false;
+    const double length = ScalarSqrtDouble(direction[0] * direction[0] +
+        direction[1] * direction[1] + direction[2] * direction[2]);
+    // The true Cartesian displacement is half this determinant / (aw*dw).
+    if (!(length > 2.0 * (double)1e-20f * AbsDouble(aw * dw)))
+        return false;
+    const double scale = ((aw < 0.0) != (dw < 0.0) ? -1.0 : 1.0) / length;
+    for (int32_t axis = 0; axis < 3; ++axis)
+    {
+        outOrigin[axis] = (float)origin[axis];
+        outDirection[axis] = (float)(direction[axis] * scale);
     }
     return true;
 }

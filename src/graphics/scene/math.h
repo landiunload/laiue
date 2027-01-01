@@ -52,5 +52,8 @@ LAIUE_SCENE_MATH_API bool ViewRayThroughScreenPoint(
     float outDirection[3]);
 
 // Для серии лучей из одной камеры передайте результат успешного Matrix4Invert.
+// Веса и смещение проверяются в double с порогом 1e-20f;
+// равенство вычисленных величин порогу отвергается (не точная рациональная проверка). Начало должно помещаться в конечный float.
+// При false выходные массивы не изменяются.
 LAIUE_SCENE_MATH_API bool ViewRayFromInverse(const float inverse[16], float ndcX, float ndcY,
                                             float outOrigin[3], float outDirection[3]);

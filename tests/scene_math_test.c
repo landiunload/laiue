@@ -548,6 +548,62 @@ static void TestOrthographicRayOracle(void)
     Expect(cases == 11664u, "orthographic oracle covers all affine cases");
 }
 
+static void TestViewRayTranslationCancellation(void)
+{
+    const float translations[] = {0.0f, 0x1p20f, -0x1p20f, 0x1p60f, -0x1p60f};
+    for (unsigned i = 0; i < sizeof(translations) / sizeof(translations[0]); ++i)
+    {
+        const float tx = translations[i];
+        const float inverse[16] = {1,0,0,0, 0,1,0,0, -32*tx,0,0,-32, 32*tx,0,1,32};
+        float origin[3], direction[3];
+        Expect(ViewRayFromInverse(inverse, 0.5f, 0.0f, origin, direction),
+               "translated perspective ray builds");
+        Expect(Near(direction[0], 0.4472135955f) && Near(direction[1], 0.0f) &&
+                   Near(direction[2], 0.894427191f),
+               "ray direction is independent of large translation");
+        Expect(Near(origin[2], 0.03125f), "translated ray origin depth");
+    }
+}
+
+static void TestViewRayHomogeneousWeights(void)
+{
+    float origin[3] = {123.0f, 456.0f, 789.0f};
+    float direction[3] = {321.0f, 654.0f, 987.0f};
+    const float crossing[16] = {1,0,0,0, 0,1,0,0, 0,0,2,-4, 0,0,0,1};
+    Expect(ViewRayFromInverse(crossing, 0.0f, 0.0f, origin, direction),
+           "signed homogeneous weights produce a ray");
+    Expect(Near(origin[2], 0.0f) && Near(direction[2], -1.0f),
+           "opposite weights preserve Cartesian orientation");
+    const float limit[16] = {1,0,0,0, 0,1,0,0, 0,0,2,0, FLT_MAX,0,0,1};
+    Expect(ViewRayFromInverse(limit, 0.0f, 0.0f, origin, direction) &&
+           origin[0] == FLT_MAX && Near(direction[2], 1.0f),
+           "finite origin at float limit is accepted");
+    float invalid[16] = {1,0,0,0, 0,1,0,0, 0,0,2,0, FLT_MAX,0,0,0.5f};
+    origin[0] = 123.0f; direction[0] = 321.0f;
+    Expect(!ViewRayFromInverse(invalid, 0.0f, 0.0f, origin, direction) &&
+           origin[0] == 123.0f && direction[0] == 321.0f,
+           "unrepresentable origin fails before writing outputs");
+    invalid[12] = 0.0f; invalid[15] = 1.0f; invalid[10] = 1e-20f;
+    Expect(!ViewRayFromInverse(invalid, 0.0f, 0.0f, origin, direction),
+           "tiny Cartesian displacement is rejected");
+    /* The degeneracy threshold is evaluated in binary64, not with exact
+     * rational arithmetic. A rounded equality remains a rejected ray. */
+    const float nearWeights[] = {0x1.79ca12p-67f, 0x1.79ca14p-67f};
+    for (unsigned i = 0; i < sizeof(nearWeights) / sizeof(nearWeights[0]); ++i)
+        for (int sign = -1; sign <= 1; sign += 2)
+        {
+            const float edge[16] = {1,0,0,0, 0,1,0,0, 0,0,0x1.79ca10p-66f,-2.0f*sign,
+                0,0,0,nearWeights[i]*sign};
+            origin[0] = 123.0f; direction[0] = 321.0f;
+            Expect(!ViewRayFromInverse(edge, 0.0f, 0.0f, origin, direction) &&
+                   origin[0] == 123.0f && direction[0] == 321.0f,
+                   "rounded homogeneous displacement equality is rejected");
+        }
+    invalid[10] = 0x1p-60f;
+    Expect(ViewRayFromInverse(invalid, 0.0f, 0.0f, origin, direction) &&
+           Near(direction[2], 1.0f), "larger finite displacement is normalized");
+}
+
 LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
 {
     TestPerspective();
@@ -561,6 +617,8 @@ LAIUE_TEST_ENTRY(SceneMathTestEntryPoint)
     TestInvertRowPermutations();
     TestViewRay();
     TestViewRayLargeDirection();
+    TestViewRayTranslationCancellation();
+    TestViewRayHomogeneousWeights();
     TestFrustumCornerOracle();
     TestOrthographicRayOracle();
     LAIUE_TEST_SUCCESS();
