@@ -31,6 +31,25 @@ typedef struct WorldAllocator
 
 #define CHUNK_SIZE      64
 #define CHUNK_SIZE_LOG2 6
+#if CHUNK_SIZE != (1 << CHUNK_SIZE_LOG2)
+#error "Chunk size must match its power-of-two index layout"
+#endif
+
+// Split into a floor quotient and a nonnegative offset, including exact boundaries.
+static inline uint32_t WorldLocalFromBlock(int64_t block)
+{
+    return (uint32_t)block & (CHUNK_SIZE - 1U);
+}
+
+static inline int64_t WorldChunkFromBlock(int64_t block)
+{
+#if (-1 >> 1) == -1
+    return block >> CHUNK_SIZE_LOG2;
+#else
+    // C17 also permits a logical right shift. Divide an exact multiple instead.
+    return (block - WorldLocalFromBlock(block)) / CHUNK_SIZE;
+#endif
+}
 
 static inline uint32_t WorldHashChunkCoordinate(int64_t x, int64_t y, int64_t z)
 {
@@ -124,6 +143,8 @@ LAIUE_WORLD_API bool WorldTrySetBlockExplicit(
 LAIUE_WORLD_API bool WorldGetBlockState(
     World* world, int64_t x, int64_t y, int64_t z, BlockType* outBlock,
     bool* outExplicit);
+// Inclusive bounds and callback coordinates use the current local origin.
+// Overrides outside the representable range remain stored for future rebases.
 LAIUE_WORLD_API bool WorldEnumerateOverrides(
     World* world, int64_t minimumX, int64_t minimumY, int64_t minimumZ,
     int64_t maximumX, int64_t maximumY, int64_t maximumZ,

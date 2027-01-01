@@ -82,13 +82,9 @@ struct World
     bool* occupied;
     uint32_t count;
     uint32_t capacity;
-    /* Ненулевое значение означает, что в таблице есть хоть один чанк, а
-     * значит возможна правка. Читается без блокировки в WorldGetBlock:
-     * пока ноль, ни один чанк ещё не опубликован, и запрос можно сразу
-     * отдать провайдеру. Поле только растёт, поэтому гонка с
-     * WorldTrySetBlock безопасна: запись идёт под исключительным захватом
-     * с release, а чтение — с acquire, и увиденный ноль гарантирует, что
-     * правок ещё нет. */
+    /* Ноль разрешает чтение базового слоя без tableLock. Счётчик
+     * отражает только завершённые изменения, включая удаление последней
+     * правки. Промежуточный ноль внутри пакета публиковать нельзя. */
     volatile uint32_t editedChunkCount;
     uint64_t revision;
 
@@ -144,24 +140,9 @@ static void WorldFreeMemory(const WorldAllocator *allocator, void *memory)
         PlatformFree(memory);
 }
 
-static int64_t ChunkFromBlock(int64_t block)
+static uint32_t PackLocalIndex(uint32_t x, uint32_t y, uint32_t z)
 {
-    int64_t quotient = block / CHUNK_SIZE;
-    if (block % CHUNK_SIZE < 0)
-    {
-        --quotient;
-    }
-    return quotient;
-}
-static uint16_t LocalFromBlock(int64_t block, int64_t chunkCoordinate)
-{
-    return (uint16_t)(block - chunkCoordinate * CHUNK_SIZE);
-}
-
-static uint32_t PackLocalIndex(uint16_t x, uint16_t y, uint16_t z)
-{
-    return (uint32_t)x * CHUNK_SIZE * CHUNK_SIZE
-        + (uint32_t)y * CHUNK_SIZE + (uint32_t)z;
+    return x * CHUNK_SIZE * CHUNK_SIZE + y * CHUNK_SIZE + z;
 }
 
 static DeltaEntry PackDelta(uint32_t localIndex, BlockType block)
@@ -472,7 +453,6 @@ static void WorldEraseChunkAt(World* world, uint32_t index)
     /* Копии ключей в освобождённых слотах — не отдельные ссылки на frame
      * (referenceCount не увеличивался при сдвиге), поэтому их не трогаем. */
     --world->count;
-    WorldPublishEditedChunkCount(world);
 }
 
 static uint32_t ChunkDeltaLowerBound(
@@ -831,13 +811,10 @@ static WORLD_READ_INLINE bool WorldGetBlockStateImpl(World* world, int64_t x,
         *outBlock = WorldBaseBlock(world, x, y, z);
         return true;
     }
-    LocalChunkCoordinate coordinate = {
-        ChunkFromBlock(x), ChunkFromBlock(y), ChunkFromBlock(z)
-    };
-    uint32_t localIndex = PackLocalIndex(
-        LocalFromBlock(x, coordinate.x),
-        LocalFromBlock(y, coordinate.y),
-        LocalFromBlock(z, coordinate.z));
+    LocalChunkCoordinate coordinate = {WorldChunkFromBlock(x), WorldChunkFromBlock(y),
+                                       WorldChunkFromBlock(z)};
+    uint32_t localIndex =
+        PackLocalIndex(WorldLocalFromBlock(x), WorldLocalFromBlock(y), WorldLocalFromBlock(z));
 
     PlatformRwLockAcquireShared(&world->tableLock);
     Chunk** entry = WorldFindEntry(world, coordinate);
@@ -858,14 +835,6 @@ bool WorldGetBlockState(World* world, int64_t x, int64_t y, int64_t z,
 
 BlockType WorldGetBlock(World* world, int64_t x, int64_t y, int64_t z)
 {
-    /* Мир без правок отдаётся провайдеру прямо здесь: это первый и самый
-     * частый путь WorldGetBlockState, но без вызова. У миров с правками
-     * остаётся общий медленный путь через статическую реализацию. */
-    if (world != NULL
-        && PlatformAtomicLoadU32Acquire(&world->editedChunkCount) == 0U)
-    {
-        return WorldBaseBlock(world, x, y, z);
-    }
     BlockType block = BLOCK_AIR;
     bool explicitEdit = false;
     (void)WorldGetBlockStateImpl(world, x, y, z, &block, &explicitEdit);
@@ -876,6 +845,8 @@ BlockType WorldGetBlock(World* world, int64_t x, int64_t y, int64_t z)
  * удаления. Это отдельные функции, а не общий вид с ChunkGetDelta: те
  * обслуживают путь чтения WorldGetBlockState и остаются без изменений.
  * Определения стоят в конце файла, чтобы не сдвигать горячий код чтения. */
+static bool ChunkReadDeltaAt(const Chunk *chunk, uint32_t localIndex, uint32_t position,
+                             BlockType *outBlock);
 static bool ChunkFindDelta(
     const Chunk* chunk, uint32_t localIndex, uint32_t* outPosition,
     BlockType* outBlock);
@@ -890,13 +861,10 @@ static bool WorldTrySetBlockInternal(World* world,
     {
         return false;
     }
-    LocalChunkCoordinate coordinate = {
-        ChunkFromBlock(x), ChunkFromBlock(y), ChunkFromBlock(z)
-    };
-    uint32_t localIndex = PackLocalIndex(
-        LocalFromBlock(x, coordinate.x),
-        LocalFromBlock(y, coordinate.y),
-        LocalFromBlock(z, coordinate.z));
+    LocalChunkCoordinate coordinate = {WorldChunkFromBlock(x), WorldChunkFromBlock(y),
+                                       WorldChunkFromBlock(z)};
+    uint32_t localIndex =
+        PackLocalIndex(WorldLocalFromBlock(x), WorldLocalFromBlock(y), WorldLocalFromBlock(z));
     BlockType base = WorldBaseBlock(world, x, y, z);
 
     PlatformRwLockAcquireExclusive(&world->tableLock);
@@ -939,6 +907,7 @@ static bool WorldTrySetBlockInternal(World* world,
             if ((*entry)->deltaCount == 0U)
             {
                 WorldEraseChunkAt(world, (uint32_t)(entry - world->chunks));
+                WorldPublishEditedChunkCount(world);
             }
         }
     }
@@ -973,17 +942,27 @@ bool WorldTrySetBlockExplicit(World* world,
     return WorldTrySetBlockInternal(world, x, y, z, block, true);
 }
 
-static bool WorldChunkLocalToBlock(int64_t chunk, uint32_t local, int64_t *outBlock)
+// Chunks keep the origin they were written against. Subtract origins in
+// chunk units before converting to blocks, so a large shift can still cancel
+// a local offset. Both local chunk indices fit in 58 signed bits.
+static bool WorldProjectChunk(const World *world, const GlobalChunkCoordinate *key,
+                              LocalChunkCoordinate *out)
 {
-    if (outBlock == NULL || local >= CHUNK_SIZE ||
-        chunk > INT64_MAX / CHUNK_SIZE || chunk < INT64_MIN / CHUNK_SIZE)
-        return false;
-    int64_t block = chunk * CHUNK_SIZE;
-    if (local != 0u && block > INT64_MAX - (int64_t)local)
-        return false;
-    if (local != 0u && block < INT64_MIN + (int64_t)local)
-        return false;
-    *outBlock = block + (int64_t)local;
+    const int64_t local[] = {key->local.x, key->local.y, key->local.z};
+    int64_t projected[3];
+    for (uint32_t axis = 0; axis < 3U; ++axis)
+    {
+        int64_t difference;
+        if (!world->numeric->trySubtractToInt64(&key->frame->chunkOrigin[axis],
+                                                &world->chunkOrigin[axis], &difference) ||
+            difference < INT64_MIN / CHUNK_SIZE - local[axis] ||
+            difference > INT64_MAX / CHUNK_SIZE - local[axis])
+        {
+            return false;
+        }
+        projected[axis] = local[axis] + difference;
+    }
+    *out = (LocalChunkCoordinate){projected[0], projected[1], projected[2]};
     return true;
 }
 
@@ -1001,20 +980,36 @@ bool WorldEnumerateOverrides(World* world,
         if (!world->occupied[chunkIndex])
             continue;
         const GlobalChunkCoordinate *key = &world->keys[chunkIndex];
+        LocalChunkCoordinate coordinate = key->local;
+        if (key->frame != world->editFrame)
+        {
+            const LaiueNumericServiceV1 *numeric = world->numeric;
+            if (numeric == NULL ||
+                numeric->structSize < offsetof(LaiueNumericServiceV1, trySubtractToInt64) +
+                                          sizeof(numeric->trySubtractToInt64) ||
+                numeric->trySubtractToInt64 == NULL)
+            {
+                PlatformRwLockReleaseShared(&world->tableLock);
+                return false;
+            }
+            if (!WorldProjectChunk(world, key, &coordinate))
+                continue;
+        }
+        const int64_t x0 = coordinate.x * CHUNK_SIZE;
+        const int64_t y0 = coordinate.y * CHUNK_SIZE;
+        const int64_t z0 = coordinate.z * CHUNK_SIZE;
         const Chunk *chunk = world->chunks[chunkIndex];
+        // One delta costs only one bounds check. Skip whole chunks for longer lists.
+        if (chunk->deltaCount > 1U &&
+            (x0 > maximumX || x0 + (CHUNK_SIZE - 1) < minimumX || y0 > maximumY ||
+             y0 + (CHUNK_SIZE - 1) < minimumY || z0 > maximumZ || z0 + (CHUNK_SIZE - 1) < minimumZ))
+            continue;
         for (uint32_t deltaIndex = 0u; deltaIndex < chunk->deltaCount; ++deltaIndex)
         {
             const uint32_t localIndex = DeltaLocalIndex(chunk->deltas[deltaIndex]);
-            int64_t x = 0;
-            int64_t y = 0;
-            int64_t z = 0;
-            if (!WorldChunkLocalToBlock(key->local.x,
-                                        localIndex / (CHUNK_SIZE * CHUNK_SIZE), &x) ||
-                !WorldChunkLocalToBlock(key->local.y,
-                                        (localIndex / CHUNK_SIZE) % CHUNK_SIZE, &y) ||
-                !WorldChunkLocalToBlock(key->local.z,
-                                        localIndex % CHUNK_SIZE, &z))
-                continue;
+            int64_t x = x0 + localIndex / (CHUNK_SIZE * CHUNK_SIZE);
+            int64_t y = y0 + (localIndex / CHUNK_SIZE) % CHUNK_SIZE;
+            int64_t z = z0 + localIndex % CHUNK_SIZE;
             if (x < minimumX || x > maximumX || y < minimumY || y > maximumY ||
                 z < minimumZ || z > maximumZ)
                 continue;
@@ -1035,30 +1030,30 @@ void WorldSetBlock(World* world,
     (void)WorldTrySetBlock(world, x, y, z, block);
 }
 
+typedef struct WorldBatchEdit
+{
+    struct WorldBatchEdit *next;
+    DeltaEntry delta;
+    uint32_t position;
+    bool found;
+    bool remove;
+} WorldBatchEdit;
+
 typedef struct WorldBatchChunk
 {
-    LocalChunkCoordinate coordinate;
     Chunk* existing;
-    WorldAllocator allocator;
+    WorldBatchEdit *edits;
     DeltaEntry* stagedDeltas;
-    uint32_t stagedCount;
-    uint32_t stagedCapacity;
-    uint32_t changedCount;
     GlobalChunkCoordinate newKey;
     Chunk* newChunk;
-    bool newKeyReady;
+    uint32_t stagedCount;
+    bool rebuild;
+    bool unordered;
 } WorldBatchChunk;
 
-/* Слот открытой таблицы пакета. value == 0 — слот пуст, иначе хранит
- * значение 1..(число записей). Ключ — тройка int64: для таблицы дублей это
- * координата блока, для таблицы чанков — координата чанка. */
-typedef struct WorldBatchProbe
-{
-    int64_t x;
-    int64_t y;
-    int64_t z;
-    uint32_t value;
-} WorldBatchProbe;
+// В таблице достаточно индекса + 1. Координаты уже есть в мутациях
+// и в ключах чанков. Ноль оставляем для пустого слота.
+_Static_assert(WORLD_MAX_ATOMIC_BLOCK_MUTATIONS <= UINT16_MAX, "batch index overflow");
 
 static uint64_t WorldBatchHash3(int64_t x, int64_t y, int64_t z)
 {
@@ -1071,33 +1066,42 @@ static uint64_t WorldBatchHash3(int64_t x, int64_t y, int64_t z)
     return hash;
 }
 
-/* Ищет точный ключ; при первом вхождении вставляет его со значением value и
- * возвращает false. Нагрузка не выше половины, поэтому пустой слот всегда
- * найдётся и цикл завершается. */
-static bool WorldBatchProbeFindOrInsert(
-    WorldBatchProbe* table, uint32_t mask, uint64_t hash,
-    int64_t x, int64_t y, int64_t z, uint32_t value, uint32_t* outValue)
+static bool WorldBatchSameBlock(const int64_t *block, const int64_t *other)
 {
-    uint32_t slot = (uint32_t)hash & mask;
-    for (;;)
+    return block[0] == other[0] && block[1] == other[1] && block[2] == other[2];
+}
+
+static bool WorldBatchHasDuplicate(const WorldBlockMutation *mutations, uint32_t count,
+                                   uint16_t *probes, uint32_t mask)
+{
+    for (uint32_t index = 0; index < count; ++index)
     {
-        WorldBatchProbe* entry = &table[slot];
-        if (entry->value == 0U)
+        const int64_t *block = mutations[index].block;
+        if (probes == NULL)
         {
-            entry->x = x;
-            entry->y = y;
-            entry->z = z;
-            entry->value = value;
-            *outValue = 0U;
-            return false;
+            for (uint32_t previous = 0; previous < index; ++previous)
+            {
+                const int64_t *other = mutations[previous].block;
+                if (WorldBatchSameBlock(block, other))
+                {
+                    return true;
+                }
+            }
+            continue;
         }
-        if (entry->x == x && entry->y == y && entry->z == z)
+        uint32_t slot = (uint32_t)WorldBatchHash3(block[0], block[1], block[2]) & mask;
+        while (probes[slot] != 0U)
         {
-            *outValue = entry->value;
-            return true;
+            const int64_t *other = mutations[probes[slot] - 1U].block;
+            if (WorldBatchSameBlock(block, other))
+            {
+                return true;
+            }
+            slot = (slot + 1U) & mask;
         }
-        slot = (slot + 1U) & mask;
+        probes[slot] = (uint16_t)(index + 1U);
     }
+    return false;
 }
 
 /* Порог, с которого пакет обслуживается хеш-таблицами. Ниже него прежний
@@ -1111,25 +1115,100 @@ static bool LocalChunkCoordinateEqual(
     return left.x == right.x && left.y == right.y && left.z == right.z;
 }
 
-static void WorldBatchCleanup(World* world, WorldBatchChunk* chunks, uint32_t count)
+static uint32_t ChunkDeltaAdvance(const Chunk *chunk, uint32_t cursor, uint32_t target);
+
+// Порядок убывания, как у списка после добавления правок слева направо.
+// Сортируем только перемешанные правки со сдвигами. Глубина не больше
+// log2(WORLD_MAX_ATOMIC_BLOCK_MUTATIONS), временный буфер не нужен.
+static WorldBatchEdit *WorldBatchSort(WorldBatchEdit *list)
 {
-    if (world == NULL || chunks == NULL)
+    if (list == NULL || list->next == NULL)
     {
-        return;
+        return list;
     }
-    for (uint32_t index = 0; index < count; ++index)
+    WorldBatchEdit *mid = list;
+    for (WorldBatchEdit *fast = list->next; fast != NULL && fast->next != NULL;
+         fast = fast->next->next)
     {
-        if (chunks[index].newChunk != NULL)
-        {
-            WorldFreeMemory(&world->allocator, chunks[index].newChunk);
-        }
-        if (chunks[index].newKeyReady)
-        {
-            GlobalChunkCoordinateDestroy(&chunks[index].newKey);
-        }
-        WorldFreeMemory(&world->allocator, chunks[index].stagedDeltas);
+        mid = mid->next;
     }
-    WorldFreeMemory(&world->allocator, chunks);
+    WorldBatchEdit *second = mid->next;
+    mid->next = NULL;
+    WorldBatchEdit *left = WorldBatchSort(list);
+    WorldBatchEdit *right = WorldBatchSort(second);
+    WorldBatchEdit *head = NULL;
+    WorldBatchEdit **tail = &head;
+    while (left != NULL && right != NULL)
+    {
+        WorldBatchEdit **next =
+            DeltaLocalIndex(left->delta) > DeltaLocalIndex(right->delta) ? &left : &right;
+        WorldBatchEdit *picked = *next;
+        *next = picked->next;
+        *tail = picked;
+        tail = &picked->next;
+    }
+    *tail = left != NULL ? left : right;
+    return head;
+}
+
+// Дубликаты исключены. Все позиции отсчитаны от исходного массива.
+// Собираем результат с конца, копируя каждый нетронутый диапазон один раз.
+static bool WorldBatchStage(World *world, WorldBatchChunk *batch)
+{
+    if (batch->unordered)
+    {
+        batch->edits = WorldBatchSort(batch->edits);
+    }
+    const Chunk *source = batch->existing;
+    const WorldBatchEdit *edit = batch->edits;
+    uint32_t end = source == NULL ? 0U : source->deltaCount;
+    while (edit != NULL && edit->remove && edit->position + 1U == end)
+    {
+        end = edit->position;
+        edit = edit->next;
+    }
+    // Для удаления хвоста достаточно опубликовать новую длину. Если
+    // останется меньше половины буфера, всё же соберём компактную копию.
+    if (edit == NULL && source != NULL && source->deltaCapacity <= end * 2U)
+    {
+        return true;
+    }
+    DeltaEntry *output =
+        WorldAllocateMemory(&world->allocator, (size_t)batch->stagedCount * sizeof(*output), false);
+    if (output == NULL)
+    {
+        return false;
+    }
+    uint32_t dest = batch->stagedCount;
+    if (source == NULL)
+    {
+        for (; edit != NULL; edit = edit->next)
+        {
+            output[--dest] = edit->delta;
+        }
+        batch->stagedDeltas = output;
+        return true;
+    }
+    for (; edit != NULL; edit = edit->next)
+    {
+        uint32_t after = edit->position + (edit->found ? 1U : 0U);
+        if (end > after)
+        {
+            dest -= end - after;
+            memcpy(output + dest, source->deltas + after, (size_t)(end - after) * sizeof(*output));
+        }
+        if (!edit->remove)
+        {
+            output[--dest] = edit->delta;
+        }
+        end = edit->position;
+    }
+    if (end != 0U)
+    {
+        memcpy(output, source->deltas, (size_t)end * sizeof(*output));
+    }
+    batch->stagedDeltas = output;
+    return true;
 }
 
 bool WorldApplyBlockBatch(World* world,
@@ -1145,85 +1224,42 @@ bool WorldApplyBlockBatch(World* world,
         return true;
     }
 
-    /* Мелкий пакет выгоднее обслужить прежним линейным поиском: хеш-таблица
-     * и её очистка на восемь мутаций стоят дороже самого пакета. Хеширование
-     * включается там, где квадрат уже заметен. */
-    const bool hashed = count >= WORLD_BATCH_HASH_MIN;
     uint32_t tableCapacity = 0U;
-    uint32_t tableMask = 0U;
-    WorldBatchProbe* probes = NULL;
-    if (hashed)
+    if (count >= WORLD_BATCH_HASH_MIN)
     {
         tableCapacity = 1U;
         while (tableCapacity < count * 2U)
         {
             tableCapacity <<= 1U;
         }
-        tableMask = tableCapacity - 1U;
-        probes = PlatformAllocate(
-            (size_t)tableCapacity * sizeof(*probes), true);
-        if (probes == NULL)
-        {
-            return false;
-        }
     }
 
-    WorldBatchChunk* chunks = (WorldBatchChunk *)WorldAllocateMemory(
-        &world->allocator, (size_t)count * sizeof(*chunks), true);
+    // Одно выделение у владельца мира. Мелкие пакеты обходятся без таблицы.
+    size_t probeBytes = (size_t)tableCapacity * sizeof(uint16_t);
+    WorldBatchChunk *chunks = WorldAllocateMemory(
+        &world->allocator, (size_t)count * (sizeof(*chunks) + sizeof(WorldBatchEdit)) + probeBytes,
+        false);
     if (chunks == NULL)
     {
-        PlatformFree(probes);
         return false;
     }
-
-    /* Две мутации с одной координатой отвергают весь набор. В крупном
-     * пакете — хеш-таблицей, а не попарным сравнением: у 4096 мутаций
-     * прежний квадрат — восемь миллионов сравнений ещё до первой правки. */
-    bool duplicateFound = false;
-    if (hashed)
+    WorldBatchEdit *edits = (WorldBatchEdit *)(chunks + count);
+    uint16_t *probes = NULL;
+    uint32_t tableMask = 0U;
+    if (tableCapacity != 0U)
     {
-        for (uint32_t index = 0; index < count; ++index)
-        {
-            const WorldBlockMutation* mutation = &mutations[index];
-            uint32_t duplicate = 0U;
-            if (WorldBatchProbeFindOrInsert(probes, tableMask,
-                    WorldBatchHash3(mutation->block[0], mutation->block[1],
-                        mutation->block[2]),
-                    mutation->block[0], mutation->block[1],
-                    mutation->block[2], 1U, &duplicate))
-            {
-                duplicateFound = true;
-                break;
-            }
-        }
+        probes = (uint16_t *)(edits + count);
+        tableMask = tableCapacity - 1U;
+        memset(probes, 0, probeBytes);
     }
-    else
+    if (WorldBatchHasDuplicate(mutations, count, probes, tableMask))
     {
-        for (uint32_t index = 0; index < count && !duplicateFound; ++index)
-        {
-            for (uint32_t previous = 0; previous < index; ++previous)
-            {
-                if (mutations[index].block[0] == mutations[previous].block[0]
-                    && mutations[index].block[1] == mutations[previous].block[1]
-                    && mutations[index].block[2] == mutations[previous].block[2])
-                {
-                    duplicateFound = true;
-                    break;
-                }
-            }
-        }
-    }
-    if (duplicateFound)
-    {
-        PlatformFree(probes);
-        WorldBatchCleanup(world, chunks, 0U);
+        WorldFreeMemory(&world->allocator, chunks);
         return false;
     }
-
-    if (hashed)
+    if (probes != NULL)
     {
-        /* Duplicate checks are complete; reuse their table to group chunks. */
-        memset(probes, 0, (size_t)tableCapacity * sizeof(*probes));
+        memset(probes, 0, probeBytes);
     }
 
     uint32_t chunkCount = 0U;
@@ -1235,28 +1271,35 @@ bool WorldApplyBlockBatch(World* world,
     {
         const WorldBlockMutation* mutation = &mutations[index];
         LocalChunkCoordinate coordinate = {
-            ChunkFromBlock(mutation->block[0]),
-            ChunkFromBlock(mutation->block[1]),
-            ChunkFromBlock(mutation->block[2]),
+            WorldChunkFromBlock(mutation->block[0]),
+            WorldChunkFromBlock(mutation->block[1]),
+            WorldChunkFromBlock(mutation->block[2]),
         };
-        uint32_t groupValue = 0U;
         WorldBatchChunk* batch = NULL;
-        if (hashed)
+        if (probes != NULL)
         {
-            if (WorldBatchProbeFindOrInsert(probes, tableMask,
-                    WorldBatchHash3(coordinate.x, coordinate.y, coordinate.z),
-                    coordinate.x, coordinate.y, coordinate.z,
-                    chunkCount + 1U, &groupValue))
+            uint32_t slot =
+                (uint32_t)WorldBatchHash3(coordinate.x, coordinate.y, coordinate.z) & tableMask;
+            while (probes[slot] != 0U)
             {
-                batch = &chunks[groupValue - 1U];
+                WorldBatchChunk *candidate = &chunks[probes[slot] - 1U];
+                if (LocalChunkCoordinateEqual(candidate->newKey.local, coordinate))
+                {
+                    batch = candidate;
+                    break;
+                }
+                slot = (slot + 1U) & tableMask;
+            }
+            if (batch == NULL)
+            {
+                probes[slot] = (uint16_t)(chunkCount + 1U);
             }
         }
         else
         {
             for (uint32_t candidate = 0U; candidate < chunkCount; ++candidate)
             {
-                if (LocalChunkCoordinateEqual(
-                        chunks[candidate].coordinate, coordinate))
+                if (LocalChunkCoordinateEqual(chunks[candidate].newKey.local, coordinate))
                 {
                     batch = &chunks[candidate];
                     break;
@@ -1266,48 +1309,33 @@ bool WorldApplyBlockBatch(World* world,
         if (batch == NULL)
         {
             batch = &chunks[chunkCount++];
-            batch->coordinate = coordinate;
-            batch->allocator = world->allocator;
+            *batch = (WorldBatchChunk){.newKey.local = coordinate};
             Chunk** entry = WorldFindEntry(world, coordinate);
             batch->existing = entry == NULL ? NULL : *entry;
-            uint32_t existingCount = batch->existing == NULL
-                ? 0U : batch->existing->deltaCount;
-            batch->stagedCount = existingCount;
-            batch->stagedCapacity = existingCount;
-            if (existingCount != 0U)
-            {
-                /* Резерв точный: только под существующие дельты. Новые
-                 * добавки буфер добирает сам удвоением ёмкости, поэтому
-                 * пакету из count мутаций на count разных чанков больше не
-                 * нужен count-элементный запас в каждом чанке. */
-                batch->stagedDeltas = (DeltaEntry *)WorldAllocateMemory(
-                    &world->allocator, (size_t)existingCount * sizeof(DeltaEntry), false);
-                if (batch->stagedDeltas == NULL)
-                {
-                    succeeded = false;
-                    break;
-                }
-                memcpy(batch->stagedDeltas, batch->existing->deltas,
-                    (size_t)existingCount * sizeof(DeltaEntry));
-            }
+            batch->stagedCount = batch->existing == NULL ? 0U : batch->existing->deltaCount;
         }
 
-        uint32_t localIndex = PackLocalIndex(
-            LocalFromBlock(mutation->block[0], coordinate.x),
-            LocalFromBlock(mutation->block[1], coordinate.y),
-            LocalFromBlock(mutation->block[2], coordinate.z));
-        Chunk stagedView = {
-            .deltaCount = batch->stagedCount,
-            .deltaCapacity = batch->stagedCapacity,
-            .deltas = batch->stagedDeltas,
-            .allocator = batch->allocator,
-        };
+        uint32_t localIndex = PackLocalIndex(WorldLocalFromBlock(mutation->block[0]),
+                                             WorldLocalFromBlock(mutation->block[1]),
+                                             WorldLocalFromBlock(mutation->block[2]));
+        // Координаты уникальны, поэтому для проверки достаточно исходного
+        // чанка. Порядок обращений к провайдеру совпадает с порядком пакета.
         BlockType base = WorldBaseBlock(world,
             mutation->block[0], mutation->block[1], mutation->block[2]);
         uint32_t deltaPosition = 0U;
         BlockType current = base;
-        bool deltaFound = ChunkFindDelta(
-            &stagedView, localIndex, &deltaPosition, &current);
+        bool deltaFound = false;
+        if (batch->existing != NULL)
+        {
+            const WorldBatchEdit *prior = batch->edits;
+            // После упорядоченной правки поиск продолжается с её позиции.
+            deltaPosition =
+                prior != NULL && !batch->unordered && localIndex > DeltaLocalIndex(prior->delta)
+                    ? ChunkDeltaAdvance(batch->existing, prior->position + (prior->found ? 1U : 0U),
+                                        localIndex)
+                    : ChunkDeltaLowerBound(batch->existing, localIndex);
+            deltaFound = ChunkReadDeltaAt(batch->existing, localIndex, deltaPosition, &current);
+        }
         if (current != mutation->expected)
         {
             succeeded = false;
@@ -1317,38 +1345,40 @@ bool WorldApplyBlockBatch(World* world,
         {
             continue;
         }
-        if (mutation->replacement == base)
+        WorldBatchEdit *edit = &edits[totalChanged++];
+        edit->delta = PackDelta(localIndex, mutation->replacement);
+        edit->position = deltaPosition;
+        edit->found = deltaFound;
+        edit->remove = mutation->replacement == base;
+        edit->next = batch->edits;
+        if (edit->next != NULL && localIndex < DeltaLocalIndex(edit->next->delta))
         {
-            /* current == base здесь невозможно: тогда сработал бы continue
-             * выше. Значит дельта есть, и её позиция уже найдена. */
-            if (deltaFound)
-            {
-                ChunkRemoveDeltaAt(&stagedView, deltaPosition);
-            }
+            batch->unordered = true;
         }
-        else
+        batch->edits = edit;
+        if (!deltaFound)
         {
-            succeeded = ChunkSetDeltaAt(&stagedView, deltaPosition, deltaFound,
-                localIndex, mutation->replacement);
-            if (!succeeded)
-            {
-                break;
-            }
+            ++batch->stagedCount;
+            batch->rebuild = true;
         }
-        batch->stagedDeltas = stagedView.deltas;
-        batch->stagedCount = stagedView.deltaCount;
-        batch->stagedCapacity = stagedView.deltaCapacity;
-        ++batch->changedCount;
-        ++totalChanged;
+        else if (edit->remove)
+        {
+            --batch->stagedCount;
+            batch->rebuild = true;
+        }
     }
 
     uint32_t newChunkCount = 0U;
-    for (uint32_t index = 0; index < chunkCount; ++index)
+    for (uint32_t index = 0; index < chunkCount && succeeded; ++index)
     {
-        if (chunks[index].existing == NULL
-            && chunks[index].stagedCount != 0U)
+        WorldBatchChunk *batch = &chunks[index];
+        if (batch->rebuild && batch->stagedCount != 0U)
         {
-            ++newChunkCount;
+            succeeded = WorldBatchStage(world, batch);
+            if (batch->existing == NULL)
+            {
+                ++newChunkCount;
+            }
         }
     }
     while (succeeded
@@ -1365,24 +1395,29 @@ bool WorldApplyBlockBatch(World* world,
         }
         batch->newChunk = (Chunk *)WorldAllocateMemory(
             &world->allocator, sizeof(*batch->newChunk), true);
-        if (batch->newChunk == NULL
-            || !GlobalChunkCoordinateTryCreate(
-                &batch->newKey, world, batch->coordinate))
+        if (batch->newChunk == NULL ||
+            !GlobalChunkCoordinateTryCreate(&batch->newKey, world, batch->newKey.local))
         {
             succeeded = false;
             break;
         }
         batch->newChunk->allocator = world->allocator;
-        batch->newKeyReady = true;
     }
 
     if (succeeded)
     {
+        uint32_t previousCount = world->count;
         for (uint32_t index = 0; index < chunkCount; ++index)
         {
             WorldBatchChunk* batch = &chunks[index];
-            if (batch->changedCount == 0U)
+            if (!batch->rebuild)
             {
+                // Все проверки и выделения завершены. Простые замены не
+                // сдвигают соседей, поэтому копия массива не нужна.
+                for (const WorldBatchEdit *edit = batch->edits; edit != NULL; edit = edit->next)
+                {
+                    batch->existing->deltas[edit->position] = edit->delta;
+                }
                 continue;
             }
             if (batch->existing != NULL)
@@ -1391,7 +1426,7 @@ bool WorldApplyBlockBatch(World* world,
                 {
                     // Все правки чанка откачены: пустую запись убираем
                     // целиком, чтобы не держать ни буфер дельт, ни слот.
-                    Chunk** slot = WorldFindEntry(world, batch->coordinate);
+                    Chunk **slot = WorldFindEntry(world, batch->newKey.local);
                     if (slot != NULL)
                     {
                         WorldEraseChunkAt(world,
@@ -1399,20 +1434,18 @@ bool WorldApplyBlockBatch(World* world,
                     }
                     continue;
                 }
-                WorldFreeMemory(&world->allocator, batch->existing->deltas);
-                batch->existing->deltas = batch->stagedDeltas;
+                if (batch->stagedDeltas != NULL)
+                {
+                    WorldFreeMemory(&world->allocator, batch->existing->deltas);
+                    batch->existing->deltas = batch->stagedDeltas;
+                    batch->existing->deltaCapacity = batch->stagedCount;
+                }
                 batch->existing->deltaCount = batch->stagedCount;
-                batch->existing->deltaCapacity = batch->stagedCapacity;
-                batch->stagedDeltas = NULL;
-                continue;
-            }
-            if (batch->stagedCount == 0U)
-            {
                 continue;
             }
             batch->newChunk->deltas = batch->stagedDeltas;
             batch->newChunk->deltaCount = batch->stagedCount;
-            batch->newChunk->deltaCapacity = batch->stagedCapacity;
+            batch->newChunk->deltaCapacity = batch->stagedCount;
             uint32_t mask = world->capacity - 1U;
             uint32_t slot = (uint32_t)(batch->newKey.hash
                 ^ (batch->newKey.hash >> 32U)) & mask;
@@ -1424,17 +1457,26 @@ bool WorldApplyBlockBatch(World* world,
             world->chunks[slot] = batch->newChunk;
             world->occupied[slot] = true;
             ++world->count;
-            WorldPublishEditedChunkCount(world);
-            batch->stagedDeltas = NULL;
-            batch->newChunk = NULL;
-            batch->newKeyReady = false;
         }
-        world->revision = SaturatingAddRevision(
-            world->revision, totalChanged);
+        world->revision = SaturatingAddRevision(world->revision, totalChanged);
+        if (world->count != previousCount)
+        {
+            WorldPublishEditedChunkCount(world);
+        }
+    }
+    else
+    {
+        // Счётчик ссылок общей системы координат защищён tableLock.
+        // При успехе все подготовленные ресурсы уже принадлежат миру.
+        for (uint32_t index = 0; index < chunkCount; ++index)
+        {
+            GlobalChunkCoordinateDestroy(&chunks[index].newKey);
+            WorldFreeMemory(&world->allocator, chunks[index].newChunk);
+            WorldFreeMemory(&world->allocator, chunks[index].stagedDeltas);
+        }
     }
     PlatformRwLockReleaseExclusive(&world->tableLock);
-    PlatformFree(probes);
-    WorldBatchCleanup(world, chunks, chunkCount);
+    WorldFreeMemory(&world->allocator, chunks);
     return succeeded;
 }
 
@@ -1615,53 +1657,27 @@ typedef struct ChunkClip
 
 static uint32_t ClipLocalIndex(const uint32_t coordinate[3])
 {
-    return coordinate[0] * CHUNK_SIZE * CHUNK_SIZE + coordinate[1] * CHUNK_SIZE + coordinate[2];
+    return PackLocalIndex(coordinate[0], coordinate[1], coordinate[2]);
 }
 
-/* Наименьший локальный индекс не меньше данного, который лежит внутри куска.
- * Если такого нет, кусок кончился. Обычный перенос разряда: ось, вышедшая за
- * верхнюю границу, обнуляется до нижней, а старшая соседняя увеличивается. */
-static bool ClipNextIndex(uint32_t index, const ChunkClip* clip, uint32_t* outIndex)
+// Индекс уже между первым и последним блоками, поэтому X подходит.
+// Сначала ограничиваем срез YZ, затем строку Z. Если достигнут конец
+// среза или строки, начало следующего заведомо не дальше last.
+static uint32_t ClipNextIndex(uint32_t index, uint32_t first, uint32_t last)
 {
-    uint32_t coordinate[3] = {
-        index / (CHUNK_SIZE * CHUNK_SIZE),
-        (index / CHUNK_SIZE) % CHUNK_SIZE,
-        index % CHUNK_SIZE
-    };
-    for (uint32_t axis = 0; axis < 3U; ++axis)
-    {
-        if (coordinate[axis] < clip->low[axis])
-        {
-            coordinate[axis] = clip->low[axis];
-            for (uint32_t lower = axis + 1U; lower < 3U; ++lower)
-            {
-                coordinate[lower] = clip->low[lower];
-            }
-            *outIndex = ClipLocalIndex(coordinate);
-            return true;
-        }
-        if (coordinate[axis] > clip->high[axis])
-        {
-            uint32_t carry = axis;
-            while (carry != 0U)
-            {
-                --carry;
-                if (coordinate[carry] < clip->high[carry])
-                {
-                    ++coordinate[carry];
-                    for (uint32_t lower = carry + 1U; lower < 3U; ++lower)
-                    {
-                        coordinate[lower] = clip->low[lower];
-                    }
-                    *outIndex = ClipLocalIndex(coordinate);
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
-    *outIndex = index;
-    return true;
+    const uint32_t plane = CHUNK_SIZE * CHUNK_SIZE;
+    uint32_t yz = index % plane;
+    if (yz < first % plane)
+        return index - yz + first % plane;
+    if (yz > last % plane)
+        return index - yz + plane + first % plane;
+
+    uint32_t z = index % CHUNK_SIZE;
+    if (z < first % CHUNK_SIZE)
+        return index - z + first % CHUNK_SIZE;
+    if (z > last % CHUNK_SIZE)
+        return index - z + CHUNK_SIZE + first % CHUNK_SIZE;
+    return index;
 }
 
 /* Первая дельта не раньше cursor, чей индекс не меньше target. Скачки идут
@@ -1782,12 +1798,12 @@ WorldRegionContents WorldFillRegion(World* world,
     int64_t maxBlockX = minBlockX + ((int64_t)sizeX - 1);
     int64_t maxBlockY = minBlockY + ((int64_t)sizeY - 1);
     int64_t maxBlockZ = minBlockZ + ((int64_t)sizeZ - 1);
-    int64_t minChunkX = ChunkFromBlock(minBlockX);
-    int64_t minChunkY = ChunkFromBlock(minBlockY);
-    int64_t minChunkZ = ChunkFromBlock(minBlockZ);
-    int64_t maxChunkX = ChunkFromBlock(maxBlockX);
-    int64_t maxChunkY = ChunkFromBlock(maxBlockY);
-    int64_t maxChunkZ = ChunkFromBlock(maxBlockZ);
+    int64_t minChunkX = WorldChunkFromBlock(minBlockX);
+    int64_t minChunkY = WorldChunkFromBlock(minBlockY);
+    int64_t minChunkZ = WorldChunkFromBlock(minBlockZ);
+    int64_t maxChunkX = WorldChunkFromBlock(maxBlockX);
+    int64_t maxChunkY = WorldChunkFromBlock(maxBlockY);
+    int64_t maxChunkZ = WorldChunkFromBlock(maxBlockZ);
 
     /* Без базового слоя буфер целиком заполнен воздухом, поэтому «применена
      * хоть одна дельта» равносильно «разбор может вернуть не ALL_AIR». Если
@@ -1894,9 +1910,9 @@ WorldRegionContents WorldFillRegion(World* world,
                     }
                     else
                     {
+                        uint32_t first = ClipLocalIndex(clip.low);
                         uint32_t last = ClipLocalIndex(clip.high);
-                        uint32_t cursor =
-                            ChunkDeltaLowerBound(chunk, ClipLocalIndex(clip.low));
+                        uint32_t cursor = ChunkDeltaLowerBound(chunk, first);
                         while (cursor < chunk->deltaCount)
                         {
                             uint32_t localIndex = DeltaLocalIndex(chunk->deltas[cursor]);
@@ -1904,11 +1920,7 @@ WorldRegionContents WorldFillRegion(World* world,
                             {
                                 break;
                             }
-                            uint32_t target;
-                            if (!ClipNextIndex(localIndex, &clip, &target))
-                            {
-                                break;
-                            }
+                            uint32_t target = ClipNextIndex(localIndex, first, last);
                             if (target != localIndex)
                             {
                                 cursor = ChunkDeltaAdvance(chunk, cursor + 1U, target);
@@ -1953,8 +1965,13 @@ static bool ChunkFindDelta(
     const Chunk* chunk, uint32_t localIndex, uint32_t* outPosition,
     BlockType* outBlock)
 {
-    uint32_t position = ChunkDeltaLowerBound(chunk, localIndex);
-    *outPosition = position;
+    *outPosition = ChunkDeltaLowerBound(chunk, localIndex);
+    return ChunkReadDeltaAt(chunk, localIndex, *outPosition, outBlock);
+}
+
+static bool ChunkReadDeltaAt(const Chunk *chunk, uint32_t localIndex, uint32_t position,
+                             BlockType *outBlock)
+{
     if (position >= chunk->deltaCount
         || DeltaLocalIndex(chunk->deltas[position]) != localIndex)
     {

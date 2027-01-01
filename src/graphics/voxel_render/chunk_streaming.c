@@ -201,12 +201,6 @@ static WorldRegionContents FillMesherRegionFromWorld(void* context,
         minBlockX, minBlockY, minBlockZ, sizeX, sizeY, sizeZ, outBlocks);
 }
 
-static int64_t ChunkCoordinateFromBlock(int64_t block)
-{
-    int64_t chunk = block / CHUNK_SIZE;
-    return block % CHUNK_SIZE < 0 ? chunk - 1 : chunk;
-}
-
 enum
 {
     CHUNK_ENTRY_EMPTY = 0,
@@ -1644,12 +1638,12 @@ void ChunkStreamingSetCenter(ChunkStreaming* streaming, int64_t chunkX, int64_t 
 
 void ChunkStreamingInvalidateBlock(ChunkStreaming* streaming, int64_t blockX, int64_t blockY, int64_t blockZ)
 {
-    int64_t chunkX = ChunkCoordinateFromBlock(blockX);
-    int64_t chunkY = ChunkCoordinateFromBlock(blockY);
-    int64_t chunkZ = ChunkCoordinateFromBlock(blockZ);
-    int64_t localX = blockX - chunkX * CHUNK_SIZE;
-    int64_t localY = blockY - chunkY * CHUNK_SIZE;
-    int64_t localZ = blockZ - chunkZ * CHUNK_SIZE;
+    int64_t chunkX = WorldChunkFromBlock(blockX);
+    int64_t chunkY = WorldChunkFromBlock(blockY);
+    int64_t chunkZ = WorldChunkFromBlock(blockZ);
+    int64_t localX = WorldLocalFromBlock(blockX);
+    int64_t localY = WorldLocalFromBlock(blockY);
+    int64_t localZ = WorldLocalFromBlock(blockZ);
 
     // Блок на границе чанка входит в расширенный регион соседа —
     // соседние чанки перестраиваются тоже.
