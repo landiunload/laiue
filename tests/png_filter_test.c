@@ -20,7 +20,7 @@
 #define MAX_WIDTH 96u
 #define MAX_PIXEL_BYTES (MAX_WIDTH * IMAGE_HEIGHT * 4u)
 #define RAW_CAPACITY ((MAX_ROW_BYTES + 1u) * IMAGE_HEIGHT)
-#define FILE_CAPACITY (RAW_CAPACITY + 128u)
+#define FILE_CAPACITY (RAW_CAPACITY + 128u + 256u * 3u)
 #define SCRATCH_CAPACITY (RAW_CAPACITY + 65536u)
 #define FILTER_MODE_NONE 0u
 #define FILTER_MODE_MIXED 5u
@@ -39,9 +39,10 @@ static const PixelLayout LAYOUTS[] = {
     {4u, 16u, 2u}, {2u, 8u, 3u}, {2u, 16u, 3u}, {6u, 8u, 4u}, {6u, 16u, 4u},
 };
 
-static const uint32_t WIDTHS[] = {1u, 2u, 3u, 4u, 5u, 8u, 17u, MAX_WIDTH};
+static const uint32_t WIDTHS[] = {1u, 2u, 3u, 4u, 5u, 8u, 15u, 16u, 17u, MAX_WIDTH - 1u, MAX_WIDTH};
 
 static uint8_t g_image[IMAGE_HEIGHT][MAX_ROW_BYTES];
+static uint8_t g_palette[256][3];
 static uint8_t g_raw[RAW_CAPACITY];
 static uint8_t g_file[FILE_CAPACITY];
 static uint8_t g_pixels[MAX_PIXEL_BYTES];
@@ -153,9 +154,9 @@ static void FilterRow(uint8_t *destination, uint32_t row, uint32_t rowBytes, uin
     }
 }
 
-// Собирает файл PNG: IHDR, один IDAT с несжатым блоком и IEND.
+// Перед единственным IDAT по необходимости вставляются PLTE и tRNS.
 static uint32_t BuildFile(const PixelLayout *layout, uint32_t width, uint32_t rowBytes,
-                          uint32_t unit, uint32_t mode)
+                          uint32_t unit, uint32_t mode, uint32_t colors, bool transparent)
 {
     uint32_t rawBytes = 0u;
     for (uint32_t row = 0u; row < IMAGE_HEIGHT; ++row)
@@ -179,6 +180,30 @@ static uint32_t BuildFile(const PixelLayout *layout, uint32_t width, uint32_t ro
     header[11] = 0u;
     header[12] = 0u;
     EndChunk(&cursor, 13u);
+
+    if (colors)
+    {
+        memcpy(BeginChunk(&cursor, "PLTE", colors * 3u), g_palette, (size_t)colors * 3u);
+        EndChunk(&cursor, colors * 3u);
+    }
+    if (transparent)
+    {
+        // У серого прозрачна интенсивность 1. В палитре хвост неявно непрозрачен.
+        const uint32_t length = colors ? (colors <= 2u ? 1u : 2u) : 2u * layout->channels;
+        uint8_t *alpha = BeginChunk(&cursor, "tRNS", length);
+        if (colors)
+        {
+            alpha[0] = 81u;
+            if (length == 2u)
+                alpha[1] = 0u;
+        }
+        else
+        {
+            memset(alpha, 0, length);
+            alpha[length - 1u] = 1u;
+        }
+        EndChunk(&cursor, length);
+    }
 
     const uint32_t streamBytes = 2u + 5u + rawBytes + 4u;
     uint8_t *stream = BeginChunk(&cursor, "IDAT", streamBytes);
@@ -229,13 +254,20 @@ static void ExpectLayout(const PixelLayout *layout, uint32_t width)
     }
 
     uint32_t pixelBytes = 0u;
-    uint32_t fileBytes = BuildFile(layout, width, rowBytes, unit, FILTER_MODE_NONE);
+    uint32_t fileBytes = BuildFile(layout, width, rowBytes, unit, FILTER_MODE_NONE, 0u, false);
     Expect(DecodeFile(fileBytes, g_reference, &pixelBytes) == IMAGE_OK,
            "an unfiltered picture must decode");
 
+    if (layout->colorType == 6u && layout->bitDepth == 8u)
+    {
+        for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+            Expect(memcmp(g_reference + (size_t)y * rowBytes, g_image[y], rowBytes) == 0,
+                   "unfiltered RGBA8 bytes");
+    }
+
     for (uint32_t mode = 1u; mode < FILTER_MODES; ++mode)
     {
-        fileBytes = BuildFile(layout, width, rowBytes, unit, mode);
+        fileBytes = BuildFile(layout, width, rowBytes, unit, mode, 0u, false);
         Expect(DecodeFile(fileBytes, g_pixels, &pixelBytes) == IMAGE_OK,
                "a filtered picture must decode");
         Expect(memcmp(g_pixels, g_reference, pixelBytes) == 0,
@@ -243,11 +275,129 @@ static void ExpectLayout(const PixelLayout *layout, uint32_t width)
     }
 }
 
+// Для одной колонки Adam7 меняет только порядок строк. В проходах
+// по одному пикселю шаг назначения может быть шире всей картинки.
+static void ExpectInterlacedColumn(uint32_t fileBytes)
+{
+    static const uint32_t rows[] = {0u, 4u, 2u, 1u, 3u, 5u};
+    _Static_assert(IMAGE_HEIGHT == sizeof(rows) / sizeof(rows[0]), "Adam7 column height");
+    uint8_t *header = g_file + 8u + 8u;
+    header[12] = 1u;
+    PutU32(header + 13u, Crc32(header - 4u, 17u));
+    uint8_t column[4 * IMAGE_HEIGHT];
+    uint32_t bytes = 0u;
+    Expect(DecodeFile(fileBytes, column, &bytes) == IMAGE_OK && bytes == sizeof(column),
+           "interlaced column");
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        Expect(memcmp(column + (size_t)rows[y] * 4u, g_reference + (size_t)y * 4u, 4u) == 0,
+               "interlaced sample order");
+}
+
+// Одни и те же отсчёты упаковываются в PNG и независимо переводятся в RGBA.
+// Так эталон не зависит от того, как декодер извлекает биты и расширяет цвет.
+static void ExpectSamples(uint32_t width, uint32_t depth, uint32_t colors, bool transparent)
+{
+    const PixelLayout layout = {colors ? 3u : 0u, depth, 1u};
+    const uint32_t mask = (1u << depth) - 1u;
+    const uint32_t rowBytes = (width * depth + 7u) / 8u;
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+    {
+        memset(g_image[y], 0, rowBytes);
+        for (uint32_t x = 0u; x < width; ++x)
+        {
+            const uint32_t pixel = y * width + x;
+            const uint32_t sample = ((pixel ^ (pixel >> 3u)) * 73u) & mask;
+            const uint32_t bit = x * depth;
+            g_image[y][bit / 8u] |= (uint8_t)(sample << (8u - depth - bit % 8u));
+            uint8_t *rgba = g_reference + (size_t)pixel * 4u;
+            if (colors)
+            {
+                const uint32_t index = sample < colors ? sample : 0u;
+                memcpy(rgba, g_palette[index], 3u);
+                rgba[3] = 255u;
+                if (transparent && !index)
+                    rgba[3] = 81u;
+                if (transparent && index == 1u && colors > 2u)
+                    rgba[3] = 0u;
+            }
+            else
+            {
+                memset(rgba, (int)(sample * 255u / mask), 3u);
+                rgba[3] = transparent && sample == 1u ? 0u : 255u;
+            }
+        }
+    }
+    for (uint32_t mode = 0u; mode < FILTER_MODES; ++mode)
+    {
+        const uint32_t fileBytes =
+            BuildFile(&layout, width, rowBytes, 1u, mode, colors, transparent);
+        uint32_t bytes = 0u;
+        memset(g_pixels, 0xcc, sizeof(g_pixels));
+        Expect(DecodeFile(fileBytes, g_pixels, &bytes) == IMAGE_OK, "sample decoding");
+        Expect(bytes == width * IMAGE_HEIGHT * 4u && memcmp(g_pixels, g_reference, bytes) == 0,
+               "sample RGBA values");
+        Expect(bytes == sizeof(g_pixels) || g_pixels[bytes] == 0xccu, "last pixel boundary");
+        if (width == 1u && mode == FILTER_MODE_NONE)
+            ExpectInterlacedColumn(fileBytes);
+    }
+}
+
+static void ExpectRgbKey(void)
+{
+    const PixelLayout layout = {2u, 8u, 3u};
+    static const uint8_t input[] = {0, 0, 1, 0, 1, 1, 0, 0, 1};
+    static const uint8_t expected[] = {0, 0, 1, 0, 0, 1, 1, 255, 0, 0, 1, 0};
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        memcpy(g_image[y], input, sizeof(input));
+    const uint32_t size = BuildFile(&layout, 3u, 9u, 3u, FILTER_MODE_MIXED, 0u, true);
+    uint32_t bytes = 0u;
+    Expect(DecodeFile(size, g_pixels, &bytes) == IMAGE_OK, "RGB8 transparency");
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        Expect(memcmp(g_pixels + y * sizeof(expected), expected, sizeof(expected)) == 0,
+               "RGB8 key at both ends of a row");
+}
+
+// Оба пикселя дают чёрный RGB8. Ключ прозрачности отличается лишь младшим битом.
+static void ExpectTransparency16(uint32_t channels)
+{
+    const PixelLayout layout = {channels == 1u ? 0u : 2u, 16u, channels};
+    const uint32_t unit = channels * 2u;
+    memset(g_image, 0, sizeof(g_image));
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        g_image[y][unit - 1u] = 1u;
+    const uint32_t size = BuildFile(&layout, 2u, unit * 2u, unit, FILTER_MODE_MIXED, 0u, true);
+    uint32_t bytes = 0u;
+    Expect(DecodeFile(size, g_pixels, &bytes) == IMAGE_OK, "16-bit transparency");
+    static const uint8_t expected[8] = {0, 0, 0, 0, 0, 0, 0, 255};
+    for (uint32_t y = 0u; y < IMAGE_HEIGHT; ++y)
+        Expect(memcmp(g_pixels + (size_t)y * 8u, expected, 8u) == 0,
+               "16-bit key before conversion");
+}
+
+static void ExpectChunkCrc(void)
+{
+    const PixelLayout layout = {3u, 8u, 1u};
+    const uint32_t bytes = BuildFile(&layout, 1u, 1u, 1u, FILTER_MODE_NONE, 256u, false);
+    const uint32_t checksums[] = {8u + 8u + 13u, 8u + 25u + 8u + 256u * 3u};
+    ImageInfo info;
+    Expect(ImageInspect(g_file, bytes, &info) == IMAGE_OK, "valid chunk checksums");
+    for (uint32_t i = 0u; i < 2u; ++i)
+    {
+        g_file[checksums[i]] ^= 1u;
+        ImageInfo ignored;
+        Expect(ImageInspect(g_file, bytes, &ignored) == IMAGE_CORRUPT, "bad IHDR or PLTE checksum");
+        Expect(ImageDecode(g_file, bytes, &info, g_pixels, info.pixelBytes, g_scratch,
+                           info.scratchBytes) == IMAGE_CORRUPT,
+               "bad checksum after inspection");
+        g_file[checksums[i]] ^= 1u;
+    }
+}
+
 static void ExpectInvalidFilter(void)
 {
     const PixelLayout layout = {6u, 8u, 4u};
     memset(g_image, 0, sizeof(g_image));
-    uint32_t fileBytes = BuildFile(&layout, 3u, 12u, 4u, FILTER_MODE_NONE);
+    uint32_t fileBytes = BuildFile(&layout, 3u, 12u, 4u, FILTER_MODE_NONE, 0u, false);
 
     // Строка 0 начинается сразу за заголовками: подпись, IHDR, длина и тег
     // IDAT, два байта zlib и пять байт несжатого блока.
@@ -270,6 +420,30 @@ LAIUE_TEST_ENTRY(PngFilterTestEntryPoint)
             ExpectLayout(&LAYOUTS[layout], WIDTHS[width]);
         }
     }
+    for (uint32_t i = 0u; i < 256u; ++i)
+    {
+        g_palette[i][0] = (uint8_t)(i + 19u);
+        g_palette[i][1] = (uint8_t)(255u - i);
+        g_palette[i][2] = (uint8_t)(i * 43u);
+    }
+    for (uint32_t i = 0u; i < widths; ++i)
+    {
+        for (uint32_t depth = 1u; depth <= 8u; depth *= 2u)
+        {
+            const uint32_t colors = 1u << depth;
+            const uint32_t shortPalette = colors > 4u ? 5u : colors - 1u;
+            ExpectSamples(WIDTHS[i], depth, colors, false);
+            ExpectSamples(WIDTHS[i], depth, colors, true);
+            ExpectSamples(WIDTHS[i], depth, shortPalette, false);
+            ExpectSamples(WIDTHS[i], depth, shortPalette, true);
+            ExpectSamples(WIDTHS[i], depth, 0u, false);
+            ExpectSamples(WIDTHS[i], depth, 0u, true);
+        }
+    }
+    ExpectRgbKey();
+    ExpectTransparency16(1u);
+    ExpectTransparency16(3u);
+    ExpectChunkCrc();
     ExpectInvalidFilter();
 
     LaiueTestRuntimeWrite("png filter test passed\n");

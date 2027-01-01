@@ -1,4 +1,4 @@
-// Ручной A/B-стенд декодера PNG (inflate + разфильтровка + расширение).
+// Ручной A/B-стенд декодера PNG (inflate + снятие фильтров + расширение).
 //
 // В ALL и CTest не входит: его запускают осознанно через
 // LAIUE_BUILD_BENCHMARKS=ON. Читает детерминированные фикстуры из каталога
@@ -32,6 +32,7 @@ static const char *const FIXTURES[] = {
     "fixed_rgb_512",
 };
 #define FIXTURE_COUNT (sizeof(FIXTURES) / sizeof(FIXTURES[0]))
+_Static_assert(FIXTURE_COUNT < 32u, "fixture mask must fit");
 
 static void WriteText(const char *text)
 {
@@ -69,27 +70,37 @@ static void WriteHex(uint64_t value)
     WriteText(buffer);
 }
 
-static bool NameMatches(const char *name, const char *filter, uint32_t filterLength)
+static uint32_t SelectedFixtures(const char *filter, uint32_t length)
 {
-    if (filterLength == 0u) return true;
-    for (uint32_t start = 0; start < filterLength; ++start)
+    if (!length)
+        return (1u << FIXTURE_COUNT) - 1u;
+    if (filter[length - 1u] == ',')
+        return 0u;
+    uint32_t selected = 0u;
+    uint32_t start = 0u;
+    while (start < length)
     {
         uint32_t end = start;
-        while (end < filterLength && filter[end] != ',') ++end;
-        uint32_t length = end - start;
-        bool same = true;
-        for (uint32_t index = 0; index < length; ++index)
+        while (end < length && filter[end] != ',')
+            ++end;
+        if (end == start)
+            return 0u;
+        uint32_t index = 0u;
+        for (; index < FIXTURE_COUNT; ++index)
         {
-            if (name[index] == '\0' || name[index] != filter[start + index])
-            {
-                same = false;
+            const char *name = FIXTURES[index];
+            uint32_t i = 0u;
+            while (i < end - start && name[i] && name[i] == filter[start + i])
+                ++i;
+            if (i == end - start && !name[i])
                 break;
-            }
         }
-        if (same && name[length] == '\0') return true;
-        start = end;
+        if (index == FIXTURE_COUNT)
+            return 0u;
+        selected |= 1u << index;
+        start = end + 1u;
     }
-    return false;
+    return selected;
 }
 
 static bool ReadFixture(const char *directory, uint32_t directoryLength, const char *name,
@@ -119,7 +130,8 @@ static bool ReadFixture(const char *directory, uint32_t directoryLength, const c
 
     uint8_t *bytes = NULL;
     uint64_t size = 0u;
-    if (!PlatformReadEntireFile(wide, 64u * 1024u * 1024u, &bytes, &size)) return false;
+    if (!PlatformReadEntireFile(wide, UINT64_C(64) * 1024u * 1024u, &bytes, &size))
+        return false;
     if (size > 0xFFFFFFFFull)
     {
         PlatformFree(bytes);
@@ -140,7 +152,7 @@ static uint64_t HashBytes(uint64_t hash, const uint8_t *bytes, uint32_t size)
     return hash;
 }
 
-static void RunFixture(const char *directory, uint32_t directoryLength, const char *name,
+static bool RunFixture(const char *directory, uint32_t directoryLength, const char *name,
                        uint32_t reps)
 {
     uint8_t *file = NULL;
@@ -150,7 +162,7 @@ static void RunFixture(const char *directory, uint32_t directoryLength, const ch
         WriteText("BENCH ");
         WriteText(name);
         WriteText(" MISSING\n");
-        return;
+        return false;
     }
 
     ImageInfo info = {0};
@@ -161,7 +173,7 @@ static void RunFixture(const char *directory, uint32_t directoryLength, const ch
         WriteText(name);
         WriteText(" INSPECT_FAIL\n");
         PlatformFree(file);
-        return;
+        return false;
     }
 
     uint8_t *pixels = (uint8_t *)PlatformAllocate(info.pixelBytes, false);
@@ -174,7 +186,7 @@ static void RunFixture(const char *directory, uint32_t directoryLength, const ch
         PlatformFree(scratch);
         PlatformFree(pixels);
         PlatformFree(file);
-        return;
+        return false;
     }
 
     // Прогрев: страницы и таблицы уже горячие к первому измеренному прогону.
@@ -189,7 +201,7 @@ static void RunFixture(const char *directory, uint32_t directoryLength, const ch
             PlatformFree(scratch);
             PlatformFree(pixels);
             PlatformFree(file);
-            return;
+            return false;
         }
     }
 
@@ -210,7 +222,7 @@ static void RunFixture(const char *directory, uint32_t directoryLength, const ch
             PlatformFree(scratch);
             PlatformFree(pixels);
             PlatformFree(file);
-            return;
+            return false;
         }
         uint64_t ns = (uint64_t)((finished - started) * 1000000000.0);
         if (ns < minNs) minNs = ns;
@@ -234,6 +246,7 @@ static void RunFixture(const char *directory, uint32_t directoryLength, const ch
     PlatformFree(scratch);
     PlatformFree(pixels);
     PlatformFree(file);
+    return true;
 }
 
 LAIUE_TEST_ENTRY(PngDecodeBenchmarkEntryPoint)
@@ -250,10 +263,20 @@ LAIUE_TEST_ENTRY(PngDecodeBenchmarkEntryPoint)
         uint32_t parsed = 0u;
         for (uint32_t index = 0; index < repsLength; ++index)
         {
-            if (repsText[index] < '0' || repsText[index] > '9') break;
-            parsed = parsed * 10u + (uint32_t)(repsText[index] - '0');
+            const uint32_t digit = (uint32_t)(repsText[index] - '0');
+            if (digit > 9u || parsed > (UINT32_MAX - digit) / 10u)
+            {
+                WriteText("BENCH ERROR invalid LAIUE_PNG_BENCH_REPS\n");
+                LaiueTestRuntimeExit(1);
+            }
+            parsed = parsed * 10u + digit;
         }
-        if (parsed != 0u) reps = parsed;
+        if (!parsed)
+        {
+            WriteText("BENCH ERROR zero LAIUE_PNG_BENCH_REPS\n");
+            LaiueTestRuntimeExit(1);
+        }
+        reps = parsed;
     }
 
     char filter[256];
@@ -263,13 +286,23 @@ LAIUE_TEST_ENTRY(PngDecodeBenchmarkEntryPoint)
     if (directoryLength == 0u)
     {
         WriteText("BENCH ERROR no LAIUE_PNG_BENCH_DIR\n");
-        LAIUE_TEST_SUCCESS();
+        LaiueTestRuntimeExit(1);
     }
 
+    const uint32_t selected = SelectedFixtures(filter, filterLength);
+    if (!selected)
+    {
+        WriteText("BENCH ERROR invalid LAIUE_PNG_BENCH_ONLY\n");
+        LaiueTestRuntimeExit(1);
+    }
+    bool ok = true;
     for (uint32_t index = 0; index < FIXTURE_COUNT; ++index)
     {
-        if (!NameMatches(FIXTURES[index], filter, filterLength)) continue;
-        RunFixture(directory, directoryLength, FIXTURES[index], reps);
+        if ((selected & (1u << index)) &&
+            !RunFixture(directory, directoryLength, FIXTURES[index], reps))
+            ok = false;
     }
+    if (!ok)
+        LaiueTestRuntimeExit(1);
     LAIUE_TEST_SUCCESS();
 }
