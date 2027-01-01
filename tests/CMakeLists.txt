@@ -278,7 +278,17 @@ if(TARGET laiue_journal)
         LIBRARIES laiue::journal laiue::platform_support TEST laiue.journal.roundtrip TIMEOUT 90)
     laiue_add_harness(laiue_journal_process_test JournalProcessEntryPoint journal_process.c
         LIBRARIES laiue::journal laiue::platform_support TEST laiue.journal.process TIMEOUT 45)
-    laiue_add_harness(laiue_journal_fault_test JournalFaultTestEntryPoint journal_fault_test.c
+    # Redirect I/O only in the test copy of the journal.
+    configure_file("${laiue_src}/journal/journal.c"
+        "${CMAKE_CURRENT_BINARY_DIR}/journal_fault_subject.c" COPYONLY)
+    add_library(laiue_journal_fault_subject OBJECT
+        "${CMAKE_CURRENT_BINARY_DIR}/journal_fault_subject.c")
+    target_link_libraries(laiue_journal_fault_subject PRIVATE laiue_common)
+    target_compile_definitions(laiue_journal_fault_subject PRIVATE LAIUE_STATIC=1
+        PlatformJournalRead=JournalTestRead PlatformJournalAppend=JournalTestAppend
+        PlatformJournalSync=JournalTestSync PlatformAllocate=JournalTestAllocate)
+    laiue_add_harness(laiue_journal_fault_test JournalFaultTestEntryPoint
+        journal_fault_test.c $<TARGET_OBJECTS:laiue_journal_fault_subject>
         STATIC LIBRARIES laiue::platform_support TEST laiue.journal.recovery TIMEOUT 30)
 endif()
 

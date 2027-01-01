@@ -145,6 +145,13 @@ uint32_t PlatformJournalOpen(PlatformJournalFile *file, const char *path, bool c
     return PLATFORM_JOURNAL_OK;
 }
 
+bool PlatformJournalRead(PlatformJournalFile *file, uint64_t offset, void *data, uint32_t bytes)
+{
+    uint32_t count = 0u;
+    return file != NULL && PlatformFileReadAt(&file->stream, offset, data, bytes, &count) &&
+           count == bytes;
+}
+
 bool PlatformJournalAppend(PlatformJournalFile *file, const void *data, uint32_t bytes)
 {
     if (file == NULL || file->stream.opaque[0] == 0u || (bytes != 0u && data == NULL))

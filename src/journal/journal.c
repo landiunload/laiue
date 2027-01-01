@@ -61,22 +61,47 @@ static uint32_t CheckLength(LaiueJournal *journal)
     return length == journal->length ? LAIUE_JOURNAL_OK : LAIUE_JOURNAL_CORRUPT;
 }
 
+typedef struct ScanWindow
+{
+    uint32_t first;
+    uint32_t available;
+    uint8_t bytes[2048];
+} ScanWindow;
+
+/* Keep a partial header or record. Read only the missing suffix and
+ * never cross a captured prefix or retry a failed journal read. */
+static bool Refill(LaiueJournal *journal, uint64_t offset, ScanWindow *window)
+{
+    const uint64_t left = journal->length - offset;
+    const uint32_t size = left < sizeof(window->bytes) ? (uint32_t)left : sizeof(window->bytes);
+    const uint32_t keep = window->available;
+    if (keep)
+        memmove(window->bytes, window->bytes + window->first, keep);
+    if (!PlatformJournalRead(&journal->file, offset + keep, window->bytes + keep, size - keep))
+        return false;
+    window->first = 0u;
+    window->available = size;
+    return true;
+}
+
 /* Validate all lengths against the remaining file before allocating. Never
  * treat a short final record as EOF, and never truncate during recovery. */
 static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *context,
                      CopyTarget *copy)
 {
-    uint8_t header[HEADER];
+    ScanWindow window;
+    window.first = 0u;
+    window.available = 0u;
     if (journal->length < sizeof(marker))
         return LAIUE_JOURNAL_CORRUPT;
-    if (!PlatformJournalRead(&journal->file, 0u, header, sizeof(header)))
+    if (!PlatformJournalRead(&journal->file, 0u, window.bytes, sizeof(marker)))
         return LAIUE_JOURNAL_IO_ERROR;
-    if (memcmp(header, marker, sizeof(marker)) != 0)
+    if (memcmp(window.bytes, marker, sizeof(marker)) != 0)
         return LAIUE_JOURNAL_CORRUPT;
 
     uint64_t sequence = 0u;
     uint64_t offset = sizeof(marker);
-    uint8_t *record = NULL;
+    uint8_t *large = NULL;
     uint32_t capacity = 0u;
     uint32_t status = LAIUE_JOURNAL_OK;
     while (offset < journal->length)
@@ -92,13 +117,14 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
             status = LAIUE_JOURNAL_CORRUPT;
             break;
         }
-        if (!PlatformJournalRead(&journal->file, offset, header, HEADER))
+        if (window.available < HEADER && !Refill(journal, offset, &window))
         {
             status = LAIUE_JOURNAL_IO_ERROR;
             break;
         }
         /* Read the reserved field together with length. Any non-zero
          * reserved bit exceeds the format limit. */
+        const uint8_t *header = window.bytes + window.first;
         const uint64_t length = ReadField(header + 8);
         if (ReadField(header) != sequence + 1u || length > left - OVERHEAD ||
             length > (uint64_t)LAIUE_JOURNAL_MAX_RECORD_BYTES)
@@ -112,21 +138,52 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
             break;
         }
         const uint32_t size = (uint32_t)length;
-        if (capacity < size + OVERHEAD)
+        const uint32_t total = size + OVERHEAD;
+        const uint8_t *record;
+        if (total <= sizeof(window.bytes))
         {
-            PlatformFree(record);
-            capacity = size + OVERHEAD;
-            record = PlatformAllocate(capacity, false);
-            if (!record)
+            if (window.available < total && !Refill(journal, offset, &window))
             {
-                status = LAIUE_JOURNAL_OUT_OF_MEMORY;
+                status = LAIUE_JOURNAL_IO_ERROR;
                 break;
             }
+            record = window.bytes + window.first;
+            window.first += total;
+            window.available -= total;
         }
-        memcpy(record, header, HEADER);
+        else
+        {
+            /* A run of large records needs only one read per record after
+             * the first. Carry the next header without consuming it early. */
+            const uint32_t ahead = left - total >= OVERHEAD ? HEADER : 0u;
+            const uint32_t fetch = total + ahead;
+            if (capacity < fetch)
+            {
+                PlatformFree(large);
+                capacity = fetch;
+                large = PlatformAllocate(capacity, false);
+                if (!large)
+                {
+                    status = LAIUE_JOURNAL_OUT_OF_MEMORY;
+                    break;
+                }
+            }
+            const uint32_t prefix = window.available;
+            memcpy(large, header, prefix);
+            if (!PlatformJournalRead(&journal->file, offset + prefix, large + prefix,
+                                     fetch - prefix))
+            {
+                status = LAIUE_JOURNAL_IO_ERROR;
+                break;
+            }
+            window.first = 0u;
+            window.available = ahead;
+            if (ahead)
+                memcpy(window.bytes, large + total, HEADER);
+            record = large;
+        }
         uint8_t digest[DIGEST];
-        if (!PlatformJournalRead(&journal->file, offset + HEADER, record + HEADER, size + DIGEST) ||
-            !PlatformSha256(record, HEADER + size, digest))
+        if (!PlatformSha256(record, HEADER + size, digest))
         {
             status = LAIUE_JOURNAL_IO_ERROR;
             break;
@@ -137,7 +194,7 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
             break;
         }
         /* Copy exactly the verified bytes. Never reread after validation. */
-        if (copy && !PlatformJournalAppend(&copy->file, record, size + OVERHEAD))
+        if (copy && !PlatformJournalAppend(&copy->file, record, total))
         {
             status = LAIUE_JOURNAL_IO_ERROR;
             break;
@@ -148,9 +205,9 @@ static uint32_t Scan(LaiueJournal *journal, LaiueJournalVisitor visitor, void *c
             status = LAIUE_JOURNAL_STOPPED;
             break;
         }
-        offset += size + OVERHEAD;
+        offset += total;
     }
-    PlatformFree(record);
+    PlatformFree(large);
     if (status == LAIUE_JOURNAL_OK)
     {
         if ((visitor || copy) && sequence != journal->sequence)
