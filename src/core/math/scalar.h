@@ -11,6 +11,8 @@
 
 float ScalarSin(float radians);
 float ScalarCos(float radians);
+// Both values share the same angle reduction and polynomial input.
+void ScalarSinCos(float radians, float* outSin, float* outCos);
 float ScalarTan(float radians);
 float ScalarClamp(float value, float minimum, float maximum);
 float ScalarWrap(float radians);

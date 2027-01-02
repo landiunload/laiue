@@ -38,10 +38,12 @@ void CameraInit(Camera* camera, double x, double y, double z, float yaw, float p
 
 void CameraGetForwardVector(const Camera* camera, float outForward[3])
 {
-    float cosPitch = ScalarCos(camera->pitch);
-    outForward[0] = ScalarSin(camera->yaw) * cosPitch;
-    outForward[1] = ScalarCos(camera->yaw) * cosPitch;
-    outForward[2] = ScalarSin(camera->pitch);
+    float sinPitch, cosPitch, sinYaw, cosYaw;
+    ScalarSinCos(camera->pitch, &sinPitch, &cosPitch);
+    ScalarSinCos(camera->yaw, &sinYaw, &cosYaw);
+    outForward[0] = sinYaw * cosPitch;
+    outForward[1] = cosYaw * cosPitch;
+    outForward[2] = sinPitch;
 }
 
 void CameraUpdate(Camera* camera, float deltaSeconds,
@@ -61,11 +63,13 @@ void CameraUpdate(Camera* camera, float deltaSeconds,
         return;
     }
 
-    float forward[3];
-    CameraGetForwardVector(camera, forward);
+    float sinPitch, cosPitch, sinYaw, cosYaw;
+    ScalarSinCos(camera->pitch, &sinPitch, &cosPitch);
+    ScalarSinCos(camera->yaw, &sinYaw, &cosYaw);
+    const float forward[3] = {sinYaw * cosPitch, cosYaw * cosPitch, sinPitch};
 
-    float rightX = ScalarCos(camera->yaw);
-    float rightY = -ScalarSin(camera->yaw);  // вторая горизонталь (бывший Z)
+    float rightX = cosYaw;
+    float rightY = -sinYaw;  // вторая горизонталь (бывший Z)
 
     float step = speed * deltaSeconds;
     if (keyForward)
@@ -98,10 +102,9 @@ void CameraUpdate(Camera* camera, float deltaSeconds,
 
 void CameraGetViewMatrix(const Camera* camera, const float relativeEyePosition[3], float outMatrix[16])
 {
-    float sinPitch = ScalarSin(camera->pitch);
-    float cosPitch = ScalarCos(camera->pitch);
-    float sinYaw = ScalarSin(camera->yaw);
-    float cosYaw = ScalarCos(camera->yaw);
+    float sinPitch, cosPitch, sinYaw, cosYaw;
+    ScalarSinCos(camera->pitch, &sinPitch, &cosPitch);
+    ScalarSinCos(camera->yaw, &sinYaw, &cosYaw);
 
     float forwardX = sinYaw * cosPitch;
     float forwardY = cosYaw * cosPitch;   // вторая горизонталь
