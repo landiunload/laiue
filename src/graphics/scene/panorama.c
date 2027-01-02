@@ -132,9 +132,17 @@ static bool DirectionOnScreen(RendererResolveMapping mapping, float fovHalf,
 static bool DirectionToFaceUv(uint32_t face, const float direction[3],
     float* outU, float* outV)
 {
-    float x = Dot3(direction, FACE_RIGHT[face]);
-    float y = Dot3(direction, FACE_UP[face]);
-    float z = Dot3(direction, FACE_FORWARD[face]);
+    float x, y, z;
+    /* Face bases are signed coordinate permutations. */
+    switch (face)
+    {
+        case 0: x = -direction[2]; y = direction[1]; z = direction[0]; break;
+        case 1: x = direction[2]; y = direction[1]; z = -direction[0]; break;
+        case 2: x = direction[0]; y = -direction[2]; z = direction[1]; break;
+        case 3: x = direction[0]; y = direction[2]; z = -direction[1]; break;
+        case 4: x = direction[0]; y = direction[1]; z = direction[2]; break;
+        default: x = -direction[0]; y = direction[1]; z = -direction[2]; break;
+    }
     if (z < 1e-6f)
     {
         return false;
@@ -182,8 +190,11 @@ typedef struct FaceBounds
 
 static void AccumulateDirection(FaceBounds bounds[6], const float direction[3])
 {
-    for (uint32_t face = 0; face < 6; ++face)
+    /* Only the face pointing along the sign of a component can
+     * have a positive face-space depth. Preserve the original UV tests. */
+    for (uint32_t axis = 0; axis < 3; ++axis)
     {
+        const uint32_t face = axis * 2u + (direction[axis] < 0.0f ? 1u : 0u);
         float u;
         float v;
         if (!DirectionToFaceUv(face, direction, &u, &v))

@@ -213,6 +213,56 @@ static void CheckCameraOrientation(void)
     }
 }
 
+/* The face masks follow the geometry of the view: narrow views only
+ * see +Z, 90-degree horizontal views reach the side seams, square
+ * fisheye views also reach the top/bottom seams, and a full turn with
+ * adequate vertical coverage reaches all six faces. */
+static void CheckFaceSelection(void)
+{
+    static const struct {
+        RenderProjection projection;
+        float fov;
+        int32_t width, height;
+        uint32_t mask;
+        bool full;
+    } cases[] = {
+        {RENDER_PROJECTION_FISHEYE, 1.0f, 1920, 1080, 0x10u, false},
+        {RENDER_PROJECTION_FISHEYE, 60.0f, 1920, 1080, 0x10u, false},
+        {RENDER_PROJECTION_FISHEYE, 90.0f, 1024, 1024, 0x1fu, false},
+        {RENDER_PROJECTION_FISHEYE, 150.0f, 1024, 1024, 0x1fu, false},
+        {RENDER_PROJECTION_FISHEYE, 360.0f, 1024, 1024, 0x3fu, true},
+        {RENDER_PROJECTION_CYLINDER, 1.0f, 1920, 1080, 0x10u, false},
+        {RENDER_PROJECTION_CYLINDER, 90.0f, 1920, 1080, 0x13u, false},
+        {RENDER_PROJECTION_CYLINDER, 220.0f, 1920, 1080, 0x1fu, false},
+        {RENDER_PROJECTION_CYLINDER, 360.0f, 1024, 1024, 0x3fu, true},
+    };
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        PanoramaCache cache;
+        RendererFrameSetup setup;
+        ClearCache(&cache);
+        PanoramaBuildFrameSetup(&cache, cases[i].projection, cases[i].fov,
+            cases[i].width, cases[i].height, 0.05f, 4096.0f, VIEW, &setup);
+        uint32_t mask = 0u;
+        for (uint32_t slot = 0u; slot < setup.passCount; ++slot)
+        {
+            const RendererScenePass *pass = &setup.passes[slot];
+            PanoramaExpect(pass->faceIndex < 6u, "face index range");
+            const uint32_t bit = 1u << pass->faceIndex;
+            PanoramaExpect((mask & bit) == 0u, "each face appears once");
+            mask |= bit;
+            if (cases[i].full)
+            {
+                PanoramaExpect(pass->rectMinX == 0u && pass->rectMinY == 0u &&
+                    pass->rectMaxX == setup.faceResolution &&
+                    pass->rectMaxY == setup.faceResolution,
+                    "full-turn face coverage");
+            }
+        }
+        PanoramaExpect(mask == cases[i].mask, "expected visible face mask");
+    }
+}
+
 LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
 {
     PanoramaSetSceneMathService(&sceneMath);
@@ -267,6 +317,7 @@ LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
             "fov above 360 must clamp to 360");
     }
 
+    CheckFaceSelection();
     CheckClipPlaneChanges();
     CheckCameraOrientation();
     LaiueTestRuntimeWrite("panorama checks passed: ");
