@@ -2,6 +2,9 @@
 #include "ui/ui_font_internal.h"
 #include "math/scalar.h"
 
+#include <float.h>
+#include <string.h>
+
 #define UI_HOVER_SPEED 12.0f
 
 bool UiBegin(UiContext* ui, int32_t width, int32_t height,
@@ -67,7 +70,19 @@ void UiRelease(UiContext* ui)
 
 static uint32_t LerpColor(uint32_t from, uint32_t to, float t)
 {
+#if FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128 && \
+    (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || \
+     (defined(__aarch64__) && !defined(__AARCH64EB__)))
+    // The strictly interior positive binary32 interval has contiguous bits.
+    // One range test handles both settled animation endpoints.
+    _Static_assert(sizeof(float) == sizeof(uint32_t), "binary32 color fraction");
+    uint32_t bits;
+    memcpy(&bits, &t, sizeof(bits));
+    if (bits - 1u >= UINT32_C(0x3f7fffff))
+        return t <= 0.0f ? from : to;
+#else
     t = ScalarClamp(t, 0.0f, 1.0f);
+#endif
     uint32_t result = 0;
     for (uint32_t shift = 0; shift < 32; shift += 8)
     {

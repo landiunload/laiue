@@ -989,6 +989,54 @@ static void TestAnimationLookup(UiContext* ui)
     ui->animationCount = 0u;
 }
 
+/* Independent integer rational color oracle for endpoint and quarter
+ * animation values; checked through the public toggle draw path. */
+static uint32_t ReferenceColorFraction(uint32_t from, uint32_t to,
+    uint32_t numerator, uint32_t denominator)
+{
+    uint32_t result = 0u;
+    for (uint32_t shift = 0u; shift < 32u; shift += 8u)
+    {
+        const uint32_t a = (from >> shift) & 255u;
+        const uint32_t b = (to >> shift) & 255u;
+        const uint32_t channel = (a * (denominator - numerator) +
+            b * numerator + denominator / 2u) / denominator;
+        result |= channel << shift;
+    }
+    return result;
+}
+
+static void TestSettledToggleColors(UiContext *ui)
+{
+    const uint32_t id = 253u;
+    UiClearClip(ui);
+    ui->scale = 1.0f;
+    ui->activeId = 0u;
+    ui->mouseX = 100.0f;
+    ui->mouseY = 10.0f;
+    ui->mousePressed = false;
+    ui->mouseDown = false;
+    ui->deltaSeconds = 0.0f;
+    for (uint32_t state = 0u; state <= 4u; ++state)
+        for (uint32_t hover = 0u; hover <= 1u; ++hover)
+        {
+            ui->animationCount = 2u;
+            ui->animations[0] = (UiAnimation){id, (float)state / 4.0f};
+            ui->animations[1] = (UiAnimation){id ^ 0x40000000u, (float)hover};
+            ui->quadCount = 0u;
+            bool value = false;
+            const uint32_t off = ReferenceColorFraction(UI_COLOR_TRACK,
+                UI_COLOR_BUTTON_HOT, hover * 3u, 5u);
+            const uint32_t expected = ReferenceColorFraction(off,
+                UI_COLOR_ACCENT, state, 4u);
+            CHECK(!UiToggle(ui, id, 0.0f, 0.0f, &value) && !value &&
+                ui->quadCount == 2u && ui->quads[0].colorRGBA == expected &&
+                ui->quads[1].colorRGBA == UI_COLOR_KNOB,
+                "toggle endpoint and transition colors match integer oracle");
+        }
+    ui->animationCount = 0u;
+}
+
 LAIUE_TEST_ENTRY(UiTestEntryPoint)
 {
     UiContext* ui = (UiContext*)PlatformAllocate(sizeof(UiContext), true);
@@ -1020,6 +1068,7 @@ LAIUE_TEST_ENTRY(UiTestEntryPoint)
     TestSegmentedSelectionOrder(ui);
     TestSegmentedSeam(ui);
     TestAnimationLookup(ui);
+    TestSettledToggleColors(ui);
 
     WriteText("checks=");
     WriteUnsigned(gChecks);
