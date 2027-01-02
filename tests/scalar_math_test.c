@@ -11,6 +11,45 @@ static void ExpectNear(float actual, float expected, float tolerance)
     }
 }
 
+static void TestScalarWrap(void)
+{
+    /* Principal angles for the exact represented inputs, independently
+     * reduced using a 100-decimal-digit pi oracle. */
+    const float cases[][2] = {
+        {0x0.0p+0f, 0x0.0p+0f},
+        {0x1.0000000000000p+0f, 0x1.0000000000000p+0f},
+        {0x1.921fb40000000p+1f, 0x1.921fb40000000p+1f},
+        {0x1.921fb60000000p+1f, -0x1.921fb40000000p+1f},
+        {0x1.921fb80000000p+1f, -0x1.921fb20000000p+1f},
+        {0x1.921fb40000000p+2f, -0x1.4442d20000000p-22f},
+        {0x1.921fb60000000p+2f, 0x1.777a5c0000000p-23f},
+        {0x1.921fb80000000p+2f, 0x1.5dde980000000p-21f},
+        {0x1.fffffc0000000p+19f, 0x1.b1d1d80000000p-3f},
+        {0x1.fffffe0000000p+19f, 0x1.18e8ec0000000p-2f},
+        {0x1.0000000000000p+20f, 0x1.58e8ec0000000p-2f},
+        {0x1.0000020000000p+20f, 0x1.d8e8ec0000000p-2f},
+        {0x1.0000040000000p+20f, 0x1.2c74760000000p-1f},
+        {0x1.0000000000000p+31f, -0x1.54a7680000000p+0f},
+        {0x1.921fb60000000p+33f, -0x1.835cf80000000p+0f},
+        {0x1.0000000000000p+34f, 0x1.ebc26c0000000p+0f},
+        {0x1.0000000000000p+64f, 0x1.8f1a5c0000000p+1f},
+        {0x1.0000000000000p+96f, 0x1.89a58c0000000p+1f},
+        {0x1.fffffc0000000p+126f, -0x1.38dc7c0000000p+0f},
+        {0x1.0000000000000p+127f, 0x1.589bfc0000000p-1f},
+        {0x1.fffffe0000000p+127f, -0x1.191cfe0000000p-1f},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        const float input = cases[i][0];
+        const float expected = cases[i][1];
+        if (ScalarWrap(input) != expected || ScalarWrap(-input) != -expected)
+        {
+            LaiueTestRuntimeWrite("ScalarWrap: principal angle regression\n");
+            LaiueTestRuntimeExit(1);
+        }
+    }
+}
+
 LAIUE_TEST_ENTRY(ScalarMathTestEntryPoint)
 {
     /* References from the mathematical acos of the exact binary32 inputs.
@@ -36,5 +75,6 @@ LAIUE_TEST_ENTRY(ScalarMathTestEntryPoint)
     ExpectNear(ScalarAcos(2.0f), 0.0f, 0.0f);
     ExpectNear(ScalarAcos(-1.0f), 0x1.921fb6p+1f, 0.0f);
     ExpectNear(ScalarAcos(-2.0f), 0x1.921fb6p+1f, 0.0f);
+    TestScalarWrap();
     LAIUE_TEST_SUCCESS();
 }
