@@ -17,10 +17,8 @@
 #include <emmintrin.h>
 #endif
 
-float ScalarSin(float radians)
+static float SinWrapped(float x, float x2)
 {
-    float x = ScalarWrap(radians);
-    float x2 = x * x;
     // Taylor expansion through x^15 keeps the full wrapped interval accurate
     // without adding a quadrant-dependent branch to the hot path.
     float series = -7.64716373e-13f;
@@ -34,10 +32,8 @@ float ScalarSin(float radians)
     return x * series;
 }
 
-float ScalarCos(float radians)
+static float CosWrapped(float x2)
 {
-    float x = ScalarWrap(radians);
-    float x2 = x * x;
     // Extend through x^16 for a unit-length direction even near a half-turn.
     float series = 4.77947733e-14f;
     series = series * x2 - 1.14707456e-11f;
@@ -49,6 +45,26 @@ float ScalarCos(float radians)
     series = series * x2 - 5.00000000e-01f;
     series = series * x2 + 1.0f;
     return series;
+}
+
+float ScalarSin(float radians)
+{
+    const float x = ScalarWrap(radians);
+    return SinWrapped(x, x * x);
+}
+
+float ScalarCos(float radians)
+{
+    const float x = ScalarWrap(radians);
+    return CosWrapped(x * x);
+}
+
+void ScalarSinCos(float radians, float* outSin, float* outCos)
+{
+    const float x = ScalarWrap(radians);
+    const float x2 = x * x;
+    *outSin = SinWrapped(x, x2);
+    *outCos = CosWrapped(x2);
 }
 
 float ScalarTan(float radians)

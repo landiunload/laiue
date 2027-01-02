@@ -263,6 +263,26 @@ static void CheckFaceSelection(void)
     }
 }
 
+static void CheckCameraMovement(void)
+{
+    /* Cardinal yaw, zero pitch and an exact one-unit step provide an
+     * independent movement reference for all 32 input combinations. */
+    for (uint32_t mask = 0u; mask < 32u; ++mask)
+    {
+        Camera camera;
+        CameraInit(&camera, 0.0, 0.0, 0.0, 0.0f, 0.0f);
+        CameraUpdate(&camera, 0.125f, (mask & 1u) != 0u,
+            (mask & 2u) != 0u, (mask & 4u) != 0u, (mask & 8u) != 0u,
+            (mask & 16u) != 0u, 0, 0, 8.0f, 0.0f);
+        const double x = (mask & 8u ? 1.0 : 0.0) - (mask & 2u ? 1.0 : 0.0);
+        const double y = (mask & 1u ? 1.0 : 0.0) - (mask & 4u ? 1.0 : 0.0);
+        const double z = mask & 16u ? 1.0 : 0.0;
+        PanoramaExpect(camera.position[0] == x && camera.position[1] == y &&
+            camera.position[2] == z && camera.yaw == 0.0f && camera.pitch == 0.0f,
+            "camera cardinal movement and combined input");
+    }
+}
+
 LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
 {
     PanoramaSetSceneMathService(&sceneMath);
@@ -320,6 +340,7 @@ LAIUE_TEST_ENTRY(PanoramaTestEntryPoint)
     CheckFaceSelection();
     CheckClipPlaneChanges();
     CheckCameraOrientation();
+    CheckCameraMovement();
     LaiueTestRuntimeWrite("panorama checks passed: ");
     {
         char digits[12];

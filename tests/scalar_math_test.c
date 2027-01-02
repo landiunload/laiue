@@ -50,6 +50,38 @@ static void TestScalarWrap(void)
     }
 }
 
+static void TestScalarSinCos(void)
+{
+    /* The shared reduction must preserve both individual polynomial results
+     * across the principal interval and finite large-angle reduction. */
+    for (int32_t i = -2048; i <= 2048; ++i)
+    {
+        const float angle = (float)i / 512.0f;
+        float sine, cosine;
+        ScalarSinCos(angle, &sine, &cosine);
+        if (sine != ScalarSin(angle) || cosine != ScalarCos(angle))
+        {
+            LaiueTestRuntimeWrite("ScalarSinCos: paired polynomial mismatch\n");
+            LaiueTestRuntimeExit(1);
+        }
+    }
+    const float large[] = {
+        0x1.921fb6p+1f, 0x1.921fb6p+2f, 0x1.fffffep+19f,
+        0x1.0p+20f, -0x1.0p+20f, 0x1.0p+64f, -0x1.0p+64f,
+        0x1.fffffep+127f, -0x1.fffffep+127f
+    };
+    for (unsigned i = 0u; i < sizeof(large) / sizeof(large[0]); ++i)
+    {
+        float sine, cosine;
+        ScalarSinCos(large[i], &sine, &cosine);
+        if (sine != ScalarSin(large[i]) || cosine != ScalarCos(large[i]))
+        {
+            LaiueTestRuntimeWrite("ScalarSinCos: large angle mismatch\n");
+            LaiueTestRuntimeExit(1);
+        }
+    }
+}
+
 LAIUE_TEST_ENTRY(ScalarMathTestEntryPoint)
 {
     /* References from the mathematical acos of the exact binary32 inputs.
@@ -76,5 +108,6 @@ LAIUE_TEST_ENTRY(ScalarMathTestEntryPoint)
     ExpectNear(ScalarAcos(-1.0f), 0x1.921fb6p+1f, 0.0f);
     ExpectNear(ScalarAcos(-2.0f), 0x1.921fb6p+1f, 0.0f);
     TestScalarWrap();
+    TestScalarSinCos();
     LAIUE_TEST_SUCCESS();
 }
