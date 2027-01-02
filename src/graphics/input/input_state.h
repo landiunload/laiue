@@ -67,9 +67,9 @@ void InputStateInitialize(Input *input, float touchSlop);
 
 void InputStateKey(Input *input, InputKey key, bool down);
 void InputStateButton(Input *input, InputMouseButton button, bool down);
-// Относительное движение мыши.
+// Relative mouse motion. Accumulated deltas saturate to the int32 range per event.
 void InputStateMove(Input *input, int32_t deltaX, int32_t deltaY);
-// Абсолютная позиция указателя; дельта считается от прошлой.
+// Absolute pointer position; the full accumulated difference is saturated after widening.
 void InputStatePointer(Input *input, int32_t x, int32_t y);
 
 void InputStateTouchDown(Input *input, int32_t id, float x, float y);

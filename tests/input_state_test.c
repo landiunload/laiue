@@ -174,6 +174,59 @@ static void TestGesture(void)
            "a cancel forgets every finger");
 }
 
+static void TestCoordinateBounds(void)
+{
+    Input input;
+    static const struct { float coordinate; int32_t expected; } cases[] = {
+        {0x1.fffffep-2f, 0}, {-0x1.fffffep-2f, 0},
+        {0.5f, 1}, {-0.5f, -1}, {0x1.000002p-1f, 1}, {-0x1.000002p-1f, -1},
+        {1.5f, 2}, {-1.5f, -2}, {8388609.0f, 8388609}, {-8388609.0f, -8388609},
+        {0x1.fffffep+30f, 2147483520}, {-0x1.fffffep+30f, -2147483520},
+        {0x1p+31f, INT32_MAX}, {-0x1p+31f, INT32_MIN},
+        {0x1.fffffep+127f, INT32_MAX}, {-0x1.fffffep+127f, INT32_MIN},
+    };
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        InputStateInitialize(&input, 8.0f);
+        InputStateTouchDown(&input, 1, cases[i].coordinate, cases[i].coordinate);
+        Expect(input.lastPointerX == cases[i].expected &&
+               input.lastPointerY == cases[i].expected,
+               "finite touch coordinates round and clamp at integer bounds");
+    }
+
+    InputStateInitialize(&input, 8.0f);
+    InputStateMove(&input, INT32_MAX - 1, INT32_MIN + 1);
+    InputStateMove(&input, 100, -100);
+    Expect(input.deltaX == INT32_MAX && input.deltaY == INT32_MIN,
+           "relative motion saturates instead of wrapping");
+    InputStateMove(&input, -1, 1);
+    Expect(input.deltaX == INT32_MAX - 1 && input.deltaY == INT32_MIN + 1,
+           "opposite relative motion can leave a saturated endpoint");
+
+    InputStateInitialize(&input, 8.0f);
+    InputStatePointer(&input, INT32_MIN, INT32_MAX);
+    InputStatePointer(&input, INT32_MAX, INT32_MIN);
+    Expect(input.deltaX == INT32_MAX && input.deltaY == INT32_MIN,
+           "absolute pointer delta saturates across the full integer range");
+    InputEndFrame(&input);
+    InputStatePointer(&input, INT32_MIN, INT32_MAX);
+    Expect(input.deltaX == INT32_MIN && input.deltaY == INT32_MAX,
+           "frame reset preserves last pointer for opposite movement");
+
+    InputStateInitialize(&input, 8.0f);
+    InputStateMove(&input, INT32_MIN, INT32_MAX);
+    InputStatePointer(&input, INT32_MIN, INT32_MAX);
+    InputStatePointer(&input, INT32_MAX, INT32_MIN);
+    Expect(input.deltaX == INT32_MAX && input.deltaY == INT32_MIN,
+           "whole accumulated pointer expression is clamped only after widening");
+
+    InputStateInitialize(&input, 8.0f);
+    InputStateTouchDown(&input, 1, 0x1.fffffep-2f, -0x1.fffffep-2f);
+    InputStateTouchMove(&input, 1, 10.5f, -10.5f);
+    Expect(input.deltaX == 11 && input.deltaY == -11,
+           "drag displacement uses correctly rounded initial touch");
+}
+
 LAIUE_TEST_ENTRY(InputStateTestEntryPoint)
 {
     TestKeysAndButtons();
@@ -181,6 +234,7 @@ LAIUE_TEST_ENTRY(InputStateTestEntryPoint)
     TestDrag();
     TestTapThenDragInOneFrame();
     TestGesture();
+    TestCoordinateBounds();
     if (failureCount != 0u)
         LaiueTestRuntimeExit(1);
     LAIUE_TEST_SUCCESS();

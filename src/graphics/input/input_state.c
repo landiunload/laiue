@@ -9,9 +9,24 @@
 // Порог щелчка, если бэкенд не знает плотности экрана.
 #define INPUT_DEFAULT_TOUCH_SLOP 8.0f
 
+static int32_t ClampDelta(int64_t value)
+{
+    if (value > INT32_MAX) return INT32_MAX;
+    if (value < INT32_MIN) return INT32_MIN;
+    return (int32_t)value;
+}
+
 static int32_t RoundToInt(float value)
 {
-    return (int32_t)(value >= 0.0f ? value + 0.5f : value - 0.5f);
+    // Round finite pixel coordinates to nearest, with ties away from zero.
+    // Compare the fractional part instead of rounding an addition in float.
+    if (!(value < 2147483648.0f)) return INT32_MAX;
+    if (value <= -2147483648.0f) return INT32_MIN;
+    int32_t pixel = (int32_t)value;
+    const float fraction = value - (float)pixel;
+    if (fraction >= 0.5f) ++pixel;
+    else if (fraction <= -0.5f) --pixel;
+    return pixel;
 }
 
 InputKey InputKeyLetter(uint32_t letter)
@@ -87,8 +102,8 @@ void InputStateMove(Input *input, int32_t deltaX, int32_t deltaY)
 {
     if (input == NULL)
         return;
-    input->deltaX += deltaX;
-    input->deltaY += deltaY;
+    input->deltaX = ClampDelta((int64_t)input->deltaX + deltaX);
+    input->deltaY = ClampDelta((int64_t)input->deltaY + deltaY);
 }
 
 void InputStatePointer(Input *input, int32_t x, int32_t y)
@@ -97,8 +112,8 @@ void InputStatePointer(Input *input, int32_t x, int32_t y)
         return;
     if (input->hasLastPointer)
     {
-        input->deltaX += x - input->lastPointerX;
-        input->deltaY += y - input->lastPointerY;
+        input->deltaX = ClampDelta((int64_t)input->deltaX + x - input->lastPointerX);
+        input->deltaY = ClampDelta((int64_t)input->deltaY + y - input->lastPointerY);
     }
     input->lastPointerX = x;
     input->lastPointerY = y;
