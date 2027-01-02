@@ -1,6 +1,8 @@
 #include "math/scalar.h"
 
 #include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
 
 // Аппаратный sqrt берётся интринсиком, чтобы не тянуть CRT/libm в no-CRT
 // сборку. У x86_64 это SSE, у ARM64 — скалярный fsqrt.
@@ -143,10 +145,75 @@ float ScalarAcos(float value)
     return ScalarAtan2(ScalarSqrt((1.0f - x) * (1.0f + x)), x);
 }
 
-// Приводит угол к диапазону [-pi, pi].
+/* Reduce finite binary32 angles with a 192-bit reciprocal of 2*pi.
+ * For exponent e, the 24-bit significand times the reciprocal is scaled
+ * by 2^(e-23-192). The top 64 fractional bits determine the nearest turn. */
+static float ScalarWrapLarge(float radians)
+{
+    static const uint32_t reciprocal[6] = {
+        UINT32_C(0x4f10e410), UINT32_C(0x36d8a566), UINT32_C(0x7d4d3770),
+        UINT32_C(0x7f09d5f4), UINT32_C(0x9391054a), UINT32_C(0x28be60db)
+    };
+    uint32_t bits;
+    memcpy(&bits, &radians, sizeof(bits));
+    const uint32_t exponent = (bits >> 23) & 255u;
+    if (exponent == 255u) return radians;
+    const uint32_t mantissa = (bits & UINT32_C(0x7fffff)) | UINT32_C(0x800000);
+    uint32_t product[8] = {0};
+    uint64_t carry = 0;
+    for (uint32_t j = 0; j < 6; ++j)
+    {
+        const uint64_t value = (uint64_t)reciprocal[j] * mantissa + carry;
+        product[j] = (uint32_t)value;
+        carry = value >> 32;
+    }
+    product[6] = (uint32_t)carry;
+    const uint32_t shift = 192u + 23u + 127u - exponent - 64u;
+    const uint32_t word = shift / 32u;
+    const uint32_t bit = shift % 32u;
+    uint64_t fraction = ((uint64_t)product[word + 1u] << 32) | product[word];
+    if (bit != 0u)
+        fraction = (fraction >> bit) | ((uint64_t)product[word + 2u] << (64u - bit));
+    const bool negative = (fraction >> 63) != 0u;
+    const uint64_t magnitude = negative ? UINT64_C(0) - fraction : fraction;
+    const double reduced = (double)magnitude * (6.2831853071795864769 / 18446744073709551616.0);
+    return (negative != ((bits >> 31) != 0u)) ? -(float)reduced : (float)reduced;
+}
+
+/* Keep the split subtraction ordered on Windows fast-FP builds. The
+ * high part has 33 significant bits, and the bounded turn count at most
+ * 18, so their product is exact in binary64. */
+#if defined(_MSC_VER)
+#pragma float_control(precise, on, push)
+__declspec(noinline)
+#endif
+static float ScalarWrapModerate(float magnitude)
+{
+    const double x = magnitude;
+    const int32_t whole = (int32_t)(x * 0.15915494309189533577 + 0.5);
+    return (float)((x - (double)whole * 0x1.921fb54400000p+2) -
+                   (double)whole * 0x1.0b4611a6262f7p-32);
+}
+#if defined(_MSC_VER)
+#pragma float_control(pop)
+#endif
+
 float ScalarWrap(float radians)
 {
-    float revolutions = radians * 0.1591549430918953f;
-    int32_t wholeRevolutions = (int32_t)(revolutions + (revolutions >= 0.0f ? 0.5f : -0.5f));
-    return radians - (float)wholeRevolutions * 6.283185307179586f;
+    uint32_t bits;
+    memcpy(&bits, &radians, sizeof(bits));
+    const uint32_t magnitudeBits = bits & UINT32_C(0x7fffffff);
+    if (magnitudeBits <= UINT32_C(0x40490fda)) return radians;
+    if (magnitudeBits < UINT32_C(0x49800000))
+    {
+        float magnitude;
+        memcpy(&magnitude, &magnitudeBits, sizeof(magnitude));
+        float reduced = ScalarWrapModerate(magnitude);
+        uint32_t reducedBits;
+        memcpy(&reducedBits, &reduced, sizeof(reducedBits));
+        reducedBits ^= bits & UINT32_C(0x80000000);
+        memcpy(&reduced, &reducedBits, sizeof(reduced));
+        return reduced;
+    }
+    return ScalarWrapLarge(radians);
 }
